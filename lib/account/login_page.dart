@@ -290,9 +290,13 @@ class AccountLoginPageState extends State<AccountLoginPage> {
     final p = widget.platform;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final tracking = iosTracking(context);
-    return Scaffold(
-      backgroundColor: MeiloSkin.page(isDark),
-      body: SafeArea(
+    // 画布与全站同源：纯色 / 渐变 / 封面取色统一走 pageDecoration，
+    // Scaffold 透明，登录页与其它页之间不再有色差。
+    return DecoratedBox(
+      decoration: MeiloSkin.pageDecoration(isDark),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
         child: Column(
           children: <Widget>[
             Padding(
@@ -370,6 +374,7 @@ class AccountLoginPageState extends State<AccountLoginPage> {
               ),
             Expanded(child: WebViewWidget(controller: _web)),
           ],
+        ),
         ),
       ),
     );

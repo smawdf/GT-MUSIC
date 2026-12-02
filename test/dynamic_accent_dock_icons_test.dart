@@ -55,10 +55,7 @@ void main() {
     test('achromatic 封面（灰/黑/白）回落到清晰高对比墨色', () {
       for (final seed in <Color>[grey, black, white]) {
         expect(MeiloAccent.isAchromatic(seed), isTrue);
-        expect(
-          MeiloAccent.forGlass(seed, isDark: true).toARGB32(),
-          0xFFFFFFFF,
-        );
+        expect(MeiloAccent.forGlass(seed, isDark: true).toARGB32(), 0xFFFFFFFF);
         expect(
           MeiloAccent.forGlass(seed, isDark: false).toARGB32(),
           0xFF1C1C1E,
@@ -71,16 +68,17 @@ void main() {
   });
 
   group('MeiloSkin.dockIndicatorTinted', () {
-    test('彩色封面给透镜一层微亮封面光，灰度封面退回中性 fallback', () {
+    test('封面色只染图标文字：选中块恒为中性透镜（α≈0.102）', () {
       const accent = Color(0xFF0A84FF);
-      expect(
-        MeiloSkin.dockIndicatorTinted(accent, dark: true).a,
-        closeTo(0.22, 0.001),
-      );
-      expect(
-        MeiloSkin.dockIndicatorTinted(accent, dark: false).a,
-        closeTo(0.14, 0.001),
-      );
+      for (final dark in <bool>[true, false]) {
+        final neutral = MeiloSkin.dockIndicator(dark);
+        expect(
+          MeiloSkin.dockIndicatorTinted(accent, dark: dark).toARGB32(),
+          neutral.toARGB32(),
+        );
+        // 问题 #1 的硬口径：深色白 10% / 浅色黑 10%，不再吃封面色。
+        expect(neutral.a, closeTo(0.102, 0.002));
+      }
       expect(
         MeiloSkin.dockIndicatorTinted(const Color(0xFF9E9E9E), dark: true),
         MeiloSkin.dockIndicator(true),
@@ -95,9 +93,15 @@ void main() {
   group('AppIcons：SF/Cupertino 描边 → 实心配对', () {
     test('四个底栏导航与新增常量都在角色表中', () {
       expect(AppIcons.catalogue['navHomeFilled'], AppIcons.navHomeFilled);
-      expect(AppIcons.catalogue['navDiscoverFilled'], AppIcons.navDiscoverFilled);
+      expect(
+        AppIcons.catalogue['navDiscoverFilled'],
+        AppIcons.navDiscoverFilled,
+      );
       expect(AppIcons.catalogue['navLibraryFilled'], AppIcons.navLibraryFilled);
-      expect(AppIcons.catalogue['navSettingsFilled'], AppIcons.navSettingsFilled);
+      expect(
+        AppIcons.catalogue['navSettingsFilled'],
+        AppIcons.navSettingsFilled,
+      );
       expect(AppIcons.catalogue['volumeMid'], AppIcons.volumeMid);
     });
 
@@ -180,9 +184,7 @@ void main() {
       );
     }
 
-    testWidgets('彩色封面：校准色驱动图标/文字，透镜 indicator 也吃到封面色', (
-      tester,
-    ) async {
+    testWidgets('彩色封面：选中块保持中性，强调色只落在选中图标/文字', (tester) async {
       const cover = Color(0xFFFF3B30);
       final expected = MeiloAccent.forGlass(cover, isDark: false);
       await tester.pumpWidget(host(accent: cover));
@@ -191,17 +193,12 @@ void main() {
       final bar = tester.widget<GlassTabBar>(find.byType(GlassTabBar));
       expect(
         bar.indicatorColor?.toARGB32(),
-        MeiloSkin.dockIndicatorTinted(expected, dark: false).toARGB32(),
+        MeiloSkin.dockIndicator(false).toARGB32(),
       );
       expect(bar.selectedIconColor?.toARGB32(), expected.toARGB32());
-      expect(
-        bar.interactionGlowColor?.toARGB32(),
-        expected.withValues(alpha: 0.16).toARGB32(),
-      );
-      expect(
-        bar.tabs.first.glowColor?.toARGB32(),
-        expected.withValues(alpha: 0.18).toARGB32(),
-      );
+      // 问题 #1：选中块是中性透镜，不再有额外的封面色辉光。
+      expect(bar.interactionGlowColor, isNull);
+      expect(bar.tabs.first.glowColor, isNull);
       // 描边 → 实心：选中格用 activeIcon，未选中格仍用描边。
       expect(
         find.descendant(
@@ -219,9 +216,7 @@ void main() {
       );
     });
 
-    testWidgets('换歌时平滑过渡，减弱动态效果时直接到终态且不抛异常', (
-      tester,
-    ) async {
+    testWidgets('换歌时平滑过渡，减弱动态效果时直接到终态且不抛异常', (tester) async {
       await tester.pumpWidget(host(accent: const Color(0xFF6B4A3F)));
       await tester.pumpAndSettle();
       await tester.pumpWidget(host(accent: const Color(0xFFFF3B30)));
@@ -230,7 +225,10 @@ void main() {
       final mid = tester
           .widget<GlassTabBar>(find.byType(GlassTabBar))
           .selectedIconColor!;
-      final start = MeiloAccent.forGlass(const Color(0xFF6B4A3F), isDark: false);
+      final start = MeiloAccent.forGlass(
+        const Color(0xFF6B4A3F),
+        isDark: false,
+      );
       final end = MeiloAccent.forGlass(const Color(0xFFFF3B30), isDark: false);
       expect(mid.toARGB32(), isNot(start.toARGB32()));
       expect(mid.toARGB32(), isNot(end.toARGB32()));
@@ -260,17 +258,17 @@ void main() {
     testWidgets('深色封面走深色校准档，紧凑圆仍带选中字形', (tester) async {
       const cover = Color(0xFF8A5A3B);
       final expected = MeiloAccent.forGlass(cover, isDark: true);
-      await tester.pumpWidget(
-        host(accent: cover, dark: true, index: 2),
-      );
+      await tester.pumpWidget(host(accent: cover, dark: true, index: 2));
       await tester.pumpAndSettle();
 
       final bar = tester.widget<GlassTabBar>(find.byType(GlassTabBar));
       expect(bar.selectedIconColor?.toARGB32(), expected.toARGB32());
       expect(
         bar.indicatorColor?.toARGB32(),
-        MeiloSkin.dockIndicatorTinted(expected, dark: true).toARGB32(),
+        MeiloSkin.dockIndicator(true).toARGB32(),
       );
+      expect(bar.interactionGlowColor, isNull);
+      expect(bar.tabs.first.glowColor, isNull);
       expect(
         find.descendant(
           of: find.byType(GlassTabBar),

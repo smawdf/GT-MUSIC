@@ -61,17 +61,25 @@ const double _kEntryIcon = 23;
 const double _kEntryIconGap = 12;
 
 /// 栅格：`LibraryGridItem` 封面 1:1、圆角 10dp、间距 12dp，参考列宽 180dp。
-/// 文字块 46 = 间距 6 + 标题行高 22 + 副标行高 16 + 2dp 余量。
+/// 文字块高度按系统字号现算（见 `_favoriteSlivers` / `_pinSlivers`）。
 const double _kGridMinWidth = 180;
-const double _kGridTextBlock = 46;
 const double _kGridGap = 12;
 
 /// 书库栅格封面圆角（PlayingCoverOverlay / AppleCardPressable 共用）。
 const double _kCoverRadius = 10;
 
-/// 「已置顶」的紧凑方卡：文字块 41 = 间距 6 + 标题行高 18（13sp）+ 副标行高
-/// 15（11sp）+ 2dp 余量。三列卡比「最近添加」窄一档，字号也跟着小一档。
-const double _kPinTextBlock = 41;
+/// 首页取的「音乐平台」→「可登录账号平台」的换算。
+///
+/// 两套枚举的 id 故意不同（`wy` vs `netease`，`kg` vs `kugou`）：前者是落盘
+/// 的推荐源标识，后者是登录 / cookie 的标识，历史原因不能混。要按首页的
+/// 账号顺序排「我的音乐」，就必须有一处显式换算 —— 放在这里，别在 UI 里
+/// 靠字符串前缀猜。
+AccountPlatform? _accountOf(MusicPlatform platform) => switch (platform) {
+  MusicPlatform.netease => AccountPlatform.netease,
+  MusicPlatform.qq => AccountPlatform.qq,
+  MusicPlatform.kugou => AccountPlatform.kugou,
+  MusicPlatform.kuwo || MusicPlatform.migu => null,
+};
 
 /// 书库页（两个子档：历史 / 收藏）
 ///
@@ -178,6 +186,10 @@ class _ShelfViewState extends State<ShelfView>
   List<LibraryPin> _pins = const <LibraryPin>[];
   bool _loadingMine = false;
 
+  /// 上一次排「我的音乐」用的账号/推荐位顺序。首页顺序在别处改过时用它判断
+  /// 需不需要立刻重排「我喜欢 / 我的歌单」。
+  String _lastOrderKey = '';
+
   @override
   void initState() {
     super.initState();
@@ -185,6 +197,9 @@ class _ShelfViewState extends State<ShelfView>
     // 收藏可能在别处发生（专辑页 / 歌手页 / 音乐库的 ❤️）：订阅版本号，
     // 切回这一页时自动重读，不用杀掉重进。
     LibraryStore.revision.addListener(_onLibraryRevision);
+    // 置顶同理：歌手页 / 专辑页 / 二级页置顶后，首页那块「已置顶」必须立刻跟上。
+    LibraryPinsStore.revision.addListener(_onPinsRevision);
+    widget.state.structuralChanges.addListener(_onStateStructuralChanged);
     _loadLayout();
     _loadPins();
     _fadeCtl = AnimationController(
@@ -194,7 +209,23 @@ class _ShelfViewState extends State<ShelfView>
     );
     _fade = CurvedAnimation(parent: _fadeCtl, curve: Curves.easeOut);
     _scroll.addListener(_syncCollapse);
+    _lastOrderKey = widget.state.homeRecOrderIds.join(',');
     _loadMine();
+  }
+
+  /// 首页账号/推荐位顺序变了：立刻重拉「我的音乐」并重排两段内容。
+  void _onStateStructuralChanged() {
+    if (!mounted) return;
+    final key = widget.state.homeRecOrderIds.join(',');
+    if (key == _lastOrderKey) return;
+    _lastOrderKey = key;
+    unawaited(_loadMine());
+  }
+
+  /// 置顶在别处被改过：重读「已置顶」。
+  void _onPinsRevision() {
+    if (!mounted) return;
+    unawaited(_loadPins());
   }
 
   /// 读首页入口布局；坏数据退回默认（全显示 + 原序）。
@@ -348,6 +379,7 @@ class _ShelfViewState extends State<ShelfView>
   /// [MyMusic.loggedOut] 上，界面只多一行灰字提示。
   /// [force] 绕开 [fetchMyMusic] 的 5 分钟缓存 —— 失败重试要真的重打一次。
   Future<void> _loadMine({bool force = false}) async {
+    _lastOrderKey = widget.state.homeRecOrderIds.join(',');
     AccountBook book = AccountBook.empty;
     try {
       book = await const AccountStore().load();
@@ -357,11 +389,32 @@ class _ShelfViewState extends State<ShelfView>
     // 支持「我的音乐」的两家：网易云、QQ。谁登录了就拉谁，多个账号就合并 ——
     // 之前写死只读网易云 cookie，只登录 QQ 的用户「我喜欢」永远是空的。
     // 酷狗 / 喜马拉雅的「我的」还没接，不在这里。
-    final platforms = <AccountPlatform>[
+    //
+    // 合并顺序跟着首页的账号排序走（`MusicSources.resolve` 认不出的 id / 新增
+    // 平台都在那一层做容错）：把某家拖到第一位，「我喜欢」与「我的歌单」里
+    // 它的内容就排在最前 —— 拖动账号顺序在音乐库里立刻肉眼可见。
+    final sources = MusicSources.resolve(
+      enabledIds: widget.state.homeRecEnabledIds,
+      orderIds: widget.state.homeRecOrderIds,
+    );
+    final rank = <AccountPlatform, int>{};
+    for (final platform in sources.order) {
+      final account = _accountOf(platform);
+      if (account != null) rank.putIfAbsent(account, () => rank.length);
+    }
+    const defaults = <AccountPlatform>[
       AccountPlatform.netease,
       AccountPlatform.qq,
       AccountPlatform.kugou,
     ];
+    final platforms = List<AccountPlatform>.of(defaults)
+      ..sort((a, b) {
+        // 排序表里没有的平台排到最后，但彼此保持原来的先后。
+        final ra = rank[a] ?? rank.length;
+        final rb = rank[b] ?? rank.length;
+        if (ra != rb) return ra.compareTo(rb);
+        return defaults.indexOf(a).compareTo(defaults.indexOf(b));
+      });
     final cookies = <AccountPlatform, String>{};
     for (final p in platforms) {
       final c = book.cookieOf(p);
@@ -423,6 +476,8 @@ class _ShelfViewState extends State<ShelfView>
   @override
   void dispose() {
     LibraryStore.revision.removeListener(_onLibraryRevision);
+    LibraryPinsStore.revision.removeListener(_onPinsRevision);
+    widget.state.structuralChanges.removeListener(_onStateStructuralChanged);
     _scroll
       ..removeListener(_syncCollapse)
       ..dispose();
@@ -448,16 +503,10 @@ class _ShelfViewState extends State<ShelfView>
   ///
   /// 走 postFrame：build 期间不能 setState，而补取完成必须刷新界面。
   Future<void> _hydrateFavorites() async {
+    if (!mounted) return;
     final ensure = widget.onEnsureBook;
     if (ensure == null) return;
-    final missing = widget.state.favs
-        .where(
-          (id) =>
-              widget.state.book(id) == null &&
-              !_hydrating.contains(id) &&
-              !_hydrateFailed.contains(id),
-        )
-        .toList();
+    final missing = _missingFavoriteIds();
     if (missing.isEmpty) return;
     _hydrating.addAll(missing);
     var added = false;
@@ -478,6 +527,23 @@ class _ShelfViewState extends State<ShelfView>
       }),
     );
     if (added && mounted) setState(() {});
+  }
+
+  /// 还需要补集表的「书」收藏 id。
+  ///
+  /// 只看书：音乐模式的收藏是歌，补集表链路在音乐库那一侧，书库每帧把它们
+  /// 排进补取队列只是白白刷一轮（以前每 200ms 一次空水合）。
+  List<String> _missingFavoriteIds() {
+    if (widget.onEnsureBook == null) return const <String>[];
+    return widget.state.favs
+        .where(
+          (id) =>
+              !_isSong(id) &&
+              widget.state.book(id) == null &&
+              !_hydrating.contains(id) &&
+              !_hydrateFailed.contains(id),
+        )
+        .toList(growable: false);
   }
 
   @override
@@ -525,9 +591,13 @@ class _ShelfViewState extends State<ShelfView>
                   .toList();
               final historyCount = entries.length;
               // 收藏书可能只在收藏里（冷启动后库是空的）：排一次补取。
-              WidgetsBinding.instance.addPostFrameCallback(
-                (_) => _hydrateFavorites(),
-              );
+              // 只有确实存在「未水合的非音乐收藏」时才排 —— 否则 music 模式
+              // 每帧都会排一个瞬间返回的空任务。
+              if (_missingFavoriteIds().isNotEmpty) {
+                WidgetsBinding.instance.addPostFrameCallback(
+                  (_) => _hydrateFavorites(),
+                );
+              }
 
               return LayoutBuilder(
                 builder: (context, constraints) {
@@ -1058,6 +1128,11 @@ class _ShelfViewState extends State<ShelfView>
       0.0,
       (usable - _kGridGap * (columns - 1)) / columns,
     );
+    // 文字块高度必须跟着系统字号走：写死 41dp 时，把字体放大到 1.3× 之后
+    // 标题+副标就顶出格子底部被裁掉。6 + 标题(18) + 副标(15) + 6 是全尺寸下的
+    // 真值，这里按 [MediaQuery.textScalerOf] 逐段缩放。
+    final ts = MediaQuery.textScalerOf(context);
+    final textBlock = 6 + ts.scale(18) + ts.scale(15) + 6;
     return [
       SliverPadding(
         padding: EdgeInsets.fromLTRB(side, 24, side, 10),
@@ -1079,7 +1154,7 @@ class _ShelfViewState extends State<ShelfView>
             crossAxisCount: columns,
             crossAxisSpacing: _kGridGap,
             mainAxisSpacing: 14,
-            mainAxisExtent: width + _kPinTextBlock,
+            mainAxisExtent: width + textBlock,
           ),
           // 最多 6 项：整表一次建完，长按时卡片必然在树上（懒建会让它
           // 落在视口外，测试/无障碍都摸不到）。
@@ -1117,6 +1192,10 @@ class _ShelfViewState extends State<ShelfView>
       0.0,
       (usable - _kGridGap * (columns - 1)) / columns,
     );
+    // 同 _pinSlivers：封面 1:1 之外那段文字高度按当前字号算，
+    // 6 + 标题(20) + 副标(18) + 6 是全尺寸下的真值。
+    final ts = MediaQuery.textScalerOf(context);
+    final textBlock = 6 + ts.scale(20) + ts.scale(18) + 6;
     return [
       SliverPadding(
         padding: EdgeInsets.fromLTRB(side, 24, side, 10),
@@ -1139,7 +1218,7 @@ class _ShelfViewState extends State<ShelfView>
             crossAxisSpacing: _kGridGap,
             mainAxisSpacing: 16,
             // 封面 1:1 + 定高文字块：列数一变，比例算出来的高度会差出半个字。
-            mainAxisExtent: width + _kGridTextBlock,
+            mainAxisExtent: width + textBlock,
           ),
           // 最多 20 项：一次建完，底部卡片也能直接被长按/点按（懒建时
           // 它落在视口之外，手势测试与无障碍都摸不到）。
@@ -1211,15 +1290,23 @@ class _ShelfViewState extends State<ShelfView>
             crossAxisSpacing: _kGridGap,
             mainAxisSpacing: _kGridGap,
             // 用固定主轴高度而不是 childAspectRatio：封面 1:1 + 定高文字块，
-            // 列数一变，比例算出来的高度会差出半个字。
-            mainAxisExtent: cardWidth + _kGridTextBlock,
+            // 列数一变，比例算出来的高度会差出半个字。文字块高度按系统字号
+            // 缩放（标题 22 + 副标 16 + 上下缝），1.3× 大字号下才不会被裁。
+            mainAxisExtent:
+                cardWidth +
+                6 +
+                MediaQuery.textScalerOf(context).scale(22) +
+                MediaQuery.textScalerOf(context).scale(16) +
+                4,
           ),
           delegate: SliverChildBuilderDelegate((context, i) {
             final b = favList[i];
             final resume = widget.state.resumeOf(b.id);
             final isCurrent = b.id == widget.state.bookId;
             return _GridCard(
-              cover: widget.state.book(b.id)?.cover ?? '',
+              // 快照封面本身就是收藏时看到的那张图；只认 db 会让冷启动的
+              // 收藏格变成灰块。
+              cover: b.cover,
               title: b.title,
               artist: b.artist,
               episodeCount: widget.state.totalOf(b.id),
@@ -2017,36 +2104,43 @@ class _PinCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final round = pin.kind == LibraryPinKind.artist;
-    final radius = round ? width / 2 : MeiloSkin.radiusCard;
+    // 圆形头像只裁**封面本身**。早先这里把 width/2 传给了外层
+    // AppleCardPressable —— 它的 ClipRRect 会把「头像 + 标题 + 副标」整列
+    // 一起裁成圆，艺术家名字的下半截直接被切掉。外层一律用卡片圆角，
+    // 圆形交给下面那个 ClipOval。
     Widget cover = round
         ? ClipOval(
             child: CoverArt(
               url: pin.cover,
               size: width,
-              radius: radius,
+              radius: width / 2,
               expand: true,
             ),
           )
         : CoverArt(
             url: pin.cover,
             size: width,
-            radius: radius,
+            radius: MeiloSkin.radiusCard,
             expand: true,
           );
     if (isActive) {
       cover = PlayingCoverOverlay(
         isActive: true,
         playing: playing,
-        borderRadius: MeiloSkin.radiusCard,
+        borderRadius: round ? width / 2 : MeiloSkin.radiusCard,
         child: cover,
       );
     }
     return AppleCardPressable(
       onTap: onTap,
       onLongPress: onLongPress,
-      borderRadius: radius,
+      borderRadius: MeiloSkin.radiusCard,
+      // 圆形头像卡按下时不叠方形压暗：那层色块会把圆形四角涂出来。
+      enableDimOverlay: !round,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: round
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           AspectRatio(
@@ -2081,6 +2175,8 @@ class _PinCard extends StatelessWidget {
             pin.title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
+            // Apple Music 的歌手卡：名字与副标居中排在圆头像下面。
+            textAlign: round ? TextAlign.center : TextAlign.start,
             style: MeiloType.style(
               size: 13,
               lineHeight: 18,
@@ -2094,6 +2190,7 @@ class _PinCard extends StatelessWidget {
               pin.subtitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
+              textAlign: round ? TextAlign.center : TextAlign.start,
               style: MeiloType.style(
                 size: 11,
                 lineHeight: 15,
@@ -2139,13 +2236,13 @@ class _RecentCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final round = pin.kind == LibraryPinKind.artist;
-    final radius = round ? width / 2 : MeiloSkin.radiusCard;
+    // 同 _PinCard：圆形只裁封面，别把下面的艺术家名字一起裁成圆。
     Widget cover = round
         ? ClipOval(
             child: CoverArt(
               url: pin.cover,
               size: width,
-              radius: radius,
+              radius: width / 2,
               expand: true,
               showBorder: true,
             ),
@@ -2153,7 +2250,7 @@ class _RecentCard extends StatelessWidget {
         : CoverArt(
             url: pin.cover,
             size: width,
-            radius: radius,
+            radius: MeiloSkin.radiusCard,
             expand: true,
             // 一层发丝描边就够：不再叠一层外层 Border 容器。
             showBorder: true,
@@ -2162,16 +2259,19 @@ class _RecentCard extends StatelessWidget {
       cover = PlayingCoverOverlay(
         isActive: true,
         playing: playing,
-        borderRadius: MeiloSkin.radiusCard,
+        borderRadius: round ? width / 2 : MeiloSkin.radiusCard,
         child: cover,
       );
     }
     return AppleCardPressable(
       onTap: onTap,
       onLongPress: onLongPress,
-      borderRadius: radius,
+      borderRadius: MeiloSkin.radiusCard,
+      enableDimOverlay: !round,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: round
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           AspectRatio(aspectRatio: 1, child: cover),
@@ -2180,6 +2280,7 @@ class _RecentCard extends StatelessWidget {
             pin.title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
+            textAlign: round ? TextAlign.center : TextAlign.start,
             style: MeiloType.style(
               size: 15,
               lineHeight: 20,
@@ -2192,6 +2293,7 @@ class _RecentCard extends StatelessWidget {
             pin.subtitle,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
+            textAlign: round ? TextAlign.center : TextAlign.start,
             style: MeiloType.style(
               size: 13,
               lineHeight: 18,

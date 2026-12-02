@@ -256,6 +256,10 @@ void main() {
     expect(state.crossFadeSeconds, 6);
     expect(find.text('6 秒'), findsWidgets);
 
+    // 播放页现在有六段（多了「音频输出」「有声内容」两组），默认 600dp 视口
+    // 装不下：先滚进视野再点，否则 tap 落在屏幕外、开关不会翻。
+    await tester.ensureVisible(find.text('无缝衔接'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('无缝衔接'));
     await tester.pumpAndSettle();
     expect(state.gaplessPlayback, isFalse);

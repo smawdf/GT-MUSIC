@@ -26,13 +26,7 @@ import 'sheet.dart' show sheetTheme;
 enum MoreAction {
   queue('queue', '播放队列', AppIcons.queue, 8, 2),
   source('source', '音源', AppIcons.source, 7, 3),
-  addToPlaylist(
-    'add_to_playlist',
-    '添加到歌单',
-    AppIcons.playlistAdd,
-    7,
-    2,
-  ),
+  addToPlaylist('add_to_playlist', '添加到歌单', AppIcons.playlistAdd, 7, 2),
   info('song_info', '歌曲信息', AppIcons.songInfo, 6, 1),
   lyric('lyric', '歌词显示', AppIcons.textSize, 6, 1),
   sleep('sleep', '定时关闭', AppIcons.sleep, 5, 2),
@@ -270,11 +264,13 @@ class MoreActionsSheet extends StatefulWidget {
   final VoidCallback? onShareLyrics;
   final VoidCallback? onOpenArtist;
 
-  /// 曲目标题非空时才渲染顶部曲目卡。
-  bool get _hasTrackHeader =>
-      (trackTitle?.trim().isNotEmpty ?? false);
+  /// 曲目标题非空时才渲染顶部曲目卡（也是「Apple Music 版菜单」的开关）。
+  bool get _hasTrackHeader => (trackTitle?.trim().isNotEmpty ?? false);
 
-  /// 有任意一项快捷能力就渲染顶部条。
+  /// 有任意一项快捷能力就渲染老版的顶部胶囊条。
+  ///
+  /// 只在**没有曲目头**的旧接口下用得上：给了 [trackTitle] 时走 Apple Music
+  /// 那一版布局，快捷动作收进 [more-quick-tile-strip] 一排里。
   bool get _hasQuickActions =>
       onPickSpeed != null ||
       onDownload != null ||
@@ -294,6 +290,50 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
   List<MoreAction>? _draft;
 
   bool get _dark => widget.dark;
+
+  /// 开关 / 倍速的**本地乐观副本**。
+  ///
+  /// 这几个值以前直接读 `widget.*`：点一下开关，回调交给宿主去改 AppState、
+  /// 由宿主重建这张表 —— 中间那几帧开关仍停在旧值（子表的勾号也一样），
+  /// 手感像「点了没反应」。现在先在本地 setState 翻过去，宿主回传新值后
+  /// 由 [didUpdateWidget] 对齐（宿主拒绝修改时也能纠正回来）。
+  late bool _skipIntro;
+  late bool _skipOutro;
+  late double _speed;
+
+  @override
+  void initState() {
+    super.initState();
+    _skipIntro = widget.skipIntro;
+    _skipOutro = widget.skipOutro;
+    _speed = widget.playbackSpeed ?? 1.0;
+  }
+
+  @override
+  void didUpdateWidget(MoreActionsSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 只在宿主的入参**真的变了**时覆盖本地：否则一次父级重建就会把用户刚
+    // 点下的那一下打回去。
+    if (oldWidget.skipIntro != widget.skipIntro) {
+      _skipIntro = widget.skipIntro;
+    }
+    if (oldWidget.skipOutro != widget.skipOutro) {
+      _skipOutro = widget.skipOutro;
+    }
+    if (oldWidget.playbackSpeed != widget.playbackSpeed) {
+      _speed = widget.playbackSpeed ?? 1.0;
+    }
+  }
+
+  void _setSkipIntro(bool v) {
+    setState(() => _skipIntro = v);
+    widget.onToggleSkipIntro?.call(v);
+  }
+
+  void _setSkipOutro(bool v) {
+    setState(() => _skipOutro = v);
+    widget.onToggleSkipOutro?.call(v);
+  }
 
   /// 弹层里的字形与文字一律走正文墨色（浅色黑 / 深色白），不蘸强调色。
   ///
@@ -343,16 +383,15 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
   @override
   Widget build(BuildContext context) {
     final draft = _draft;
+    // 从播放页 `•••` 打开的（给了曲目头）走 Apple Music 那一版；
+    // 旧接口（没有曲目头）以及拖拽重排态保持原样，一行不动。
+    if (widget._hasTrackHeader && draft == null) return _appleMusicMenu();
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         IosSheetGrip(dark: _dark),
         _toolbar(draft != null),
-        if (widget._hasTrackHeader && draft == null) ...[
-          _trackHeaderCard(),
-          _quickTileStrip(),
-        ],
         if (widget._hasQuickActions && draft == null) _quickBar(),
         Flexible(
           child: SingleChildScrollView(
@@ -364,7 +403,49 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
     );
   }
 
-  /// Apple Music 顶部曲目卡：48dp 圆角封面 + 粗体标题 + 副标歌手 + 收藏星。
+  /// Apple Music 版的「更多」菜单。
+  ///
+  /// 旧版是从 MeiloX 的 MoreActionsSheet 照搬来的：`更多操作`标题栏 + 排序栏、
+  /// 曲目卡（右侧还带一颗星）、四宫格、横向胶囊条、九行全带 `>` 的平铺列表，
+  /// 一层层叠在同一条竖轴上。结果是「收藏」出现三次、「加歌单」两次，读起来像
+  /// 三个菜单拼的。
+  ///
+  /// Apple Music 播放页那颗 `•••` 没有标题栏、也没有手动排序栏，形状只有三层：
+  /// **曲目卡 → 一排高频动作 → 语义分组**。这里照这个形状重排，每个动作全局只
+  /// 出现一次，整块一起滚（上半截不再锁死）。
+  Widget _appleMusicMenu() {
+    final spoken = _spokenControlCard();
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        IosSheetGrip(dark: _dark),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(top: 2, bottom: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _trackHeaderCard(),
+                const SizedBox(height: 10),
+                _quickTileStrip(),
+                const SizedBox(height: 14),
+                if (spoken != null) ...[spoken, const SizedBox(height: 12)],
+                _playbackCard(),
+                const SizedBox(height: 12),
+                _infoCard(),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 曲目卡：48dp 圆角封面 + 粗体标题 + 副标歌手。
+  ///
+  /// 不再带右侧那颗收藏星：播放页标题行末端的星标已经在那儿，表里再来一颗
+  /// 就是同一个动作的第二份入口。
   Widget _trackHeaderCard() {
     final title = widget.trackTitle!.trim();
     final artist = (widget.trackArtist ?? '').trim();
@@ -374,9 +455,12 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
         key: const ValueKey<String>('more-track-header-card'),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
-          color: MeiloSkin.card(_dark),
+          color: IosSheetPlate.cardColor(context, _dark),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: MeiloSkin.hairline(_dark)),
+          border: Border.all(
+            color: IosSheetPlate.cardDividerColor(context, _dark),
+            width: 0.5,
+          ),
         ),
         child: Row(
           children: [
@@ -415,32 +499,17 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
                 ],
               ),
             ),
-            IconButton(
-              key: const ValueKey<String>('more-track-fav'),
-              tooltip: widget.liked ? '取消收藏' : '收藏',
-              icon: Icon(
-                widget.liked ? AppIcons.favoriteFilled : AppIcons.favorite,
-                size: 22,
-                color: MeiloSkin.text(_dark),
-              ),
-              onPressed: () => _pick(MoreAction.favorite),
-            ),
           ],
         ),
       ),
     );
   }
 
-  /// 四宫格快捷动作：收藏 / 加歌单 / 分享歌词 / 查看艺人。
+  /// 唯一一排高频动作：加歌单 / 下载 / 分享歌词 / 查看艺人（有声内容可加简介）。
+  ///
+  /// 每个动作在整张表里**只出现这一次** —— 下面那些分组不再重复摆。
   Widget _quickTileStrip() {
     final tiles = <Widget>[
-      _QuickTile(
-        key: const ValueKey<String>('more-tile-favorite'),
-        icon: widget.liked ? AppIcons.favoriteFilled : AppIcons.favorite,
-        label: widget.liked ? '已收藏' : '收藏',
-        dark: _dark,
-        onTap: () => _pick(MoreAction.favorite),
-      ),
       _QuickTile(
         key: const ValueKey<String>('more-tile-add-playlist'),
         icon: AppIcons.playlistAdd,
@@ -448,36 +517,54 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
         dark: _dark,
         onTap: () => _pick(MoreAction.addToPlaylist),
       ),
+      if (widget.onDownload != null)
+        _QuickTile(
+          key: const ValueKey<String>('more-download'),
+          icon: widget.isDownloaded ? AppIcons.downloadDone : AppIcons.restore,
+          label: widget.isDownloaded ? '已下载' : '下载',
+          dark: _dark,
+          onTap: () {
+            Navigator.of(context).pop();
+            widget.onDownload!.call();
+          },
+        ),
+      // 没有回调就是没有这个能力（有声书没有歌词分享、本地曲目没有艺人页）：
+      // 早先这里退回 `_pick(copy)` / `_pick(info)`，点「分享歌词」变成复制
+      // 歌曲信息、点「查看艺人」变成打开歌曲详情 —— 两个说谎的入口。现在
+      // 摆着但置灰禁用：位置与四宫格形状不变，点下去不会有错误动作。
       _QuickTile(
         key: const ValueKey<String>('more-tile-share-lyrics'),
         icon: AppIcons.lyrics,
         label: '分享歌词',
         dark: _dark,
-        onTap: () {
-          final cb = widget.onShareLyrics;
-          if (cb != null) {
-            Navigator.of(context).pop();
-            cb();
-          } else {
-            _pick(MoreAction.copy);
-          }
-        },
+        onTap: widget.onShareLyrics == null
+            ? null
+            : () {
+                Navigator.of(context).pop();
+                widget.onShareLyrics!.call();
+              },
       ),
       _QuickTile(
         key: const ValueKey<String>('more-tile-open-artist'),
         icon: AppIcons.account,
         label: '查看艺人',
         dark: _dark,
-        onTap: () {
-          final cb = widget.onOpenArtist;
-          if (cb != null) {
-            Navigator.of(context).pop();
-            cb();
-          } else {
-            _pick(MoreAction.info);
-          }
-        },
+        onTap: widget.onOpenArtist == null
+            ? null
+            : () {
+                Navigator.of(context).pop();
+                widget.onOpenArtist!.call();
+              },
       ),
+      // 有声内容的简介在「有声控制」分组里，这里只给音乐/曲目补一格。
+      if (widget.isSpokenContent != true && widget.bookIntro != null)
+        _QuickTile(
+          key: const ValueKey<String>('more-intro'),
+          icon: AppIcons.bookOpen,
+          label: '简介',
+          dark: _dark,
+          onTap: _openIntro,
+        ),
     ];
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
@@ -493,6 +580,104 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
     );
   }
 
+  /// 播放与显示：音源 / 播放速度 / 歌词显示 / 定时关闭。
+  Widget _playbackCard() {
+    final source = widget.sourceLabel.trim();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: IosGroupedCard(
+        dark: _dark,
+        dividerInset: IosKit.dividerTextInset,
+        children: [
+          _actionRow(MoreAction.source, detail: source.isEmpty ? null : source),
+          if (widget.onPickSpeed != null)
+            IosListRow(
+              key: const ValueKey<String>('more-speed'),
+              leading: IosIconTile(icon: AppIcons.speed, color: _ink),
+              title: '播放速度',
+              trailing: _trailing(
+                '${_speedLabel(_speed)}x',
+              ),
+              onTap: _pickSpeed,
+            ),
+          _actionRow(MoreAction.lyric),
+          _actionRow(MoreAction.sleep, detail: widget.sleepLabel),
+        ],
+      ),
+    );
+  }
+
+  /// 曲目与信息：歌曲信息（还有一层）+ 复制歌曲信息（即时动作，不给箭头）。
+  Widget _infoCard() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: IosGroupedCard(
+        dark: _dark,
+        dividerInset: IosKit.dividerTextInset,
+        children: [
+          _actionRow(MoreAction.info),
+          IosListRow(
+            key: const ValueKey<String>('more-copy'),
+            leading: IosIconTile(icon: MoreAction.copy.icon, color: _ink),
+            title: MoreAction.copy.label,
+            onTap: () => _pick(MoreAction.copy),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 有声控制：跳过片头 / 跳过片尾 / 简介。只有有声内容且真有开关时才挂。
+  Widget? _spokenControlCard() {
+    if (widget.isSpokenContent != true) return null;
+    final rows = <Widget>[
+      if (widget.onToggleSkipIntro != null)
+        IosListRow(
+          key: const ValueKey<String>('more-skip-intro'),
+          leading: IosIconTile(icon: AppIcons.timer, color: _ink),
+          title: '跳过片头 15 秒',
+          trailing: _switch(value: _skipIntro, onChanged: _setSkipIntro),
+        ),
+      if (widget.onToggleSkipOutro != null)
+        IosListRow(
+          key: const ValueKey<String>('more-skip-outro'),
+          leading: IosIconTile(icon: AppIcons.timer, color: _ink),
+          title: '跳过片尾 20 秒',
+          trailing: _switch(value: _skipOutro, onChanged: _setSkipOutro),
+        ),
+      if (widget.bookIntro != null)
+        IosListRow(
+          key: const ValueKey<String>('more-intro'),
+          leading: IosIconTile(icon: AppIcons.bookOpen, color: _ink),
+          title: '简介',
+          trailing: _trailing(null),
+          onTap: _openIntro,
+        ),
+    ];
+    if (rows.isEmpty) return null;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: IosGroupedCard(
+        dark: _dark,
+        dividerInset: IosKit.dividerTextInset,
+        children: rows,
+      ),
+    );
+  }
+
+  /// 一行「点进去还有一页」的动作（带 chevron + 可选的右侧当前值）。
+  Widget _actionRow(MoreAction a, {String? detail}) {
+    final enabled = _canRun(a);
+    return IosListRow(
+      key: ValueKey<String>('more-${a.id}'),
+      enabled: enabled,
+      leading: IosIconTile(icon: a.icon, color: _ink),
+      title: a.label,
+      trailing: _trailing(detail),
+      onTap: enabled ? () => _pick(a) : null,
+    );
+  }
+
   /// 顶部快捷条：横排胶囊（倍速 / 下载 / 简介），有声书再跟一张双行开关卡。
   ///
   /// 形状照 Apple Music 的「Now Playing 更多」：圆角 12dp 的浅色小方块 +
@@ -503,7 +688,7 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
         _QuickPill(
           key: const ValueKey<String>('more-speed'),
           icon: AppIcons.speed,
-          label: '${_speedLabel(widget.playbackSpeed ?? 1.0)}x 倍速',
+          label: '${_speedLabel(_speed)}x 倍速',
           dark: _dark,
           onTap: _pickSpeed,
         ),
@@ -556,20 +741,14 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
                     key: const ValueKey<String>('more-skip-intro'),
                     leading: IosIconTile(icon: AppIcons.timer, color: _ink),
                     title: '跳过片头 15 秒',
-                    trailing: _switch(
-                      value: widget.skipIntro,
-                      onChanged: widget.onToggleSkipIntro!,
-                    ),
+                    trailing: _switch(value: _skipIntro, onChanged: _setSkipIntro),
                   ),
                 if (widget.onToggleSkipOutro != null)
                   IosListRow(
                     key: const ValueKey<String>('more-skip-outro'),
                     leading: IosIconTile(icon: AppIcons.timer, color: _ink),
                     title: '跳过片尾 20 秒',
-                    trailing: _switch(
-                      value: widget.skipOutro,
-                      onChanged: widget.onToggleSkipOutro!,
-                    ),
+                    trailing: _switch(value: _skipOutro, onChanged: _setSkipOutro),
                   ),
               ],
             ),
@@ -579,14 +758,16 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
     );
   }
 
-  Widget _switch({required bool value, required ValueChanged<bool> onChanged}) =>
-      Switch.adaptive(
-        value: value,
-        onChanged: onChanged,
-        // 颜色只从 MeiloSkin 取：开关跟随表主题（sheetTheme 已按 dark 配好
-        // accent），这里不再塞裸颜色，深浅两套都不会出现白底白字。
-        activeTrackColor: MeiloSkin.sub(_dark).withValues(alpha: 0.55),
-      );
+  Widget _switch({
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) => Switch.adaptive(
+    value: value,
+    onChanged: onChanged,
+    // 颜色只从 MeiloSkin 取：开关跟随表主题（sheetTheme 已按 dark 配好
+    // accent），这里不再塞裸颜色，深浅两套都不会出现白底白字。
+    activeTrackColor: MeiloSkin.sub(_dark).withValues(alpha: 0.55),
+  );
 
   static String _speedLabel(double v) {
     final rounded = (v * 100).round() / 100;
@@ -596,7 +777,7 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
 
   /// 倍速选择：一张轻量菜单，选完关闭并把值交回宿主（宿主负责 setSpeed + toast）。
   Future<void> _pickSpeed() async {
-    final current = widget.playbackSpeed ?? 1.0;
+    final current = _speed;
     const speeds = <double>[0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
     final picked = await showModalBottomSheet<double>(
       context: context,
@@ -643,7 +824,11 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
                                 key: ValueKey<String>('speed-$v'),
                                 title: '${_speedLabel(v)}x',
                                 trailing: v == current
-                                    ? Icon(AppIcons.check, size: 18, color: _ink)
+                                    ? Icon(
+                                        AppIcons.check,
+                                        size: 18,
+                                        color: _ink,
+                                      )
                                     : null,
                                 onTap: () => Navigator.of(ctx).pop(v),
                               ),
@@ -659,7 +844,11 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
         ),
       ),
     );
-    if (picked != null) widget.onPickSpeed?.call(picked);
+    if (picked != null) {
+      // 先落本地（子表关掉前那一帧勾号就是新值），再交回宿主。
+      setState(() => _speed = picked);
+      widget.onPickSpeed?.call(picked);
+    }
   }
 
   /// 简介：一张干净的 IosSheetPlate，深浅主题都走 MeiloSkin.sheetGradient，
@@ -959,36 +1148,55 @@ class _QuickTile extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool dark;
-  final VoidCallback onTap;
+
+  /// null = 这个动作当前没有落地实现：方块照常占位但整颗压淡、点不动。
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
+    final enabled = onTap != null;
     return Semantics(
       button: true,
+      enabled: enabled,
       label: label,
       child: Pressable(
         onTap: onTap,
         builder: (context, pressed) => AnimatedOpacity(
-          opacity: pressed ? 0.6 : 1,
+          opacity: !enabled ? 0.45 : (pressed ? 0.6 : 1),
           duration: const Duration(milliseconds: 90),
           child: Container(
-            height: 46,
+            // 46 → 至少 48：Apple 的最小可点尺寸。文字区加 1.3× 字号时
+            // 11sp→14.3sp，46 高的方块会把下沿顶出去（Column 溢出）。
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsets.symmetric(vertical: 4),
             decoration: BoxDecoration(
-              color: MeiloSkin.card(dark),
+              color: IosSheetPlate.cardColor(context, dark),
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: MeiloSkin.hairline(dark)),
+              border: Border.all(
+                color: IosSheetPlate.cardDividerColor(context, dark),
+                width: 0.5,
+              ),
             ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(icon, size: 18, color: MeiloSkin.text(dark)),
                 const SizedBox(height: 2),
-                Text(
-                  label,
-                  style: MeiloType.style(
-                    size: 11,
-                    weight: FontWeight.w600,
-                    color: MeiloSkin.text(dark),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Text(
+                    label,
+                    // 四颗等分一行，360dp 屏上每颗只有 ~78dp：大字号下
+                    // 「分享歌词」「查看艺人」会折成两行把方块顶破。
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: MeiloType.style(
+                      size: 11,
+                      weight: FontWeight.w600,
+                      color: MeiloSkin.text(dark),
+                    ),
                   ),
                 ),
               ],
@@ -1028,9 +1236,12 @@ class _QuickPill extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: MeiloSkin.card(dark),
+              color: IosSheetPlate.cardColor(context, dark),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: MeiloSkin.hairline(dark)),
+              border: Border.all(
+                color: IosSheetPlate.cardDividerColor(context, dark),
+                width: 0.5,
+              ),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -1245,11 +1456,14 @@ class _CreditsRow extends StatelessWidget {
           duration: const Duration(milliseconds: 90),
           child: Container(
             decoration: BoxDecoration(
-              color: MeiloSkin.card(dark),
+              color: IosSheetPlate.cardColor(context, dark),
               borderRadius: BorderRadius.circular(IosKit.cardRadius),
             ),
             child: IosListRow(
-              leading: IosIconTile(icon: AppIcons.account, color: MeiloSkin.text(dark)),
+              leading: IosIconTile(
+                icon: AppIcons.account,
+                color: MeiloSkin.text(dark),
+              ),
               title: '查看制作人员',
               trailing: Icon(
                 AppIcons.chevronRight,

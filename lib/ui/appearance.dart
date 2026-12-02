@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'ios/app_icons.dart';
+import '../core/dock_tint.dart';
 import '../core/liquid_glass.dart';
 import '../core/liquid_reveal_path.dart';
 import '../core/liquid_theme_reveal.dart';
@@ -127,24 +128,9 @@ Color _onAccent(Color color) =>
 /// 单看「导航栏材质」「动态封面」「动态背景静止」三行，用户得自己推演出
 /// 「省电该怎么配」。三张卡回答的是同一个问题的三种答案，一次点完。
 enum _ScenePreset {
-  apple(
-    'apple',
-    '经典极简纯色',
-    '纯色 · 不做动效',
-    AppIcons.glass,
-  ),
-  frosted(
-    'frosted',
-    '极速磨砂省电',
-    '磨砂 · 静止封面',
-    AppIcons.blur,
-  ),
-  liquid(
-    'liquid',
-    '液态玻璃沉浸',
-    '折射 · 动态封面',
-    AppIcons.sparkle,
-  );
+  apple('apple', '经典极简纯色', '纯色 · 不做动效', AppIcons.glass),
+  frosted('frosted', '极速磨砂省电', '磨砂 · 静止封面', AppIcons.blur),
+  liquid('liquid', '液态玻璃沉浸', '折射 · 动态封面', AppIcons.sparkle);
 
   const _ScenePreset(this.id, this.title, this.subtitle, this.icon);
 
@@ -314,7 +300,10 @@ class _AppearancePageState extends State<AppearancePage> {
       skin.navBarMaterial == NavBarMaterial.liquid &&
           _hiTransOn &&
           skin.glass &&
-          skin.animatedArt,
+          skin.animatedArt &&
+          // 「液态玻璃沉浸」= 折射 + 动起来：网格冻住时方案名与实拍对不上，
+          // 打勾也不能算数。
+          !_meshStaticOn,
     _ScenePreset.apple =>
       skin.navBarMaterial == NavBarMaterial.solid &&
           !_hiTransOn &&
@@ -347,76 +336,102 @@ class _AppearancePageState extends State<AppearancePage> {
 
   @override
   Widget build(BuildContext context) {
-    final dark = _isDark(context);
-    // 先无条件取一次：maybeOf 顺带登记 InheritedNotifier 依赖，短路会让
-    // 「传进来的 controller」这条路径永远收不到重建通知（点了开关画面不动）。
+    // 整页订阅三个可变源：皮肤（主题来源 / 强调色 / 材质）、主题控制器
+    // （浅色 / 深色 / 跟随系统）、以及 AppState 的结构变更。
+    //
+    // 之前只依赖 SkinScope 的 InheritedNotifier：同亮度下把「跟随系统」切成
+    // 「浅色」，ThemeController 通知了、页面却因为皮肤没变而不重建 ——
+    // 主题那一行的下拉菜单还停在上一个选项，得退出重进才刷新。
     final scoped = SkinScope.maybeOf(context);
     final skin = widget.skin ?? scoped ?? _effectiveOwnSkin;
     final theme = widget.themeController ?? _ownTheme;
+    final state = widget.state;
+    return ListenableBuilder(
+      listenable: Listenable.merge(<Listenable>[
+        skin,
+        theme,
+        if (state != null) state.structuralChanges,
+      ]),
+      builder: (context, _) => _buildBody(context, skin: skin, theme: theme),
+    );
+  }
+
+  Widget _buildBody(
+    BuildContext context, {
+    required SkinController skin,
+    required ThemeController theme,
+  }) {
+    final dark = _isDark(context);
     final tracking = skin.letterSpacing;
     // 读 viewPadding 而不是 padding：本页没有键盘，也要让内容钻到状态栏下面。
     final insets = MediaQuery.viewPaddingOf(context);
     final toolbar = insets.top + _toolbarContent;
 
-    return Scaffold(
-      backgroundColor: MeiloSkin.page(dark),
-      body: Stack(
-        children: [
-          Positioned.fill(
-            // 用 SingleChildScrollView + Column 而不是 ListView：这一页只有
-            // 四段列表，节点很少，没必要走懒加载。而懒加载会把折叠线以下的
-            // 行整段挡在 widget 树外 —— 色板从 8 点扩到 21 点后页面变长，
-            // 界面那段被挤出预构建缓存，测试里的 find.text / ensureVisible 就找
-            // 不到它了。一次性铺开节点，滚动行为（Bouncing + 顶栏折叠进度）
-            // 完全不变，代价可以忽略。
-            child: SingleChildScrollView(
-              controller: _scroll,
-              physics: const BouncingScrollPhysics(
-                parent: AlwaysScrollableScrollPhysics(),
-              ),
-              padding: EdgeInsets.fromLTRB(
-                MeiloSkin.pagePad,
-                toolbar + 10,
-                MeiloSkin.pagePad,
-                insets.bottom + 24,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _largeTitle(dark, tracking),
-                  const SizedBox(height: MeiloSkin.gapSection),
-                  _sectionLabel(dark, tracking, '主题'),
-                  _themeCard(dark, tracking, skin, theme),
-                  const SizedBox(height: MeiloSkin.gapSection),
-                  // 风格方案紧跟主题：它就是一键把「主题之外的材质与动效」
-                  // 打包好，属于用户进来第一眼要看到的东西。
-                  _sectionLabel(dark, tracking, '风格方案'),
-                  _sceneStrip(dark, tracking, skin),
-                  const SizedBox(height: MeiloSkin.gapSection),
-                  _sectionLabel(dark, tracking, '底部导航栏与播放条'),
-                  _barPreview(dark, tracking, skin),
-                  const SizedBox(height: 12),
-                  _barCard(dark, tracking, skin),
-                  const SizedBox(height: MeiloSkin.gapSection),
-                  _sectionLabel(dark, tracking, '界面与玻璃'),
-                  _interfaceCard(dark, tracking, skin),
-                  const SizedBox(height: MeiloSkin.gapSection),
-                  _sectionLabel(dark, tracking, '播放页'),
-                  _playerCard(dark, tracking, skin),
-                  const SizedBox(height: MeiloSkin.gapSection),
-                  // 液体切换与音效排在后面：它是「换主题时那一下」的动效与
-                  // 音效，属于细调，不该挡在旗舰方案与底栏之前。
-                  _sectionLabel(dark, tracking, '液体切换与音效'),
-                  _liquidCard(dark, tracking, skin, theme),
-                  const SizedBox(height: MeiloSkin.gapSection),
-                  _resetCard(dark, tracking, skin),
-                ],
+    // 画布与全站同源：纯色风格是一层实色，渐变 / 封面取色风格是一整块渐变。
+    // Scaffold 自己铺透明底，避免它那层平色把渐变盖掉（以前纯色、渐变两种
+    // 风格下这一页的顶栏与页面根会差一档，看起来像贴了一条色带）。
+    return DecoratedBox(
+      decoration: MeiloSkin.pageDecoration(dark),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              // 用 SingleChildScrollView + Column 而不是 ListView：这一页只有
+              // 四段列表，节点很少，没必要走懒加载。而懒加载会把折叠线以下的
+              // 行整段挡在 widget 树外 —— 色板从 8 点扩到 21 点后页面变长，
+              // 界面那段被挤出预构建缓存，测试里的 find.text / ensureVisible 就找
+              // 不到它了。一次性铺开节点，滚动行为（Bouncing + 顶栏折叠进度）
+              // 完全不变，代价可以忽略。
+              child: SingleChildScrollView(
+                controller: _scroll,
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
+                padding: EdgeInsets.fromLTRB(
+                  MeiloSkin.pagePad,
+                  toolbar + 10,
+                  MeiloSkin.pagePad,
+                  insets.bottom + 24,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _largeTitle(dark, tracking),
+                    const SizedBox(height: MeiloSkin.gapSection),
+                    _sectionLabel(dark, tracking, '主题'),
+                    _themeCard(dark, tracking, skin, theme),
+                    const SizedBox(height: MeiloSkin.gapSection),
+                    // 风格方案紧跟主题：它就是一键把「主题之外的材质与动效」
+                    // 打包好，属于用户进来第一眼要看到的东西。
+                    _sectionLabel(dark, tracking, '风格方案'),
+                    _sceneStrip(dark, tracking, skin),
+                    const SizedBox(height: MeiloSkin.gapSection),
+                    _sectionLabel(dark, tracking, '底部导航栏与播放条'),
+                    _barPreview(dark, tracking, skin),
+                    const SizedBox(height: 12),
+                    _barCard(dark, tracking, skin),
+                    const SizedBox(height: MeiloSkin.gapSection),
+                    _sectionLabel(dark, tracking, '界面与玻璃'),
+                    _interfaceCard(dark, tracking, skin),
+                    const SizedBox(height: MeiloSkin.gapSection),
+                    _sectionLabel(dark, tracking, '播放页'),
+                    _playerCard(dark, tracking, skin),
+                    const SizedBox(height: MeiloSkin.gapSection),
+                    // 液体切换与音效排在后面：它是「换主题时那一下」的动效与
+                    // 音效，属于细调，不该挡在旗舰方案与底栏之前。
+                    _sectionLabel(dark, tracking, '液体切换与音效'),
+                    _liquidCard(dark, tracking, skin, theme),
+                    const SizedBox(height: MeiloSkin.gapSection),
+                    _resetCard(dark, tracking, skin),
+                  ],
+                ),
               ),
             ),
-          ),
-          _topBar(dark, tracking, toolbar, insets.top),
-        ],
+            _topBar(dark, tracking, toolbar, insets.top),
+          ],
+        ),
       ),
     );
   }
@@ -474,7 +489,9 @@ class _AppearancePageState extends State<AppearancePage> {
                   Positioned.fill(
                     child: IgnorePointer(
                       child: ColoredBox(
-                        color: MeiloSkin.page(dark)
+                        // 与画布最顶端同色（纯色风格 = page，渐变风格 = 渐变起点）：
+                        // 顶栏渐显时不会出现一条比背景深/浅一档的横带。
+                        color: MeiloSkin.pageTop(dark)
                             .withValues(alpha: (p * 1.6).clamp(0.0, 1.0)),
                       ),
                     ),
@@ -583,9 +600,8 @@ class _AppearancePageState extends State<AppearancePage> {
           key: _themePopupKey,
           options: const [ThemeMode.system, ThemeMode.light, ThemeMode.dark],
           selected:
-              LiquidThemeRevealScope.maybeOf(
-                context,
-              )?.effectiveThemeMode(theme.themeMode) ??
+              LiquidThemeRevealScope.maybeOf(context)
+                  ?.effectiveThemeMode(theme.themeMode) ??
               theme.themeMode,
           labelOf: _modeLabel,
           onChanged: (mode) {
@@ -680,6 +696,9 @@ class _AppearancePageState extends State<AppearancePage> {
         title: '封面取色风格',
         enabled: skin.themeSource == ThemeSource.cover,
         trailing: IosPopUpButton<CoverMood>(
+          // 行级的 enabled 只挡住「点整行」，这枚菜单自带 GestureDetector，
+          // 不显式传它就仍能弹出改值 —— 主题不是封面取色时这个档位没有意义。
+          enabled: skin.themeSource == ThemeSource.cover,
           options: const [CoverMood.calm, CoverMood.vivid],
           selected: skin.coverMood,
           labelOf: coverMoodLabel,
@@ -790,9 +809,8 @@ class _AppearancePageState extends State<AppearancePage> {
                 children: [
                   Text(
                     '${(skin.liquidSoundVolume * 100).round()}%',
-                    style: MeiloType.body(
-                      tracking,
-                    ).copyWith(color: MeiloSkin.sub(dark)),
+                    style: MeiloType.body(tracking)
+                        .copyWith(color: MeiloSkin.sub(dark)),
                   ),
                   const SizedBox(width: 4),
                   IosRowAction(
@@ -932,9 +950,8 @@ class _AppearancePageState extends State<AppearancePage> {
                   scene.subtitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: MeiloType.caption1(
-                    tracking,
-                  ).copyWith(color: MeiloSkin.sub(dark)),
+                  style: MeiloType.caption1(tracking)
+                      .copyWith(color: MeiloSkin.sub(dark)),
                 ),
               ],
             ),
@@ -948,15 +965,22 @@ class _AppearancePageState extends State<AppearancePage> {
   /// 交互式材质预览：真实材质层（[navGlassShell]）画一遍迷你播放条 + 四格底栏。
   ///
   /// 这一块不解释材质，它**就是**材质：三档之间的差别（折射 / 磨砂 / 纯色）
-  /// 在同一块彩色底纹上一眼可辨，比任何一句副标都直接。底纹刻意做了两块
-  /// 彩色光斑 —— 玻璃要有东西可折射才看得出是玻璃。
+  /// 在同一块底纹上一眼可辨，比任何一句副标都直接。底纹不再写死薰衣草紫 /
+  /// 蓝黑两套死色，改为跟随当前主题（[MeiloSkin.card] → [MeiloSkin.page]），
+  /// 上面压三块高对比度专辑色卡 —— 玻璃得有东西可折射才看得出是玻璃，
+  /// 轻磨砂要把色卡糊成柔团，纯色档则整块挡住，三档差异明确。
+  ///
+  /// 布局按真机比例：上方一条**全宽**迷你播放条，下方 Expanded 导航胶囊
+  /// + 右侧等高圆形搜索钮（胶囊正圆、中性选中块只在「首页」一格）。
   Widget _barPreview(bool dark, double tracking, SkinController skin) {
     final accent = skin.accentFor(dark);
     final radius = BorderRadius.circular(18);
     return KeyedSubtree(
       key: const ValueKey<String>('appearance-bar-preview'),
       child: Container(
-        height: 104,
+        // 124 - (12 + 12) 内距 - 30 播放条 - 10 间距 = 60：导航胶囊恰好是
+        // 真机展开态的高度，圆角 = h / 2 也就真的是正圆。
+        height: 124,
         decoration: BoxDecoration(
           borderRadius: radius,
           gradient: LinearGradient(
@@ -964,10 +988,10 @@ class _AppearancePageState extends State<AppearancePage> {
             end: Alignment.bottomRight,
             colors: <Color>[
               Color.alphaBlend(
-                accent.withValues(alpha: dark ? 0.30 : 0.18),
-                dark ? const Color(0xFF141419) : const Color(0xFFF4F1FA),
+                accent.withValues(alpha: dark ? 0.26 : 0.16),
+                MeiloSkin.card(dark),
               ),
-              dark ? const Color(0xFF1A1A22) : const Color(0xFFEDE9F6),
+              MeiloSkin.page(dark),
             ],
           ),
         ),
@@ -975,24 +999,55 @@ class _AppearancePageState extends State<AppearancePage> {
           borderRadius: radius,
           child: Stack(
             children: <Widget>[
-              Positioned(left: -22, top: -38, child: _previewBlob(accent, 104)),
+              Positioned(left: -26, top: -44, child: _previewBlob(accent, 116)),
               Positioned(
-                right: -12,
-                bottom: -46,
-                child: _previewBlob(const Color(0xFFFF9F0A), 124),
+                right: -14,
+                top: -30,
+                child: _previewBlob(const Color(0xFFFF9F0A), 120),
+              ),
+              // 模拟内容：三块高对比度色卡压在导航胶囊背后。玻璃档折成柔光、
+              // 轻磨砂糊成色团、纯色档完全挡住 —— 同一块底纹上三档一目了然。
+              Positioned(
+                left: -10,
+                right: -10,
+                bottom: -14,
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: _previewSwatch(accent, const Color(0xFFFF5E7A)),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _previewSwatch(
+                        const Color(0xFF34C759),
+                        const Color(0xFF0A84FF),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _previewSwatch(
+                        const Color(0xFFFF9F0A),
+                        const Color(0xFFFFD60A),
+                      ),
+                    ),
+                  ],
+                ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
                 child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: <Widget>[
                     _miniPlayer(
                       context,
                       dark,
                       accent,
                       _displayedMaterial(skin),
+                      skin.glass,
                     ),
-                    _miniDock(context, dark, tracking, skin, accent),
+                    const SizedBox(height: 10),
+                    Expanded(
+                      child: _miniDock(context, dark, tracking, skin, accent),
+                    ),
                   ],
                 ),
               ),
@@ -1002,6 +1057,23 @@ class _AppearancePageState extends State<AppearancePage> {
       ),
     );
   }
+
+  /// 预览底纹里的一块模拟专辑封面：两色斜切 + 一道极淡白边。
+  Widget _previewSwatch(Color from, Color to) => Container(
+    height: 76,
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(12),
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: <Color>[from, to],
+      ),
+      border: Border.all(
+        color: Colors.white.withValues(alpha: 0.18),
+        width: 0.5,
+      ),
+    ),
+  );
 
   Widget _previewBlob(Color color, double size) => Container(
     width: size,
@@ -1019,22 +1091,34 @@ class _AppearancePageState extends State<AppearancePage> {
 
   /// 预览里的迷你播放条：材质与底栏同源（[navGlassShell] 的 `material`），
   /// 否则关掉液态玻璃总开关后预览会继续演一块折射玻璃。
+  ///
+  /// 全宽（不再写死 226 偏左）：预览里的两块面必须与真机一样铺满可用宽度，
+  /// 不然「玻璃在窄条上好不好看」永远看不出问题。
   Widget _miniPlayer(
     BuildContext context,
     bool dark,
     Color accent,
     NavBarMaterial material,
-  ) => Align(
-    alignment: Alignment.centerLeft,
+    bool refract,
+  ) => SizedBox(
+    width: double.infinity,
+    height: 30,
     child: navGlassShell(
       dark: dark,
       material: material,
-      settings: navGlass(context, dark: dark),
+      // 折射开关（skin.glass）与真机迷你条同一口径：关掉只是压平透镜，
+      // 不是换成纯色面。预览若一直演折射玻璃，这个开关看起来就没生效。
+      settings: refract
+          ? navGlass(context, dark: dark)
+          : navGlass(context, dark: dark).copyWith(
+              thickness: 0,
+              refractiveIndex: 1.0,
+              chromaticAberration: 0,
+            ),
       radius: BorderRadius.circular(15),
-      width: 226,
       height: 30,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
         child: Row(
           children: <Widget>[
             Container(
@@ -1049,7 +1133,7 @@ class _AppearancePageState extends State<AppearancePage> {
                 ),
               ),
             ),
-            const SizedBox(width: 7),
+            const SizedBox(width: 8),
             Expanded(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -1061,9 +1145,9 @@ class _AppearancePageState extends State<AppearancePage> {
                 ],
               ),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 8),
             Icon(AppIcons.play, size: 13, color: MeiloSkin.text(dark)),
-            const SizedBox(width: 5),
+            const SizedBox(width: 6),
             Icon(AppIcons.skipNext, size: 11, color: MeiloSkin.sub(dark)),
             const SizedBox(width: 2),
           ],
@@ -1085,6 +1169,11 @@ class _AppearancePageState extends State<AppearancePage> {
         ),
       );
 
+  /// 预览里的导航胶囊：宽度自适应（Expanded 吃掉剩余宽度），高度由父级
+  /// `Expanded` 给，圆角恒为 `height / 2`（正圆）。右侧搜索圆与胶囊等高。
+  ///
+  /// 选中块是中性透镜（[dockIndicatorColor]），强调色只落在「首页」这一格的
+  /// 图标与文字上 —— 与真机底栏同一条规矩。
   Widget _miniDock(
     BuildContext context,
     bool dark,
@@ -1093,51 +1182,133 @@ class _AppearancePageState extends State<AppearancePage> {
     Color accent,
   ) {
     const icons = <IconData>[
-      AppIcons.navHome,
+      // 选中态用实心字形：胶囊背后那块中性透镜很淡，细线图标压在上面会糊掉。
+      AppIcons.navHomeFilled,
       AppIcons.navDiscover,
       AppIcons.navLibrary,
       AppIcons.navSettings,
     ];
     const labels = <String>['首页', '发现', '书库', '设置'];
     final showLabels = skin.showDockLabels;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: navGlassShell(
-        dark: dark,
-        material: _displayedMaterial(skin),
-        settings: navGlass(context, dark: dark),
-        radius: BorderRadius.circular(17),
-        width: 196,
-        height: 38,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+    final material = _displayedMaterial(skin);
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints c) {
+        final double h = c.maxHeight.isFinite ? c.maxHeight : 60;
+        final BorderRadius pill = BorderRadius.circular(h / 2);
+        return Row(
           children: <Widget>[
-            for (var i = 0; i < icons.length; i++)
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  Icon(
-                    icons[i],
-                    size: showLabels ? 13 : 16,
-                    color: i == 0 ? accent : MeiloSkin.sub(dark),
-                  ),
-                  if (showLabels) ...<Widget>[
-                    const SizedBox(height: 1),
-                    Text(
-                      labels[i],
-                      style: MeiloType.caption1(tracking).copyWith(
-                        fontSize: 7,
-                        height: 1,
-                        color: i == 0 ? accent : MeiloSkin.sub(dark),
+            Expanded(
+              child: navGlassShell(
+                dark: dark,
+                material: material,
+                settings: skin.glass
+                    ? navGlass(context, dark: dark)
+                    : navGlass(context, dark: dark).copyWith(
+                        // 「折射与色散」关掉时播放条必须跟着压平：这一条就贴在
+                        // 底栏上方，一条有棱一条没有，看起来像两块不同的材质。
+                        thickness: 0,
+                        refractiveIndex: 1.0,
+                        chromaticAberration: 0,
                       ),
-                    ),
-                  ],
-                ],
+                radius: pill,
+                height: h,
+                child: LayoutBuilder(
+                  builder: (BuildContext context, BoxConstraints inner) {
+                    final double slot = inner.maxWidth / icons.length;
+                    final double indicatorHeight = h - 8;
+                    // 内层让出 4dp 横 / 3dp 纵：选中矩形与胶囊的圆角同心，不会在
+                    // 左端顶到胶囊边缘变成一条被切掉一角的色带。
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 3,
+                      ),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          // 中性选中块：整颗胶囊，贴在「首页」那一格。
+                          Positioned(
+                            left: 0,
+                            top: (inner.maxHeight - indicatorHeight) / 2 - 3,
+                            width: slot,
+                            height: indicatorHeight,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: dockIndicatorColor(dark),
+                                borderRadius: BorderRadius.circular(
+                                  indicatorHeight / 2,
+                                ),
+                              ),
+                            ),
+                          ),
+                          Row(
+                            children: <Widget>[
+                              for (var i = 0; i < icons.length; i++)
+                                Expanded(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: <Widget>[
+                                      Icon(
+                                        icons[i],
+                                        size: showLabels ? h * 0.34 : h * 0.42,
+                                        color: i == 0
+                                            ? accent
+                                            : MeiloSkin.sub(dark),
+                                      ),
+                                      if (showLabels) ...<Widget>[
+                                        const SizedBox(height: 1),
+                                        Text(
+                                          labels[i],
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          overflow: TextOverflow.fade,
+                                          style: MeiloType.caption1(tracking)
+                                              .copyWith(
+                                                fontSize: 8,
+                                                height: 1,
+                                                color: i == 0
+                                                    ? accent
+                                                    : MeiloSkin.sub(dark),
+                                              ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
               ),
+            ),
+            const SizedBox(width: 8),
+            // 右侧搜索圆：与导航胶囊同高、正圆，图标同样按高度取比例。
+            SizedBox(
+              width: h,
+              height: h,
+              child: navGlassShell(
+                dark: dark,
+                material: material,
+                settings: navGlass(context, dark: dark),
+                radius: BorderRadius.circular(h / 2),
+                width: h,
+                height: h,
+                child: Center(
+                  child: Icon(
+                    AppIcons.search,
+                    size: h * 0.36,
+                    color: MeiloSkin.sub(dark),
+                  ),
+                ),
+              ),
+            ),
           ],
-        ),
-      ),
+        );
+      },
     );
   }
 

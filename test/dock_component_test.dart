@@ -68,13 +68,10 @@ void main() {
   testWidgets('点搜索圆交回宿主', (tester) async {
     var searched = 0;
     await pumpDock(tester, onSearch: () => searched++);
-    // 紧凑态自己也有一枚搜索圆（常驻挂载，展开态 opacity 0）：只点库组件里那颗。
-    await tester.tap(
-      find.descendant(
-        of: find.byType(GlassTabBar),
-        matching: find.byIcon(Icons.search_rounded),
-      ),
-    );
+    // P1-5 之后全场只剩**一枚**搜索圆：展开态与紧凑态共用它（钉在 right: 0，
+    // 直径随形态 60 → 50 插值）。库那颗尾随药丸只留下来占位，字形已藏掉，
+    // 所以这里按 key 点这唯一一枚 —— 按图标找会命中被它压住的隐藏字形。
+    await tester.tap(find.byKey(const Key('dock-lightweight-search')));
     await tester.pumpAndSettle();
     expect(searched, 1);
   });

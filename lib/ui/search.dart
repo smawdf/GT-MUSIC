@@ -238,6 +238,22 @@ class _SearchViewState extends State<SearchView> {
         }
       });
     }
+    // 带词 / 带分类进来要真的搜一次。
+    //
+    // 为什么不能只靠上面那两行 `_controller.text = ...`：listener 是在它们之后
+    // 才挂上的（见上面），写 text 触发不到 `_scheduleRemote`，于是 `_keyword`
+    // 非空、结果表却是空的，首屏直接落进「没有找到结果」的假空态。
+    // 等一帧再发：让首帧先把搜索框与大标题画出来，别让一次网络往返挡住开场。
+    final seeded = _keyword;
+    if (seeded.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        // 这一帧之内用户可能已经改了词：只有在还是同一个词时才补发，
+        // 否则会拿旧词盖掉 listener 刚排下的那次新搜索。
+        if (mounted && _keyword == seeded && _remoteHits.isEmpty) {
+          _fetchRemote(seeded);
+        }
+      });
+    }
   }
 
   @override
@@ -500,12 +516,14 @@ class _SearchViewState extends State<SearchView> {
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop && widget.handleSystemBack) widget.onClose();
       },
-      child: Scaffold(
-        // 搜索页是**整页**，不是盖在内容上的浮层：底色必须自己铺。
-        // 原先写 Colors.transparent，靠外面 _overlaySlot 那层透明到底色，
-        // 结果首页的封面、设置页的行文字全从搜索页缝里透上来（实机一眼可见）。
-        backgroundColor: MeiloSkin.page(dark),
-        body: SafeArea(
+      child: DecoratedBox(
+        decoration: MeiloSkin.pageDecoration(dark),
+        child: Scaffold(
+          // 搜索页是**整页**，不是盖在内容上的浮层：画布由外层
+          // pageDecoration 铺满（纯色 / 渐变 / 封面取色三种模式同源），
+          // Scaffold 自己透明 —— 否则首页封面、设置页行文字会从缝里透上来。
+          backgroundColor: Colors.transparent,
+          body: SafeArea(
           bottom: false,
           // 顶栏、搜索框、分类药丸全进滚动流：手指上推时只留 62dp 工具栏，
           // 内容区因此多出一整屏呼吸空间（Apple Music 搜索页就是这个骨架）。
@@ -523,6 +541,8 @@ class _SearchViewState extends State<SearchView> {
                   title: _keyword.isEmpty ? null : _keyword,
                   dark: dark,
                   actions: [_closeButton(dark)],
+                  // 顶栏底衬取画布最顶端的颜色：渐变风格下不会比背景差一档。
+                  backgroundColor: MeiloSkin.pageTop(dark),
                 ),
               ),
               SliverToBoxAdapter(child: _searchHeader(dark, tracking)),
@@ -540,6 +560,7 @@ class _SearchViewState extends State<SearchView> {
                 ..._preStateSlivers(dark, tracking),
             ],
           ),
+        ),
         ),
       ),
     );
@@ -586,7 +607,9 @@ class _SearchViewState extends State<SearchView> {
             controller: _controller,
             focusNode: _focusNode,
             placeholder: '搜书名、演播者，空格分词，也能打拼音',
-            autofocus: true,
+            // 按分类进来（点发现页题材胶囊）不自动弹键盘：键盘一占就是半屏，
+            // 刚打开的类目列表只剩两三行可看。
+            autofocus: (widget.initialCategory ?? '').trim().isEmpty,
             textStyle: MeiloType.body(tracking),
             placeholderStyle: MeiloType.subheadline(tracking),
             iconColor: MeiloSkin.faint(dark),
@@ -636,6 +659,16 @@ class _SearchViewState extends State<SearchView> {
       ),
     );
   }
+
+  /// 末尾留白 / 空态底部让位的高度。
+  ///
+  /// 与全站同一套口径（[calculateBottomInset]：实测栏高 + 呼吸缝），不再手写
+  /// 120 这种常量 —— 手写的在别人机型上不是差一截，就是小屏上多出一片空。
+  double get _bottomInset => calculateBottomInset(
+    context,
+    hasActiveTrack: widget.state.hasActiveTrack,
+    measured: widget.state.bottomClusterHeight,
+  );
 
   List<Widget> _preStateSlivers(bool dark, double tracking) {
     // 空态的三个入口（试试这些 / 按题材）都得跟着模式走：音乐模式下还给听书的
@@ -736,7 +769,7 @@ class _SearchViewState extends State<SearchView> {
       // 12 个题材摊成两列色块（照 MeiloX 的「浏览分类」），比一排横滑药丸好点。
       SliverCategoryGrid(labels: _topCategories(music), onTap: _search),
       // 底部留白给悬浮胶囊底栏，免得最后一行被盖住。
-      const SliverToBoxAdapter(child: SizedBox(height: 120)),
+      SliverToBoxAdapter(child: SizedBox(height: _bottomInset + 24)),
     ];
   }
 
@@ -756,19 +789,24 @@ class _SearchViewState extends State<SearchView> {
       return [
         SliverFillRemaining(
           hasScrollBody: false,
-          child: IosEmpty(
-            icon: AppIcons.searchCupertino,
-            title: hasKeyword
-                ? '没有找到结果'
-                : selectedCategory != null
-                ? '这个题材还没有结果'
-                : '搜点什么',
-            // 文案里留着「源站」：用户得知道搜的是外部源，不是本地书库。
-            message: hasKeyword
-                ? '源站里没搜到与「$_keyword」相关的歌或书'
-                : selectedCategory != null
-                ? '源站里没找到「$selectedCategory」'
-                : '输入书名、演播者或题材，直接搜源站',
+          // 空态是居中的：底下不让出就落进常驻底栏的覆盖带里，
+          // 「换个词试试」这句小字会被玻璃压掉半行。
+          child: Padding(
+            padding: EdgeInsets.only(bottom: _bottomInset),
+            child: IosEmpty(
+              icon: AppIcons.searchCupertino,
+              title: hasKeyword
+                  ? '没有找到结果'
+                  : selectedCategory != null
+                  ? '这个题材还没有结果'
+                  : '搜点什么',
+              // 文案里留着「源站」：用户得知道搜的是外部源，不是本地书库。
+              message: hasKeyword
+                  ? '源站里没搜到与「$_keyword」相关的歌或书'
+                  : selectedCategory != null
+                  ? '源站里没找到「$selectedCategory」'
+                  : '输入书名、演播者或题材，直接搜源站',
+            ),
           ),
         ),
       ];
@@ -806,7 +844,7 @@ class _SearchViewState extends State<SearchView> {
         if (_secondaryOpen) children.add(carded(secondary));
       }
     }
-    children.add(const SizedBox(height: 120));
+    children.add(SizedBox(height: _bottomInset + 24));
 
     return [SliverList(delegate: SliverChildListDelegate(children))];
   }

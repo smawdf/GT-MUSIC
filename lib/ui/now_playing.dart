@@ -4,6 +4,7 @@ import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 
 import '../audio_eq.dart';
 import '../audio_output.dart';
+import '../cover_cache.dart';
 import 'ios/app_icons.dart';
 import 'audio_output_sheet.dart';
 
@@ -422,8 +423,14 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       return;
     }
     _controlsFade.animateTo(target, curve: Curves.easeOutCubic).whenComplete(() {
-      if (mounted && _controlsHidden != hidden) {
-        setState(() => _controlsHidden = hidden);
+      if (!mounted) return;
+      // 竞态：动画跑着的这 250ms 里用户可能又点了一下歌词（或切回封面态），
+      // 这时拿**进来时**算的 hidden 落状态，会把已经重新可见的控制区标成
+      // 收起 —— 下一帧控制块就凭空滑走了。回调里重算一次当前真值。
+      final nowHidden =
+          _pane == NowPlayingPane.lyrics && !_lyricsControlsVisible;
+      if (_controlsHidden != nowHidden) {
+        setState(() => _controlsHidden = nowHidden);
       }
     });
   }
@@ -523,6 +530,33 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       widget.audioOutput ?? AudioOutputController();
 
   bool get _ownsAudioOutput => widget.audioOutput == null;
+
+  // ── 封面 / 收藏强调色同步 ────────────────────────────────────────────────
+
+  /// 已经真正画出来的封面 URL。封面出现之前，收藏星标不切到新歌的强调色 ——
+  /// 否则就是「星标先变色、封面还在淡入」的那半拍。
+  String? _coverReadyUrl;
+
+  /// 最近一次「封面已就绪」时解析出的强调色。新封面还没出来时沿用它，
+  /// 而不是先退回中性白再跳一次。
+  Color? _lastReadyAccent;
+
+  /// 当前封面是否已经可见：无封面地址（纯文字歌）视为立即可见；
+  /// `CoverCache` 里已有本地文件时也算（`CoverArt` 会立刻铺本地底图）。
+  bool get _coverReady =>
+      _cover.isEmpty ||
+      _coverReadyUrl == _cover ||
+      CoverCache.peekCachedPath(_cover) != null;
+
+  /// [CoverArt.onImageReady]：封面画出来了，记下是哪一张，再触发一次重建
+  /// 让收藏色跟上。同一张只记一次，避免每帧 setState。
+  ///
+  /// [url] 由调用点在 build 时捕获，而不是在这里读 `_cover`：post-frame 回调
+  /// 可能跨过一次切歌，读当前值会把新歌误标成「已就绪」。
+  void _onCoverRendered(String url) {
+    if (!mounted || url.isEmpty || _coverReadyUrl == url) return;
+    setState(() => _coverReadyUrl = url);
+  }
 
   /// 音量条按下进度。与进度条同一个 spring（damping 0.6 / stiffness 200）：
   /// 7→12 的粗细与整行 1.05 的放大都读它，手指一按就弹，不等 tap 的 100ms。
@@ -1186,12 +1220,17 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                               child: Padding(
                                 padding: EdgeInsets.only(
                                   top: headerTop,
+                                  // 队列内容止于控制区上沿：控制块现在按
+                                  // controlsScale × plan.scale（totalScale）
+                                  // 整体缩放，这里同口径扣掉标题块 + 间距，
+                                  // 两边不会差出十几 dp 的空档或压字。
                                   bottom:
                                       h -
                                       plan.controlsTop -
                                       (AmLayout.titleBlockHeight +
                                               AmLayout.infoToProgress) *
-                                          plan.controlsScale,
+                                          plan.controlsScale *
+                                          plan.scale,
                                 ),
                                 child: child,
                               ),
@@ -1592,17 +1631,22 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       ],
     );
 
-    if (canStageDrag) {
-      stage = GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        dragStartBehavior: DragStartBehavior.down,
-        onVerticalDragStart: widget.onSheetDragStart,
-        onVerticalDragUpdate: widget.onSheetDragUpdate,
-        onVerticalDragEnd: widget.onSheetDragEnd,
-        onVerticalDragCancel: widget.onSheetDragCancel,
-        child: stage,
-      );
-    }
+    // 舞台根节点**永远是同一个 GestureDetector**，只在主态挂上 4 个纵向拖拽
+    // 回调（与上面那根抓手的 `canHandleDrag` 同一个写法）。
+    //
+    // 早先这里写成 `if (canStageDrag) stage = GestureDetector(...)`：主态是
+    // GestureDetector、歌词态与队列态是裸 Stack，点一下「歌词」根组件类型就换，
+    // Flutter 会把整棵 stage（含 LyricsPane）卸载重建 —— 每次进歌词都重新取一次
+    // 词，屏上先闪一帧「正在取歌词…」。回调按条件开关，组件树身份不变。
+    stage = GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      dragStartBehavior: DragStartBehavior.down,
+      onVerticalDragStart: canStageDrag ? widget.onSheetDragStart : null,
+      onVerticalDragUpdate: canStageDrag ? widget.onSheetDragUpdate : null,
+      onVerticalDragEnd: canStageDrag ? widget.onSheetDragEnd : null,
+      onVerticalDragCancel: canStageDrag ? widget.onSheetDragCancel : null,
+      child: stage,
+    );
     return stage;
   }
 
@@ -1751,64 +1795,77 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     // 只剩 257，比封面短一截。这里统一按 1/scale 放宽排，缩完正好落回设计
     // 宽度 —— 各分辨率比例一致。宽度比父级宽几 dp，靠 OverflowBox 让它先按
     // 大尺寸排版、再由 Transform 缩回来。
-    final scale = plan.controlsScale;
-    final contentWidth = width / scale;
+    //
+    // **排版高度必须是设计稿的 321（[AmLayout.mainControlsHeight]），不能乘
+    // plan.scale**：这一簇里的字号、间距、命中区全是绝对常量，内容天生就要
+    // 321dp。早先按 `controlsHeight`（= 321 × k）排版，< 360dp 的屏（k 被
+    // clamp 到 0.90）上内容比盒子高 32.1dp，底部动作栏直接溢出报错。现在内层
+    // 按 321 排，外层按 totalScale = controlsScale × scale 缩回来：需要的绘制
+    // 高度 321 × totalScale 与 `controlsTop` 的推导严丝合缝，底边正好压在屏幕
+    // 底（412dp 也不再留一条死白）。
+    final totalScale = plan.controlsScale * plan.scale;
+    final contentWidth = width / totalScale;
     // 三行同一条竖线：封面内距（源码 `progressInset = 26.dp` 与 `artworkInset`
     // 同值，AppleMusicDimensions.kt:7-8）。进度条不加宽，只加粗 —— 见
     // AmLayout.scrubHeightIdle/Active（YG 2026-11-06：「宽是上下」）。
-    final bodyPad = plan.hPad / scale;
-    // 上沿钉在 plan.controlsTop，整块按 plan.controlsScale 从顶边往下缩 ——
-    // 缩放后底边正好落回屏幕底（controlsTop + controlsHeight × scale == h），
-    // 矮屏只是字与间距一起小一档，版式比例不变。
+    final bodyPad = plan.hPad / totalScale;
+    // 上沿钉在 plan.controlsTop，整块按 totalScale 从顶边往下缩 ——
+    // 缩放后底边正好落回屏幕底（controlsTop + mainControlsHeight × totalScale
+    // == h），矮屏只是字与间距一起小一档，版式比例不变。
     return Padding(
       padding: EdgeInsets.only(top: plan.controlsTop),
       // 缩放只改绘制，不改布局：不减出来的话 SizedBox 仍按未缩高度要位，
-      // 矮屏上留给它的只有 controlsHeight × scale，Column 就会溢出
-      // （360×640 实测溢出 51dp，最下面那条动作栏被裁掉）。OverflowBox 让
-      // 内容按原始高度排版，再由 Transform 缩到剩下的那段里。
+      // 矮屏上留给它的只有 mainControlsHeight × totalScale，Column 就会溢出。
+      // OverflowBox 让内容按 321 排版，再由 Transform 缩到剩下的那段里。
       child: SizedBox(
-        height: plan.controlsHeight * plan.controlsScale,
+        height: AmLayout.mainControlsHeight * totalScale,
         child: OverflowBox(
           alignment: Alignment.topCenter,
           minWidth: contentWidth,
           maxWidth: contentWidth,
-          minHeight: plan.controlsHeight,
-          maxHeight: plan.controlsHeight,
+          minHeight: AmLayout.mainControlsHeight,
+          maxHeight: AmLayout.mainControlsHeight,
           child: Transform.scale(
-            scale: plan.controlsScale,
+            scale: totalScale,
             alignment: Alignment.topCenter,
-            child: SizedBox(
-              height: plan.controlsHeight,
-              child: Padding(
-                padding: EdgeInsets.zero,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const SizedBox(height: AmLayout.titleBlockHeight),
-                    const SizedBox(height: AmLayout.infoToProgress),
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: bodyPad),
-                      child: _buildScrubber(tracking),
-                    ),
-                    const SizedBox(height: AmLayout.progressToTransport),
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: bodyPad),
-                      child: _buildTransport(),
-                    ),
-                    const SizedBox(height: AmLayout.transportToVolume),
-                    // 音量槽位挂在控制区里（不是舞台另一层）：歌词态控制区
-                    // 整体下滑 / 淡出时它跟着一起走，不会留一条悬在歌词上。
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: bodyPad),
-                      child: _buildVolumeBar(),
-                    ),
-                    const SizedBox(height: AmLayout.volumeToActions),
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: bodyPad),
-                      child: _buildBottomRow(),
-                    ),
-                    const SizedBox(height: AmLayout.bottomPad),
-                  ],
+            // 大字号（系统 1.3× / 2×）下这一簇会自己顶破 321 的固定行高：
+            // 时间行、传输键、动作栏都是绝对尺寸。整块钳到 1.15 倍；22dp 的
+            // 时间行连 1.15 都装不下，在那一段单独再钳死（见 _buildScrubber）。
+            child: MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 1.15,
+              child: SizedBox(
+                height: AmLayout.mainControlsHeight,
+                child: Padding(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: AmLayout.titleBlockHeight),
+                      const SizedBox(height: AmLayout.infoToProgress),
+                      Padding(
+                        padding: EdgeInsets.symmetric(horizontal: bodyPad),
+                        child: _buildScrubber(tracking),
+                      ),
+                      const SizedBox(height: AmLayout.progressToTransport),
+                      Padding(
+                        padding: EdgeInsets.symmetric(horizontal: bodyPad),
+                        child: _buildTransport(),
+                      ),
+                      const SizedBox(height: AmLayout.transportToVolume),
+                      // 音量槽位挂在控制区里（不是舞台另一层）：歌词态控制区
+                      // 整体下滑 / 淡出时它跟着一起走，不会留一条悬在歌词上。
+                      Padding(
+                        padding: EdgeInsets.symmetric(horizontal: bodyPad),
+                        child: _buildVolumeBar(),
+                      ),
+                      const SizedBox(height: AmLayout.volumeToActions),
+                      Padding(
+                        padding: EdgeInsets.symmetric(horizontal: bodyPad),
+                        child: _buildBottomRow(),
+                      ),
+                      const SizedBox(height: AmLayout.bottomPad),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1826,21 +1883,41 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   /// 字，所以不存在交叉淡入那种重影。
   Widget _buildTitleRow(double tracking, {double p = 0}) {
     final v = p.clamp(0.0, 1.0);
+    // 收藏星标的颜色 = 当前封面的动态强调色（Apple Music 的口径）。但**封面
+    // 就绪之前不切**：切歌瞬间 palette 已经是新歌的颜色、封面却还在下载/淡入，
+    // 星标先变会让眼睛觉得「封面慢了」。就绪前沿用上一张封面的强调色。
+    final dynamicAccent = MeiloAccent.resolve(
+      widget.palette.accent,
+      isDark: _dark,
+    );
+    final ready = _coverReady;
+    if (ready) _lastReadyAccent = dynamicAccent;
+    final starAccent = ready
+        ? dynamicAccent
+        : (_lastReadyAccent ?? (_dark ? Colors.white : Colors.black));
     return AmTitleRow(
       title: _title,
       artist: _subtitle,
       dark: _dark,
       tracking: tracking,
       liked: _s.isFaved(_s.bookId),
-      accent: MeiloAccent.resolve(widget.palette.accent, isDark: _dark),
+      accent: starAccent,
       favoriteBuilder: (context, icon, color, liked, onTap) =>
-          _AnimatedFavoriteButton(
-            key: const ValueKey<String>('am-favorite-star-btn'),
-            icon: icon,
-            color: color,
-            liked: liked,
-            dark: _dark,
-            onTap: onTap,
+          // 就绪那一帧颜色可能一次跨两首歌：240ms easeOutCubic 平滑过去，
+          // 不做硬切。ColorTween 的 begin 由 TweenAnimationBuilder 从当前
+          // 动画值接上，所以中途再换色也不会跳。
+          TweenAnimationBuilder<Color?>(
+            tween: ColorTween(end: color),
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            builder: (context, animated, _) => _AnimatedFavoriteButton(
+              key: const ValueKey<String>('am-favorite-star-btn'),
+              icon: icon,
+              color: animated ?? color,
+              liked: liked,
+              dark: _dark,
+              onTap: onTap,
+            ),
           ),
       onLike: () => setState(() => _s.toggleFavOf(_s.bookId)),
       onMore: _more,
@@ -2315,6 +2392,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   /// 下缘用垂直 ShaderMask 从 60% 处开始渐隐，融进 BHP 流体背景而不出硬边。
   Widget _fullBleedArtwork(double width, PlayPlan plan) {
     final height = fullBleedArtworkHeight(width, plan);
+    final coverUrl = _cover;
     return ShaderMask(
       key: const ValueKey<String>('am-full-bleed-artwork'),
       shaderCallback: (bounds) => LinearGradient(
@@ -2335,10 +2413,11 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
           trackKey: _trackKey,
           reduced: Motion.reduced(context),
           child: CoverArt(
-            url: _cover,
+            url: coverUrl,
             size: width,
             radius: 0,
             expand: true,
+            onImageReady: () => _onCoverRendered(coverUrl),
             placeholderColor: playerBackdropBaseColor(
               widget.palette,
               dark: widget.dark,
@@ -2354,6 +2433,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   Widget _artworkImage(double side) {
     // 曲目身份由外层 TrackArtworkSwitcher 负责；这里只缓存静态位图。
     // 同一首换源时仍走 URL 键的轻量淡换，但不再叠一层缩放。
+    final coverUrl = _cover;
     return RepaintBoundary(
       child: AnimatedSwitcher(
         duration: Motion.of(context, AmMotion.artworkSwap),
@@ -2364,10 +2444,11 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
         child: KeyedSubtree(
           key: ValueKey<String>(_cover),
           child: CoverArt(
-            url: _cover,
+            url: coverUrl,
             size: side,
             radius: 0,
             decodeSize: side,
+            onImageReady: () => _onCoverRendered(coverUrl),
             placeholderColor: playerBackdropBaseColor(
               widget.palette,
               dark: widget.dark,
@@ -2468,8 +2549,13 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
               ),
             ),
               const SizedBox(height: 2),
-              SizedBox(
-                height: AmLayout.timeRowHeight,
+              // 时间行是固定的 22dp（AmLayout.timeRowHeight），装不下 1.3×
+              // 系统字号：整行钳死 1.0，宁可时间戳不跟着放大，也不能让
+              // 进度条把上下两段顶开。
+              MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1.0,
+                child: SizedBox(
+                  height: AmLayout.timeRowHeight,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 2),
                   child: Row(
@@ -2540,6 +2626,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                       ),
                     ],
                   ),
+                ),
                 ),
               ),
           ],
@@ -2673,6 +2760,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                   // 静音时左喇叭换成「打叉」那一颗，形状本身就是状态。
                   icon: v <= 0 ? AppIcons.volumeOff : AppIcons.volumeDown,
                   color: ink,
+                  dark: _dark,
                   semanticLabel: '降低音量',
                   bounce: _volumeEndpoint == 0 ? pulse : 0,
                   nudgeX: volumeSpeakerNudge(t, isRight: false),
@@ -2698,6 +2786,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                 _VolumeStepButton(
                   icon: AppIcons.volumeUp,
                   color: ink,
+                  dark: _dark,
                   semanticLabel: '提高音量',
                   bounce: _volumeEndpoint == 1 ? pulse : 0,
                   nudgeX: volumeSpeakerNudge(t, isRight: true),
@@ -2748,63 +2837,75 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     };
     // 整行 α0.5 的弱化交给每颗键自己（_BottomButton 内部）：外层统一压
     // 0.5 的话，选中那颗也会被一起压掉，看不出「已开启」。
+    //
+    // 四颗等分整行宽度（360dp 屏上每颗约 77dp）：外接蓝牙时设备名才有地方
+    // 完整居中显示，而不是在 56dp 里被截成「Xiaomi B...」。等分也保证四颗
+    // 始终严格等距、以页面中轴左右对称。
     return SizedBox(
       height: AmLayout.actionHit,
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          _BottomButton(
-            icon: AppIcons.lyrics,
-            color: ink,
-            dark: _dark,
-            // 歌词态 = 选中态：字形换实心 + accent 提亮（行 α 回到 1.0）。
-            // 2026-11-07 按实拍口径从「白圆抠字」改成这一版：白圆是源码给
-            // 「睡眠定时已启用」那种长驻动作的形状，不是歌词键的。
-            selected: _pane == NowPlayingPane.lyrics,
-            selectedIcon: AppIcons.lyricsFilled,
-            selectedColor: accent,
-            // 进/出同一个键：无障碍台词跟着当前所在态走。
-            semanticLabel: _pane == NowPlayingPane.lyrics ? '退出歌词' : '歌词',
-            onTap: () => _toPane(NowPlayingPane.lyrics),
+          Expanded(
+            child: _BottomButton(
+              icon: AppIcons.lyrics,
+              color: ink,
+              dark: _dark,
+              // 歌词态 = 选中态：字形换实心 + accent 提亮（行 α 回到 1.0）。
+              // 2026-11-07 按实拍口径从「白圆抠字」改成这一版：白圆是源码给
+              // 「睡眠定时已启用」那种长驻动作的形状，不是歌词键的。
+              selected: _pane == NowPlayingPane.lyrics,
+              selectedIcon: AppIcons.lyricsFilled,
+              selectedColor: accent,
+              // 进/出同一个键：无障碍台词跟着当前所在态走。
+              semanticLabel: _pane == NowPlayingPane.lyrics ? '退出歌词' : '歌词',
+              onTap: () => _toPane(NowPlayingPane.lyrics),
+            ),
           ),
-          _BottomButton(
-            key: const ValueKey<String>('now-playing-audio-output-btn'),
-            icon: outputIcon,
-            color: ink,
-            dark: _dark,
-            selected: external,
-            selectedColor: accent,
-            semanticLabel: external ? '音频输出：${device.name}' : '音频输出',
-            showDeviceName: external,
-            deviceName: device.name,
-            deviceColor: accent,
-            onTap: () {
-              unawaited(
-                showAudioOutputSheet(
-                  context: context,
-                  controller: _audioOutput,
-                  dark: _dark,
-                ),
-              );
-            },
+          Expanded(
+            child: _BottomButton(
+              key: const ValueKey<String>('now-playing-audio-output-btn'),
+              icon: outputIcon,
+              color: ink,
+              dark: _dark,
+              selected: external,
+              selectedColor: accent,
+              semanticLabel: external ? '音频输出：${device.name}' : '音频输出',
+              showDeviceName: external,
+              deviceName: device.name,
+              deviceColor: accent,
+              onTap: () {
+                unawaited(
+                  showAudioOutputSheet(
+                    context: context,
+                    controller: _audioOutput,
+                    dark: MeiloSkin.sheetDark(context),
+                  ),
+                );
+              },
+            ),
           ),
-          _BottomButton(
-            icon: modeIcon,
-            color: ink,
-            dark: _dark,
-            semanticLabel: widget.player.modeLabel,
-            onTap: () => setState(widget.player.cycleMode),
+          Expanded(
+            child: _BottomButton(
+              icon: modeIcon,
+              color: ink,
+              dark: _dark,
+              semanticLabel: widget.player.modeLabel,
+              onTap: () => setState(widget.player.cycleMode),
+            ),
           ),
           // 「选集」不摆在这一排：听歌本来就只有四颗键（歌词 / 音频输出 /
           // 模式 / 待播），多回目书多出一颗会让同一个页面在两种内容下长得
           // 不一样。选集入口挪进待播清单的标题行（见 [MusicQueuePage.onOpenEpisodes]）。
-          _BottomButton(
-            icon: AppIcons.queue,
-            color: ink,
-            dark: _dark,
-            selected: _pane == NowPlayingPane.queue,
-            semanticLabel: '待播清单',
-            onTap: () => _toPane(NowPlayingPane.queue),
+          Expanded(
+            child: _BottomButton(
+              icon: AppIcons.queue,
+              color: ink,
+              dark: _dark,
+              selected: _pane == NowPlayingPane.queue,
+              semanticLabel: '待播清单',
+              onTap: () => _toPane(NowPlayingPane.queue),
+            ),
           ),
         ],
       ),
@@ -2838,12 +2939,15 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       // 控制条自动收起后歌词下半屏恢复清晰，只留极浅底缘渐隐。
       controlsVisible: !_controlsHidden,
       position: _position,
-      // 展示时钟只在「真的在放 + 歌词这一层看得见」时转：封面态 `_lyric.value`
-      // 恒为 0、队列态被 `amQueueDetailAlpha` 盖掉，这两种情况下还按 60fps 逐字
-      // 上色是白烧帧。
+      // 展示时钟只在「真的在放 + 歌词这一层看得见」时转：队列态被
+      // `amQueueDetailAlpha` 盖掉，那时还按 60fps 逐字上色是白烧帧。
+      //
+      // 判据用**面板身份**（_pane），不用过渡进度 `_lyric.value > 0`：后者要
+      // 等 250ms 的转场动画跨过第一帧才为真，点下「歌词」后有两百毫秒歌词
+      // 停在上一次的高亮行上不动，看着像时钟没走。
       playing:
+          _pane == NowPlayingPane.lyrics &&
           _s.playing &&
-          _lyric.value > 0 &&
           amQueueDetailAlpha(_queue.value) < 0.99,
       speed: _s.speed,
       tracking: tracking,
@@ -3282,6 +3386,7 @@ class _VolumeStepButton extends StatelessWidget {
   const _VolumeStepButton({
     required this.icon,
     required this.color,
+    required this.dark,
     required this.semanticLabel,
     required this.bounce,
     required this.nudgeX,
@@ -3293,6 +3398,11 @@ class _VolumeStepButton extends StatelessWidget {
 
   final IconData icon;
   final Color color;
+
+  /// 播放页舞台的明暗。**不能**读 `Theme.of(context).brightness`：全屏播放页
+  /// 是固定的深色舞台，外层 MaterialApp 却是浅色主题，按压提亮方向会反掉
+  /// （浅色下朝黑提亮，暗舞台上的喇叭越按越黑）。
+  final bool dark;
   final String semanticLabel;
 
   /// 端点脉冲带来的额外缩放（0..volumeEndpointPulseScale）。
@@ -3321,9 +3431,7 @@ class _VolumeStepButton extends StatelessWidget {
     final glow = activeGlow * (0.4 + 0.6 * sideBias);
     final glowColor = Color.lerp(
           color,
-          Theme.of(context).brightness == Brightness.dark
-              ? Colors.white
-              : Colors.black,
+          dark ? Colors.white : Colors.black,
           glow,
         ) ??
         color;
@@ -3672,9 +3780,14 @@ class _BottomButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final externalDevice = showDeviceName && deviceName != null;
-    // 高对比反色胶囊：选中时深色底白字形、浅色底黑字形；外接音频输出
-    // 保留原来的强调色，免得设备名与图标一起被反色吞掉。
+    // 设备名字段空串（原生某次只回了 id，或测试注入的假设备）时不能进
+    // 「图标 + 设备名」那一支：会把一颗 20dp 的图标配一行空文字排出来，
+    // 图标比平时小一号、还错位，看着像键坏了。
+    final externalDevice =
+        showDeviceName && (deviceName?.trim().isNotEmpty ?? false);
+    // 高对比反色胶囊：选中时深色底白字形、浅色底黑字形。外接音频输出**不画
+    // 胶囊**：Apple Music 播放页底栏只给「歌词 / 队列」这类面板切换键垫底，
+    // 蓝牙/AirPlay 键只提亮图标、在图标下方优雅居中显示设备名。
     final pillColor = dark
         ? Colors.white.withValues(alpha: 0.88)
         : Colors.black.withValues(alpha: 0.86);
@@ -3684,32 +3797,9 @@ class _BottomButton extends StatelessWidget {
         : color;
     final iconWidget = Icon(
       selected ? (selectedIcon ?? icon) : icon,
-      size: 22,
+      size: externalDevice ? 20 : 22,
       color: fg,
     );
-    // Apple Music 选中态：36×32dp 的高对比圆角胶囊 + 满不透明度图标。
-    // 字形语义不变（歌词仍是实心），颜色反相保证在亮胶囊上读得清。
-    final pill = selected
-        ? Positioned(
-            key: ValueKey<String>(
-              'am-bottom-pill-${semanticLabel ?? (selected ? "已选中" : "未选中")}',
-            ),
-            left: (56 - 36) / 2,
-            top: (AmLayout.actionHit - 32) / 2,
-            width: 36,
-            height: 32,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: externalDevice
-                    ? (dark
-                          ? Colors.white.withValues(alpha: 0.22)
-                          : Colors.black.withValues(alpha: 0.12))
-                    : pillColor,
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-          )
-        : null;
     return Opacity(
       // 整行 α0.5（源码）改由每颗键自己承担，选中那颗例外 —— 外层统一压
       // 0.5 的话，选了也看不出「已开启」。
@@ -3722,46 +3812,69 @@ class _BottomButton extends StatelessWidget {
           onTap: onTap,
           behavior: HitTestBehavior.opaque,
           child: SizedBox(
-            width: 56,
+            // 宽度交给外层 Expanded（四颗等分），不再是写死的 56dp：
+            // 360dp 屏上每颗约 77dp，设备名才有地方居中显示而不被截成
+            // 「Xiaomi B...」，四颗仍严格等距居中。
+            width: double.infinity,
             height: AmLayout.actionHit,
-            child: Stack(
-              alignment: Alignment.center,
-              children: <Widget>[
-                ?pill,
-                if (showDeviceName && deviceName != null)
-                  Stack(
-                    alignment: Alignment.center,
-                    children: <Widget>[
-                      // 图标上移 5dp，给底下那行小字留位置；仍在 48dp 命中区里。
-                      Positioned(
-                        top: 5,
-                        left: 0,
-                        right: 0,
-                        child: Center(child: iconWidget),
-                      ),
-                      Positioned(
-                        left: 2,
-                        right: 2,
-                        bottom: 1,
-                        child: Text(
-                          deviceName!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontFamily: MeiloType.family,
-                            fontSize: 10,
-                            height: 1.0,
-                            fontWeight: FontWeight.w500,
-                            color: deviceColor ?? fg,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                // Apple Music 选中态：36×32dp 的高对比圆角胶囊 + 满不透明度
+                // 图标。字形语义不变（歌词仍是实心），颜色反相保证在亮胶囊上
+                // 读得清。外接设备键没有胶囊（理由见上）。
+                final Widget? pill = selected && !externalDevice
+                    ? Positioned(
+                        key: ValueKey<String>(
+                          'am-bottom-pill-${semanticLabel ?? "已选中"}',
+                        ),
+                        left: (constraints.maxWidth - 36) / 2,
+                        top: (AmLayout.actionHit - 32) / 2,
+                        width: 36,
+                        height: 32,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: pillColor,
+                            borderRadius: BorderRadius.circular(10),
                           ),
                         ),
-                      ),
-                    ],
-                  )
-                else
-                  iconWidget,
-              ],
+                      )
+                    : null;
+                return Stack(
+                  alignment: Alignment.center,
+                  children: <Widget>[
+                    ?pill,
+                    if (externalDevice)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        // 图标 + 2dp + 设备名整组居中：图标不再顶破方框上沿，
+                        // 名字也不再撞下沿（旧的 5 / 1 上下定位正是那两处遮挡）。
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: <Widget>[
+                            iconWidget,
+                            const SizedBox(height: 2),
+                            Text(
+                              deviceName!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontFamily: MeiloType.family,
+                                fontSize: 10,
+                                height: 1.15,
+                                fontWeight: FontWeight.w500,
+                                color: deviceColor ?? fg,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      iconWidget,
+                  ],
+                );
+              },
             ),
           ),
         ),

@@ -259,6 +259,11 @@ class _LxTestSheetState extends State<_LxTestSheet> {
           constraints: BoxConstraints(maxHeight: maxHeight),
           child: ListView(
             shrinkWrap: true,
+            // 键盘弹起时整条列表多让出底部这一段：否则输入框贴在键盘上沿，
+            // 下面「开始测试」被挡住，用户以为按钮没了。
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(context).bottom,
+            ),
             physics: const BouncingScrollPhysics(
               parent: AlwaysScrollableScrollPhysics(),
             ),
@@ -341,9 +346,16 @@ class _LxTestSheetState extends State<_LxTestSheet> {
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: MeiloSkin.elevated(dark),
+                        // `elevated` 在浅色抽屉里几乎和卡片同色，输入框看不出
+                        // 边界 —— 换成 segmentTrack 轨道底 + 0.5dp 描边，
+                        // 深浅两档都有清晰的输入区轮廓。
+                        color: MeiloSkin.segmentTrack(dark),
                         borderRadius: BorderRadius.circular(
                           MeiloSkin.radiusHero,
+                        ),
+                        border: Border.all(
+                          color: MeiloSkin.hairline(dark),
+                          width: 0.5,
                         ),
                       ),
                       child: TextField(

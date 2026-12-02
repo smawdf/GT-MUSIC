@@ -25,6 +25,13 @@ import 'toast.dart';
 /// 会掉帧；40 行比一屏多一点，翻到底再要下一批，体感和全量列表一样。
 const int kSubsonicPageSize = 40;
 
+/// 分组小标题：左内距归零（外层已有 16dp 页边距），传 padding 可覆盖上下留白。
+Widget _sectionHeader(String text, {EdgeInsetsGeometry? padding}) =>
+    IosSectionHeader(
+      text,
+      padding: padding ?? const EdgeInsets.fromLTRB(0, 24, 0, 8),
+    );
+
 /// 设置 →「自建库（Subsonic）」。
 ///
 /// 不推 Navigator 路由，理由和设置页里其它二级板块相同：全站是单壳 + 底部
@@ -227,7 +234,7 @@ class SubsonicPageState extends State<SubsonicPage> {
       _resetBrowse();
     });
     widget.onConfigChanged?.call(stored);
-    showToast('已保存，这就去读书库');
+    showToast('已保存，这就去读曲库');
     // 保存完直接读一次：省掉「再点一下才能看到书」的来回。
     unawaited(_loadAlbums());
   }
@@ -309,7 +316,7 @@ class SubsonicPageState extends State<SubsonicPage> {
       showToast(
         book.total <= 0
             ? '《${book.title}》已入库'
-            : '《${book.title}》已入库 · ${book.total} 回',
+            : '《${book.title}》已入库 · ${book.total} 首',
       );
     } catch (e) {
       if (!mounted) return;
@@ -329,7 +336,7 @@ class SubsonicPageState extends State<SubsonicPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        IosGroupedCard(
+        IosPlainList(
           dark: dark,
           children: [
             _inputRow(
@@ -354,7 +361,7 @@ class SubsonicPageState extends State<SubsonicPage> {
         ),
         IosFooterText('只存本机私有目录，用来换一次 md5 token。'),
         const SizedBox(height: MeiloSkin.gapCard),
-        IosGroupedCard(
+        IosPlainList(
           dark: dark,
           children: [
             _ActionRow(
@@ -373,8 +380,11 @@ class SubsonicPageState extends State<SubsonicPage> {
           switchOutCurve: Curves.easeIn,
           child: _statusLine(),
         ),
-        if (saved != null)
-          IosGroupedCard(
+        if (saved != null) ...[
+          // 与上面的状态行拉开一个卡片间距：紧贴着会把「清除配置」读成状态行
+          // 的一部分。
+          const SizedBox(height: MeiloSkin.gapCard),
+          IosPlainList(
             dark: dark,
             children: [
               _ActionRow(
@@ -384,6 +394,7 @@ class SubsonicPageState extends State<SubsonicPage> {
               ),
             ],
           ),
+        ],
         if (savedOk && !dirty)
           _library()
         else if (saved == null)
@@ -393,7 +404,7 @@ class SubsonicPageState extends State<SubsonicPage> {
             message: '保存之后，这里会出现这台 NAS 上的书。',
           )
         else
-          IosFooterText('改过配置还没保存：先点保存，再读书库。'),
+          IosFooterText('改过配置还没保存：先点保存，再读曲库。'),
       ],
     );
   }
@@ -413,39 +424,51 @@ class SubsonicPageState extends State<SubsonicPage> {
   }) {
     final dark = iosIsDark(context);
     final tracking = iosTracking(context);
-    return IosListRow(
-      title: label,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(
-            // 固定宽度而不是 Expanded：IosListRow 的标题区已经拿走了剩余空间，
-            // 这里再抢宽度会把标签挤成省略号。
-            width: action == null ? 168 : 126,
-            child: TextField(
-              controller: controller,
-              keyboardType: keyboardType,
-              obscureText: obscure,
-              autocorrect: false,
-              enableSuggestions: false,
-              textAlign: TextAlign.right,
+    // 不用 IosListRow 的 trailing：那一格是行内右侧的**定宽**槽位，早先这里
+    // 写死 126 / 168 —— 一个 https://music.example.com:4533 的地址会在中间被
+    // 切掉，用户看不见自己填的是哪台机器。改成「标签 + 弹性输入框」这一行，
+    // 输入框吃掉剩余宽度，长 URL 也读得全。
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: IosKit.rowInset,
+        vertical: 8,
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: IosKit.rowHeight - 16),
+        child: Row(
+          children: [
+            Text(
+              label,
               style: MeiloType.body(tracking)
                   .copyWith(color: MeiloSkin.text(dark)),
-              cursorColor: iosAccent(context),
-              // 改了就要重算「有没有没保存的改动」，所以这里必须 setState。
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                hintText: hint,
-                hintStyle: MeiloType.body(tracking)
-                    .copyWith(color: MeiloSkin.faint(dark)),
-                border: InputBorder.none,
-                isDense: true,
-                contentPadding: EdgeInsets.zero,
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: TextField(
+                controller: controller,
+                keyboardType: keyboardType,
+                obscureText: obscure,
+                autocorrect: false,
+                enableSuggestions: false,
+                textAlign: TextAlign.right,
+                style: MeiloType.body(tracking)
+                    .copyWith(color: MeiloSkin.text(dark)),
+                cursorColor: iosAccent(context),
+                // 改了就要重算「有没有没保存的改动」，所以这里必须 setState。
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  hintText: hint,
+                  hintStyle: MeiloType.body(tracking)
+                      .copyWith(color: MeiloSkin.faint(dark)),
+                  border: InputBorder.none,
+                  isDense: true,
+                  contentPadding: EdgeInsets.zero,
+                ),
               ),
             ),
-          ),
-          ?action,
-        ],
+            ?action,
+          ],
+        ),
       ),
     );
   }
@@ -541,18 +564,19 @@ class SubsonicPageState extends State<SubsonicPage> {
       children: [
         Row(
           children: [
-            // 复用分节小标题，只在右端补一个「已入库 N 本」；两处字号、字距、
-            // 颜色都来自同一个组件，不会和别的板块对不齐。
+            // 复用分节小标题，只在右端补一个「已入库 N 张专辑」；两处字号、字距、
+            // 颜色都来自同一个组件，不会和别的板块对不齐。标题左内距为 0，
+            // 右端那行数字才和对齐行文字同一条基线。
             Expanded(
-              child: IosSectionHeader(
-                '书库',
-                padding: const EdgeInsets.fromLTRB(16, 24, 0, 8),
+              child: _sectionHeader(
+                '曲库',
+                padding: const EdgeInsets.fromLTRB(0, 24, 0, 8),
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(0, 24, 16, 8),
+              padding: const EdgeInsets.fromLTRB(0, 24, 0, 8),
               child: Text(
-                '已入库 $_booksInDb 本',
+                '已入库 $_booksInDb 张专辑',
                 style: MeiloType.footnote(tracking).copyWith(color: muted),
               ),
             ),
@@ -567,14 +591,14 @@ class SubsonicPageState extends State<SubsonicPage> {
     final dark = iosIsDark(context);
 
     if (_loadingAlbums && _albums.isEmpty) {
-      return [_busyCard('正在读书库…')];
+      return [_busyCard('正在读曲库…')];
     }
     final error = _albumError;
     if (error != null && _albums.isEmpty) {
       return [
         IosEmpty(
           icon: AppIcons.cloudOff,
-          title: '没读到书库',
+          title: '没读到曲库',
           message: error,
           action: _ActionRow(label: '再试一次', onTap: () => _loadAlbums()),
         ),
@@ -586,7 +610,7 @@ class SubsonicPageState extends State<SubsonicPage> {
           icon: AppIcons.library,
           title: '还没读过这台服务器',
           message: '点一下读一遍。',
-          action: _ActionRow(label: '读一遍书库', onTap: () => _loadAlbums()),
+          action: _ActionRow(label: '读一遍曲库', onTap: () => _loadAlbums()),
         ),
       ];
     }
@@ -601,7 +625,7 @@ class SubsonicPageState extends State<SubsonicPage> {
     }
 
     return [
-      IosGroupedCard(
+      IosPlainList(
         dark: dark,
         children: [
           for (final album in _albums) _albumRow(album),
@@ -623,7 +647,7 @@ class SubsonicPageState extends State<SubsonicPage> {
   }
 
   Widget _busyCard(String text) {
-    return IosGroupedCard(dark: iosIsDark(context), children: [_busyRow(text)]);
+    return IosPlainList(dark: iosIsDark(context), children: [_busyRow(text)]);
   }
 
   Widget _busyRow(String text) {
@@ -631,10 +655,7 @@ class SubsonicPageState extends State<SubsonicPage> {
       leading: SizedBox(
         width: 18,
         height: 18,
-        child: CupertinoActivityIndicator(
-          radius: 9,
-          color: iosAccent(context),
-        ),
+        child: CupertinoActivityIndicator(radius: 9, color: iosAccent(context)),
       ),
       title: text,
     );
@@ -646,14 +667,14 @@ class SubsonicPageState extends State<SubsonicPage> {
     final client = _client;
     final coverId = album.coverArtId ?? album.id;
     final opening = _openingId == album.id;
-    // 副标题固定「回数 · 总时长」；没有回数时报演播者，什么都没有就报未知。
+    // 副标题固定「曲目数 · 总时长」；没有曲目数时报演播者，什么都没有就报未知。
     // 这一行走的是固定高度行，第二行字必须始终在，否则列表节奏会一段一段断掉。
     final time = album.duration > 0
         ? ' · ${BookMeta.formatDuration(album.duration)}'
         : '';
     final subtitle = album.songCount > 0
-        ? '${album.songCount} 回$time'
-        : (album.artist.isEmpty ? '回数未知' : album.artist);
+        ? '${album.songCount} 首$time'
+        : (album.artist.isEmpty ? '曲目数未知' : album.artist);
 
     return IosListRow(
       leading: client == null

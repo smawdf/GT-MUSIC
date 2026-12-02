@@ -65,6 +65,14 @@ class IosSearchField extends StatelessWidget {
       context,
       override: SkinScope.maybeOf(context)?.accent,
     );
+    // 占位样式只覆盖「颜色」这一个维度（P1-14）：
+    // 以前是 `placeholderStyle ?? base.copyWith(淡色)` —— 调用方一旦传了自己的
+    // 占位样式，字号/字重/字距就整份丢掉，占位文字会和输入文字不是同一套排版；
+    // 反过来没传时又要保证淡色统一走 MeiloSkin.faint（深/浅模式同一个口径）。
+    // 所以在「调用方给的整体样式」上只替换颜色，没给就退回本控件的基准样式。
+    final placeholderTextStyle = (placeholderStyle ?? base).copyWith(
+      color: placeholderStyle?.color ?? MeiloSkin.faint(isDark),
+    );
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -91,9 +99,7 @@ class IosSearchField extends StatelessWidget {
                     cursorColor: brandAccent,
                     style: base.copyWith(color: MeiloSkin.text(isDark)),
                     placeholder: placeholder,
-                    placeholderStyle:
-                        placeholderStyle ??
-                        base.copyWith(color: MeiloSkin.faint(isDark)),
+                    placeholderStyle: placeholderTextStyle,
                     textInputAction: TextInputAction.search,
                     onSubmitted: onSubmitted,
                   ),
@@ -106,15 +112,26 @@ class IosSearchField extends StatelessWidget {
                     return Semantics(
                       label: clearSemanticLabel,
                       button: true,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: controller.clear,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Icon(
-                            AppIcons.clearCircled,
-                            size: 17,
-                            color: muted,
+                      // P2-13：清除键的热区原来只有 17dp 字形那一小块（上下都点不到），
+                      // 现在把点按层撑到整行高（= 胶囊的 height，44），视觉尺寸不变。
+                      // 注意 Center 放在 GestureDetector **里面**：反过来的话
+                      // Center 会先把子级收成字形大小，命中区又缩回去了。
+                      child: SizedBox(
+                        height: height,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: controller.clear,
+                          child: Center(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              child: Icon(
+                                AppIcons.clearCircled,
+                                size: 17,
+                                color: muted,
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -139,17 +156,24 @@ class IosSearchField extends StatelessWidget {
                 ? Semantics(
                     label: '取消搜索',
                     button: true,
+                    // P2-13 同上：「取消」原来只有文字那一行高（~17dp），
+                    // 撑到整行高后竖向好点得多；文字本身位置与字号完全不变。
                     child: GestureDetector(
                       key: const ValueKey('search-cancel-btn'),
                       behavior: HitTestBehavior.opaque,
                       onTap: onCancel,
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 12),
-                        child: Text(
-                          '取消',
-                          style: MeiloType.body(tracking).copyWith(
-                            color: brandAccent,
-                            fontWeight: FontWeight.w500,
+                      child: SizedBox(
+                        height: height,
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 12),
+                            child: Text(
+                              '取消',
+                              style: MeiloType.body(tracking).copyWith(
+                                color: brandAccent,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
                           ),
                         ),
                       ),

@@ -71,7 +71,16 @@ const List<String> _seedQueries = <String>[
 ];
 
 class BookSearchSurfaceState extends State<BookSearchSurface> {
-  late final BookSearchService _svc = widget.service ?? BookSearchService();
+  /// 本页自建的 service（只在 `widget.service == null` 时才有）。
+  ///
+  /// 特意不写成 `late final _svc = widget.service ?? BookSearchService()`：
+  /// 那个写法是懒初始化的，于是「一次都没搜过就关页」的路径会在 dispose 里
+  /// 现建 6 个 HttpClient 再立刻关掉。存下来才分得清「谁建的」。
+  BookSearchService? _owned;
+
+  /// 宿主注入了就用宿主的，否则用自己这份。
+  BookSearchService get _svc =>
+      widget.service ?? (_owned ??= BookSearchService());
 
   List<String> _history = const <String>[];
   List<String> _hot = const <String>[];
@@ -139,8 +148,14 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
 
   @override
   void dispose() {
+    // 顺序：先停掉还在跑的东西（订阅、防抖计时器），最后才关 service。
+    // 反过来的话，计时器在 service 关掉之后触发一次 search，就是拿已关的连接
+    // 打请求（行为取决于各 catalog 的兜底，不该靠它）。
     BookSearchHistory.notifier.removeListener(_onHistoryChanged);
     _debounce?.cancel();
+    // 只关自己建的那一个：传进来的 service 是宿主的（音乐搜索页里由宿主持有），
+    // 这里关掉等于替别人收口，宿主下一次搜索会撞上已关闭的连接池。
+    _owned?.dispose();
     super.dispose();
   }
 
@@ -224,6 +239,24 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
     final tracking = iosTracking(context);
     final kw = widget.keyword.trim();
     if (kw.isEmpty) return _idle(dark, tracking);
+    // 1 个字就搜：源站对单字基本只回噪声（见 _schedule 的 2 字门槛）。但这一屏
+    // 不能落进下面那句「源站没找到」—— 那句是「问过了、没结果」，这里根本没问，
+    // 写出来会让人以为源站连一个字都搜不到。
+    if (kw.length < 2) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(
+          IosKit.rowInset,
+          12,
+          IosKit.rowInset,
+          0,
+        ),
+        child: Text(
+          '至少输入 2 个字开始搜索',
+          style: MeiloType.caption1(tracking)
+              .copyWith(color: MeiloSkin.sub(dark)),
+        ),
+      );
+    }
     if (_loading && _hits.isEmpty) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(

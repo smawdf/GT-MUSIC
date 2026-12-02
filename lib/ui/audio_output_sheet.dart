@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../audio_output.dart';
+import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/skin_controller.dart';
 import 'ios/app_icons.dart';
 import 'ios/kit.dart';
 import 'ios/sheet.dart';
@@ -37,7 +39,13 @@ class _AudioOutputSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tracking = iosTracking(context);
-    final accent = iosAccent(context);
+    // 强调色**必须按抽屉自己的深浅**解析，不能用 `iosAccent(context)`：那个
+    // 读的是外层 Theme 的亮度，而这张抽屉的深浅是入参 [dark]。浅色主题下拉
+    // 一张深色抽屉，`iosAccent` 会给出浅色档的暗红，落在墨底上几乎看不见；
+    // 反过来深色主题拉浅色抽屉就是「浅底浅字」。
+    final accent =
+        SkinScope.maybeOf(context)?.accentFor(dark) ??
+        MeiloAccent.defaultSeed(dark);
     // 抽屉的深浅压到 Theme 上：IosListRow 的标题/副标题、按压底、发丝线都吃
     // Theme 的 onSurface。图标（IosGlyph / Icon）本身已经按 dark 取色，但文字
     // 走 Theme —— 浅色主题下弹出一张 dark: true 的深色纸时，文字会继续用浅色

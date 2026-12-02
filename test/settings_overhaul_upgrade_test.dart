@@ -104,8 +104,8 @@ void main() {
         find.byKey(const ValueKey<String>('eq-curve-card')),
         findsOneWidget,
       );
-      // 5 段滑杆一根不少（audio_eq_soundcheck_test 也锁着这个数）。
-      expect(find.byType(IosSlider), findsNWidgets(kEqBandCount));
+      // 5 根竖向数轴推子一根不少（audio_eq_soundcheck_test 也锁着这个数）。
+      expect(find.byType(EqBandFader), findsNWidgets(kEqBandCount));
       expect(find.text('5 段频响调节'), findsOneWidget);
     });
 
@@ -143,12 +143,12 @@ void main() {
       expect(state.eqPreset, EqPreset.off.id);
       expect(state.eqLastPreset, EqPreset.custom.id);
       expect(find.text('已关闭，打开后恢复上次预设'), findsOneWidget);
-      // 关掉之后曲线还在（退成灰阶），5 段滑杆也还在，只是不生效。
+      // 关掉之后曲线还在（退成灰阶），5 根推子也还在，只是不生效。
       expect(
         find.byKey(const ValueKey<String>('eq-curve-card')),
         findsOneWidget,
       );
-      expect(find.byType(IosSlider), findsNWidgets(kEqBandCount));
+      expect(find.byType(EqBandFader), findsNWidgets(kEqBandCount));
       // 预设行仍然全员在场，且带一句人话副标。
       expect(find.text('增强低频下潜与鼓点力量'), findsOneWidget);
       expect(find.text('突出中频人声与清晰度'), findsOneWidget);

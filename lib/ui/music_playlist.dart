@@ -252,7 +252,13 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
         _moreDone = false;
         _error = songs.isEmpty ? '这个歌单没有取到曲目' : null;
       });
-      _enter.forward(from: 0);
+      // 封面与标题在骨架屏里已经可见：数据回来时保持稳定，避免「先透明
+      // 再放大淡入」的跳闪（问题 #11）；只有首屏无封面时才播入场。
+      if (widget.playlist.cover.isEmpty) {
+        _enter.forward(from: 0);
+      } else {
+        _enter.value = 1;
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -394,19 +400,24 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
               Positioned.fill(
                 child: songs == null
                     ? _error != null
-                        ? Padding(
-                            padding: EdgeInsets.only(top: topInset),
-                            child: _placeholder(true, _error),
-                          )
-                        : DetailLoadingSkeleton(
-                            coverUrl: playlistArtworkUrl(widget.playlist.cover),
-                            title: widget.playlist.name,
-                            subtitle: widget.playlist.trackCount > 0
-                                ? '${widget.playlist.source.label} · ${widget.playlist.trackCount} 首'
-                                : widget.playlist.source.label,
-                            coverSize: cardSide,
-                            topInset: topInset,
-                          )
+                          ? Padding(
+                              padding: EdgeInsets.only(top: topInset),
+                              child: _placeholder(true, _error),
+                            )
+                          : DetailLoadingSkeleton(
+                              coverUrl: playlistArtworkUrl(
+                                widget.playlist.cover,
+                              ),
+                              title: widget.playlist.name,
+                              subtitle: widget.playlist.trackCount > 0
+                                  ? '${widget.playlist.source.label} · ${widget.playlist.trackCount} 首'
+                                  : widget.playlist.source.label,
+                              coverSize: cardSide,
+                              topInset: topInset,
+                              headerTitleSize: 26,
+                              headerTitleLineHeight: 32,
+                              headerHorizontal: 28,
+                            )
                     : CustomScrollView(
                         controller: _scroll,
                         physics: const BouncingScrollPhysics(
@@ -435,8 +446,12 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                                   ),
                                 if (songs.isNotEmpty) ...[
                                   PlaylistFilterBar(
-                                    searchKey: const ValueKey('playlist-search-input'),
-                                    sortKey: const ValueKey('playlist-sort-btn'),
+                                    searchKey: const ValueKey(
+                                      'playlist-search-input',
+                                    ),
+                                    sortKey: const ValueKey(
+                                      'playlist-sort-btn',
+                                    ),
                                     query: _query,
                                     mode: _sortMode,
                                     onQueryChanged: (v) =>
@@ -462,17 +477,20 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                                               _sortMode =
                                                   PlaylistSortMode.defaultOrder;
                                             }),
-                                            builder: (context, pressed) =>
-                                                Text(
+                                            builder: (context, pressed) => Text(
                                               '清空筛选',
-                                              style: MeiloType.footnote(
-                                                iosTracking(context),
-                                              ).copyWith(
-                                                color: Colors.white.withValues(
-                                                  alpha: pressed ? 1 : 0.72,
-                                                ),
-                                                fontWeight: FontWeight.w600,
-                                              ),
+                                              style:
+                                                  MeiloType.footnote(
+                                                    iosTracking(context),
+                                                  ).copyWith(
+                                                    color: Colors.white
+                                                        .withValues(
+                                                          alpha: pressed
+                                                              ? 1
+                                                              : 0.72,
+                                                        ),
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
                                             ),
                                           ),
                                         ],
@@ -496,13 +514,26 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                             ),
                             if (_hasMore) SliverToBoxAdapter(child: _moreRow()),
                           ],
-                          SliverToBoxAdapter(
-                            key: const ValueKey<String>(
-                              'playlist-bottom-spacer',
-                            ),
-                            child: SizedBox(
-                              height:
-                                  MediaQuery.paddingOf(context).bottom + 36,
+                          // 底栏高度运行时实测：订阅后换曲 / 迷你条出现时
+                          // 留白立刻跟上。
+                          ListenableBuilder(
+                            listenable: widget.state.structuralChanges,
+                            builder: (context, _) => SliverToBoxAdapter(
+                              key: const ValueKey<String>(
+                                'playlist-bottom-spacer',
+                              ),
+                              child: SizedBox(
+                                // 常驻底栏（问题 #7）：最后一行停在迷你条 + Dock 上方。
+                                height:
+                                    calculateBottomInset(
+                                      context,
+                                      hasActiveTrack:
+                                          widget.state.hasActiveTrack,
+                                      measured:
+                                          widget.state.bottomClusterHeight,
+                                    ) +
+                                    24,
+                              ),
                             ),
                           ),
                         ],
@@ -806,55 +837,55 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
     const activeColor = Colors.white;
     return Builder(
       builder: (rowContext) => AppleSwipeTrackRow(
-      key: ValueKey<String>('apple-swipe-row-playlist-${song.id}'),
-      onPlayNext: () => _queueSong(song, next: true),
-      onPlayLast: () => _queueSong(song, next: false),
-      isFavorite: widget.state.isFaved(book.id),
-      onToggleFavorite: () => _toggleSongFavorite(song, book),
-      child: IosListRow(
-        key: ValueKey<String>('playlist-song-row-${song.id}'),
-        // 行首改成封面缩略图（原来是序号）：歌单里的歌没有封面看着像没加载完。
-        // 当前播放曲只在封面上叠一层暗罩与动态波形，其余行保持原样。
-        leading: SizedBox(
-          width: 44,
-          height: 44,
-          child: PlayingCoverOverlay(
-            isActive: active,
-            playing: widget.state.playing,
-            borderRadius: MeiloSkin.radiusRowCover,
-            child: CoverArt(
-              url: song.cover,
-              size: 44,
-              radius: MeiloSkin.radiusRowCover,
-            ),
-          ),
-        ),
-        title: song.name,
-        titleColor: active ? activeColor : null,
-        titleWeight: active ? FontWeight.w700 : null,
-        subtitle: song.subtitleCompact.isEmpty ? null : song.subtitleCompact,
-        subtitleMaxLines: 1,
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (song.quality.isNotEmpty) ...[
-              _qualityBadge(song.quality),
-              const SizedBox(width: 6),
-            ],
-            Text(
-              song.lengthLabel,
-              style: MeiloType.withTabular(
-                MeiloType.caption1(tracking)
-                    .copyWith(color: Colors.white.withValues(alpha: 0.55)),
+        key: ValueKey<String>('apple-swipe-row-playlist-${song.id}'),
+        onPlayNext: () => _queueSong(song, next: true),
+        onPlayLast: () => _queueSong(song, next: false),
+        isFavorite: widget.state.isFaved(book.id),
+        onToggleFavorite: () => _toggleSongFavorite(song, book),
+        child: IosListRow(
+          key: ValueKey<String>('playlist-song-row-${song.id}'),
+          // 行首改成封面缩略图（原来是序号）：歌单里的歌没有封面看着像没加载完。
+          // 当前播放曲只在封面上叠一层暗罩与动态波形，其余行保持原样。
+          leading: SizedBox(
+            width: 44,
+            height: 44,
+            child: PlayingCoverOverlay(
+              isActive: active,
+              playing: widget.state.playing,
+              borderRadius: MeiloSkin.radiusRowCover,
+              child: CoverArt(
+                url: song.cover,
+                size: 44,
+                radius: MeiloSkin.radiusRowCover,
               ),
             ),
-            const SizedBox(width: 6),
-            Builder(builder: (ctx) => _songMenuButton(ctx, song)),
-          ],
+          ),
+          title: song.name,
+          titleColor: active ? activeColor : null,
+          titleWeight: active ? FontWeight.w700 : null,
+          subtitle: song.subtitleCompact.isEmpty ? null : song.subtitleCompact,
+          subtitleMaxLines: 1,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (song.quality.isNotEmpty) ...[
+                _qualityBadge(song.quality),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                song.lengthLabel,
+                style: MeiloType.withTabular(
+                  MeiloType.caption1(tracking)
+                      .copyWith(color: Colors.white.withValues(alpha: 0.55)),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Builder(builder: (ctx) => _songMenuButton(ctx, song)),
+            ],
+          ),
+          onTap: () => _play(song),
+          onLongPress: () => _showSongContextMenu(rowContext, song),
         ),
-        onTap: () => _play(song),
-        onLongPress: () => _showSongContextMenu(rowContext, song),
-      ),
       ),
     );
   }

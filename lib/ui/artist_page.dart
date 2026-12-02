@@ -223,6 +223,13 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   /// 当前曲目排序口径（热门 / 发布时间）。
   ArtistSort _songSort = ArtistSort.hot;
 
+  /// 屏幕上**真正在展示**的那一桶曲目。
+  ///
+  /// 与 [_songSort]（按钮高亮的目标）分开：切到「发布时间」时按钮立刻响应，
+  /// 但旧列表继续留在原地，等新桶回来再原子切换 —— 否则列表会先被清空成
+  /// 「这家没给曲目」，专辑区块也跟着跳一下（问题 #12）。
+  ArtistSort _displayedSongSort = ArtistSort.hot;
+
   /// 「发布时间」那一份还在路上：标题行右边留个静默的转圈位。
   bool _songSortLoading = false;
 
@@ -255,9 +262,13 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   bool _albumsFilling = false;
   bool _albumsDone = false;
 
-  /// 当前口径下真正摆上屏的那份曲目（不是截断到 8 首的预览份）。
+  /// 屏幕上真正摆出来的那份曲目（不是截断到 8 首的预览份）。
+  ///
+  /// 新口径还在路上时继续展示上一桶，保证列表不清空、专辑区块不动。
   List<MusicSong> get _activeSongs =>
-      _songsBySort[_songSort] ?? const <MusicSong>[];
+      _songsBySort[_displayedSongSort] ??
+      _songsBySort[_songSort] ??
+      const <MusicSong>[];
 
   /// 续接上限：够放几百张，防止某个源的 offset 不生效时原地打转。
   static const int _albumCap = 400;
@@ -272,6 +283,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
       unawaited(_loadTintUrl(widget.row.cover, _loadGen));
     }
     _loadFavorite();
+    // 收藏可能在别处发生（音乐库 ❤️ / 专辑页）：订阅版本号随时同步爱心。
+    LibraryStore.revision.addListener(_onLibraryRevision);
     // 从搜索页点进来时搜索框还握着焦点，键盘会跟着弹在艺术家页上。
     // 页面自己再收一次，确保任何入口进来都不带键盘。
     WidgetsBinding.instance.addPostFrameCallback(
@@ -304,6 +317,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    LibraryStore.revision.removeListener(_onLibraryRevision);
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     _offset.dispose();
@@ -318,12 +332,23 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
 
   Future<void> _load() async {
     final gen = ++_loadGen;
+    final hadDetail = _detail != null;
+    // 刷新资料时要认**当前这位**：已经切到酷狗之后再点刷新，不能再拿进页面
+    // 时那一行（可能是网易云 / QQ 的 id）把用户拽回原来的平台。
+    final target = _currentRow;
     setState(() {
       _error = null;
       _switchingSource = false;
     });
     try {
-      final detail = await _service.load(widget.row);
+      _service.preferredSources = <MusicSearchSource>[
+        for (final p in MusicSources.resolve(
+          enabledIds: widget.state.homeRecEnabledIds,
+          orderIds: widget.state.homeRecOrderIds,
+        ).order)
+          ?MusicSearchSource.tryOfPlatform(p),
+      ];
+      final detail = await _service.load(target);
       if (!mounted || gen != _loadGen) return;
       setState(() {
         _detail = detail;
@@ -335,6 +360,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           ..clear()
           ..[ArtistSort.hot] = false;
         _songSort = ArtistSort.hot;
+        _displayedSongSort = ArtistSort.hot;
         _songSortLoading = false;
         _songsExpanded = false;
         _albumSort = ArtistSort.hot;
@@ -351,7 +377,14 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         _pan.repeat(reverse: true);
         _breathe.repeat(reverse: true);
       }
-      _enter.forward(from: 0);
+      // 加载完成时头图与名字**保持稳定**（问题 #11）：骨架屏里它们已经可见，
+      // 再重置到 opacity 0 会先闪一下再淡入。只有首屏没有头像（骨架只能画
+      // 灰块）时才播入场动效，此时新出现的才是真正的内容。
+      if (!hadDetail && widget.row.cover.isEmpty) {
+        _enter.forward(from: 0);
+      } else {
+        _enter.value = 1;
+      }
       // 详情头像与行里那张不是同一张时补采一次。
       if (detail.profile.cover.isNotEmpty &&
           detail.profile.cover != widget.row.cover) {
@@ -361,8 +394,9 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
       unawaited(_fillAlbums(detail.profile, gen));
       // 收藏态要按**取回来的这位**重算一次：兜底匹配到酷狗时 `_entry` 的
       // source/id 全变了，只在 initState 里查一次的话，一个早就收藏过的歌手
-      // 会显示成「未收藏」。
-      unawaited(_loadFavorite());
+      // 会显示成「未收藏」。详情已到手，顺手把合成 id / 旧平台记录升级成
+      // 规范条目（问题 #14）。
+      unawaited(_loadFavorite(upgrade: true));
       // 非网易云首屏拿不到相似艺人（要先跨平台找到同一个人）：后台慢慢补。
       if (detail.similarArtists.isEmpty &&
           detail.profile.source != MusicSearchSource.netease) {
@@ -370,11 +404,41 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
       }
     } on ArtistUnavailable {
       if (!mounted || gen != _loadGen) return;
-      setState(() => _error = '这位歌手在酷狗也找不到人');
+      // 页上已有详情（刷新失败）：不能整页换成错误占位，只弹一句。
+      if (hadDetail) {
+        showToast('暂未找到这位歌手的资料');
+      } else {
+        setState(() => _error = '暂未找到这位歌手的资料');
+      }
     } catch (_) {
       if (!mounted || gen != _loadGen) return;
-      setState(() => _error = '取歌手资料失败，稍后再试');
+      if (hadDetail) {
+        showToast('取歌手资料失败，稍后再试');
+      } else {
+        setState(() => _error = '取歌手资料失败，稍后再试');
+      }
     }
+  }
+
+  /// 当前页应使用的那一行（刷新 / 收藏 / 置顶都以它为准）。
+  ///
+  /// 详情回来之后「source + id」可能已经跟入口行不同（跨平台换人）：
+  /// 刷新与收藏都必须跟着换过去，而不是回到入口那一行。
+  MusicSearchRow get _currentRow {
+    final p = _detail?.profile;
+    if (p == null) return widget.row;
+    final qqMid = p.source == MusicSearchSource.qq
+        ? (p.id.isNotEmpty && int.tryParse(p.id) == null ? p.id : widget.row.mid)
+        : '';
+    return MusicSearchRow(
+      kind: MusicSearchKind.artist,
+      source: p.source,
+      id: p.id,
+      mid: qqMid,
+      title: p.name.isNotEmpty ? p.name : widget.row.title,
+      subtitle: p.aliases,
+      cover: p.cover.isNotEmpty ? p.cover : widget.row.cover,
+    );
   }
 
   /// 跨平台补「相似艺人」：QQ / 酷狗 / 酷我的歌手页首屏是空的，这里在后台
@@ -429,14 +493,26 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     );
   }
 
-  Future<void> _loadFavorite() async {
+  /// 读取收藏态。歌手收藏跨平台按名字认（问题 #14）：从「收藏的歌手」点进来
+  /// 时，入口行的 source/id 可能与本地记录不同，只比 key 会显示成未收藏。
+  ///
+  /// [upgrade] 在详情已经到手后置真：把 `album:...` / `replay:...` 这类合成 id
+  /// 或旧平台记录就地升级成当前这位的规范条目。
+  Future<void> _loadFavorite({bool upgrade = false}) async {
     try {
-      final on = await LibraryStore.contains(_entry);
+      final on = await LibraryStore.containsArtist(_entry);
       if (!mounted) return;
       setState(() => _favorite = on);
+      if (on && upgrade) {
+        await LibraryStore.upgradeArtistEntry(_entry);
+      }
     } catch (_) {
       // 收藏只是本地记号，读不出来就当没收藏。
     }
+  }
+
+  void _onLibraryRevision() {
+    if (mounted) unawaited(_loadFavorite());
   }
 
   Future<void> _toggleFavorite() async {
@@ -450,7 +526,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     // 本机收藏夹与网易云账号一起写，跟专辑页/歌单页同一条口径。
     var msg = next ? '已收藏这位歌手' : '已取消收藏';
     try {
-      final saved = await LibraryStore.toggle(_entry);
+      final saved = await LibraryStore.toggleArtist(_entry);
       if (!mounted) return;
       if (saved != next) setState(() => _favorite = saved);
       final cb = widget.onAccountFavorite;
@@ -470,6 +546,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
       }
     } catch (_) {
       if (mounted) setState(() => _favorite = !next);
+      // 写盘失败不能接着报「已收藏」。
+      msg = '收藏没写成，稍后再试';
     } finally {
       if (mounted) setState(() => _accountBusy = false);
       showToast(msg);
@@ -489,9 +567,11 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
       if (songs.length > 1) {
         final books = [for (final s in songs) musicBook(s)];
         widget.state.adoptMany(books);
-        widget.state.queue.setList([
-          for (final b in books) QueueItem(b.id, 1),
-        ], startAt: songs.indexOf(song), shuffle: false);
+        widget.state.queue.setList(
+          [for (final b in books) QueueItem(b.id, 1)],
+          startAt: songs.indexOf(song),
+          shuffle: false,
+        );
       }
       await widget.onOpenBook(book.id);
     } finally {
@@ -528,7 +608,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   Future<void> _loadMore() async {
     final detail = _detail;
     if (detail == null || _moreBusy) return;
-    final sort = _songSort;
+    final sort = _displayedSongSort;
     if (_moreDoneBySort[sort] ?? false) return;
     final gen = _loadGen;
     setState(() => _moreBusy = true);
@@ -540,7 +620,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         offset: current.length,
         albums: _albums,
       );
-      if (!mounted || gen != _loadGen || sort != _songSort) return;
+      if (!mounted || gen != _loadGen || sort != _displayedSongSort) return;
       setState(() {
         if (next.isEmpty) {
           _moreDoneBySort[sort] = true;
@@ -569,18 +649,26 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     if (detail == null) return;
     HapticFeedback.selectionClick();
     if (_songsBySort.containsKey(next)) {
+      // 已经取过：即时切缓存。++_sortGen 让还在路上的上一次请求作废，
+      // 免得它晚到一步又把屏上的桶换回去。
+      _sortGen++;
       setState(() {
         _songSort = next;
+        _displayedSongSort = next;
+        _songSortLoading = false;
         _songsExpanded = false;
       });
       return;
     }
     final gen = ++_sortGen;
     final loadGen = _loadGen;
+    // 按钮立刻高亮（_songSort = next），但 _displayedSongSort 不动：
+    // 新桶回来之前列表继续显示旧桶，不出现空态、专辑区块也不跳。
+    // 折叠态也不在请求前收：`_songsExpanded = false` 若先提交，用户会先看到
+    // 「热门」的展开列表被收起、再看到新桶上屏，中间闪一下。
     setState(() {
       _songSort = next;
       _songSortLoading = true;
-      _songsExpanded = false;
     });
     try {
       final list = await _service.songsBySort(
@@ -601,6 +689,9 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         _songsBySort[next] = songs;
         _moreDoneBySort[next] = empty;
         _songSortLoading = false;
+        // 数据到手才原子切屏：列表、排序标题、折叠态与「加载更多」一起换过去。
+        _songsExpanded = false;
+        _displayedSongSort = next;
       });
     } catch (_) {
       if (!mounted || gen != _sortGen || loadGen != _loadGen) return;
@@ -610,11 +701,16 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         if (hot.isNotEmpty) {
           _songsBySort[next] = sortArtistSongsByDateFallback(hot, _albums);
           _moreDoneBySort[next] = true;
+          _songsExpanded = false;
+          _displayedSongSort = next;
         } else {
+          // 连兜底都没有：按钮退回热门，屏幕上的列表从头到尾没动过。
           _songSort = ArtistSort.hot;
         }
       });
-      showToast('已按专辑发行日期排序');
+      // 只有真的换成了「按发行日期排的兜底列表」才报这句；连兜底都没有时
+      // 报「已排序」就是撒谎。
+      if (hot.isNotEmpty) showToast('已按专辑发行日期排序');
     }
   }
 
@@ -697,6 +793,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           ..clear()
           ..[ArtistSort.hot] = false;
         _songSort = ArtistSort.hot;
+        _displayedSongSort = ArtistSort.hot;
         _songSortLoading = false;
         _songsExpanded = false;
         _albumSort = ArtistSort.hot;
@@ -715,7 +812,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
       if (detail.profile.cover.isNotEmpty) {
         unawaited(_loadTintUrl(detail.profile.cover, gen));
       }
-      unawaited(_loadFavorite());
+      unawaited(_loadFavorite(upgrade: true));
       unawaited(_fillAlbums(detail.profile, gen));
       if (detail.similarArtists.isEmpty &&
           detail.profile.source != MusicSearchSource.netease) {
@@ -800,7 +897,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     //
     // 没有的话就不折到 8 首 —— 那种页面（只有一长串曲目）折起来等于让用户
     // 多点一次才能看到第 9 首，纯亏。表格类的大列表也因此仍是全量懒加载。
-    final hasSectionsBelowSongs = _albums.length > 1 ||
+    final hasSectionsBelowSongs =
+        _albums.length > 1 ||
         _similar.isNotEmpty ||
         (detail?.profile.desc.trim().isNotEmpty ?? false);
     final showPreview =
@@ -840,17 +938,18 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           builder: (context, animatedTint, child) => AnimatedBuilder(
             animation: _breathe,
             builder: (context, innerChild) {
-              final reduced = Motion.reduced(context) ||
+              final reduced =
+                  Motion.reduced(context) ||
                   (SkinScope.maybeOf(context)?.animatedArt ?? true) == false;
               final b = reduced ? 0.0 : math.sin(_breathe.value * math.pi * 2);
               // ±1.6% 明度，再往白里带 1.5%，观感是色面在极慢地「透光」。
               final lift = b * 0.016;
               // 采样到的歌手主色通过 ColorTween 慢慢溶进来，不是一帧跳变。
               Color breathe(double l) => Color.lerp(
-                    TintFace(animatedTint ?? _tint).tone(l + lift),
-                    Colors.white,
-                    b * 0.015,
-                  )!;
+                TintFace(animatedTint ?? _tint).tone(l + lift),
+                Colors.white,
+                b * 0.015,
+              )!;
               return DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
@@ -870,20 +969,20 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
               Positioned.fill(
                 child: detail == null
                     ? _error != null
-                        ? Padding(
-                            padding: EdgeInsets.only(top: topInset),
-                            child: _placeholder(true, _error),
-                          )
-                        : DetailLoadingSkeleton(
-                            coverUrl: artistArtworkUrl(widget.row.cover),
-                            title: widget.row.title,
-                            subtitle: widget.row.subtitle.isNotEmpty
-                                ? widget.row.subtitle
-                                : widget.row.source.label,
-                            heroHeight: heroHeight,
-                            topInset: topInset,
-                            isArtist: true,
-                          )
+                          ? Padding(
+                              padding: EdgeInsets.only(top: topInset),
+                              child: _placeholder(true, _error),
+                            )
+                          : DetailLoadingSkeleton(
+                              coverUrl: artistArtworkUrl(widget.row.cover),
+                              title: widget.row.title,
+                              subtitle: widget.row.subtitle.isNotEmpty
+                                  ? widget.row.subtitle
+                                  : widget.row.source.label,
+                              heroHeight: heroHeight,
+                              topInset: topInset,
+                              isArtist: true,
+                            )
                     : CustomScrollView(
                         controller: _scroll,
                         // Apple 式惯性滚动。内容不足一屏时夹回起点，不让整页
@@ -917,7 +1016,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
 
                               // 2. 热门 / 最新歌曲（标题行右边挂分段胶囊）
                               _songsHeader(activeSongs),
-                              if (activeSongs.isEmpty)
+                              if (activeSongs.isEmpty && !_songSortLoading)
                                 const Padding(
                                   padding: EdgeInsets.symmetric(
                                     horizontal: MeiloSkin.pagePad,
@@ -930,22 +1029,30 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                             // Apple 的 Top Songs 就是直接坐在色面上：没有卡片底，
                             // 只有行与行之间一根很淡的线。给卡填 6% 白会得到一圈
                             // 看得见的矩形边，反而像贴了张纸。
-                            IosGroupedSliver(
-                              dark: true,
-                              color: Colors.transparent,
-                              dividerColor: Colors.white.withValues(
-                                alpha: 0.10,
+                            // 切换排序时旧列表原地柔和压暗，新桶回来再原子替换；
+                            // 空态与专辑区块都不会先闪一下（问题 #12）。
+                            SliverAnimatedOpacity(
+                              duration: const Duration(milliseconds: 160),
+                              curve: Curves.easeOut,
+                              opacity: _songSortLoading ? 0.55 : 1.0,
+                              sliver: IosGroupedSliver(
+                                dark: true,
+                                color: Colors.transparent,
+                                dividerColor: Colors.white.withValues(
+                                  alpha: 0.10,
+                                ),
+                                itemCount: songRows,
+                                itemBuilder: (context, index) =>
+                                    _songRow(true, activeSongs[index]),
                               ),
-                              itemCount: songRows,
-                              itemBuilder: (context, index) =>
-                                  _songRow(true, activeSongs[index]),
                             ),
                             if (showPreview)
                               SliverToBoxAdapter(
                                 child: _expandSongsRow(detail.profile),
                               ),
                             if (!showPreview &&
-                                !(_moreDoneBySort[_songSort] ?? false) &&
+                                !(_moreDoneBySort[_displayedSongSort] ??
+                                    false) &&
                                 (_leftCount > 0 ||
                                     (detail.profile.songCount == 0 &&
                                         activeSongs.length >= 20)))
@@ -956,12 +1063,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
 
                           // 3. 专辑横排（排除最新发布那张）
                           if (_albums.length > 1) ...[
-                            SliverToBoxAdapter(
-                              child: _albumsHeader(),
-                            ),
-                            SliverToBoxAdapter(
-                              child: _albumStrip(stripAlbums),
-                            ),
+                            SliverToBoxAdapter(child: _albumsHeader()),
+                            SliverToBoxAdapter(child: _albumStrip(stripAlbums)),
                           ],
 
                           // 4. 相似艺人（Apple Music：在关于之前）
@@ -976,10 +1079,27 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                               child: _aboutSection(detail.profile),
                             ),
 
-                          SliverToBoxAdapter(
-                            key: const ValueKey<String>('artist-bottom-spacer'),
-                            child: SizedBox(
-                              height: MediaQuery.paddingOf(context).bottom + 36,
+                          // 底栏高度运行时实测：订阅后迷你条出现/消失时
+                          // 留白立刻跟上。
+                          ListenableBuilder(
+                            listenable: widget.state.structuralChanges,
+                            builder: (context, _) => SliverToBoxAdapter(
+                              key: const ValueKey<String>(
+                                'artist-bottom-spacer',
+                              ),
+                              child: SizedBox(
+                                // 常驻底栏（问题 #7）：最后一行必须完整停在
+                                // 迷你条 + Dock 上方，按 Shell 实测高度留白。
+                                height:
+                                    calculateBottomInset(
+                                      context,
+                                      hasActiveTrack:
+                                          widget.state.hasActiveTrack,
+                                      measured:
+                                          widget.state.bottomClusterHeight,
+                                    ) +
+                                    24,
+                              ),
                             ),
                           ),
                         ],
@@ -1173,7 +1293,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                     animation: Listenable.merge([_enter, _drift, _pan]),
                     child: artwork,
                     builder: (context, artwork) {
-                      final reduced = Motion.reduced(context) ||
+                      final reduced =
+                          Motion.reduced(context) ||
                           (SkinScope.maybeOf(context)?.animatedArt ?? true) ==
                               false;
                       final enter = reduced
@@ -1192,9 +1313,10 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                       final overscroll = reduced || off >= 0
                           ? 1.0
                           : detailCoverOverscrollScale(off);
-                      final scale = ((1.16 - 0.16 * enter + drift + t * 0.26) *
-                              overscroll)
-                          .clamp(1.0, 1.6);
+                      final scale =
+                          ((1.16 - 0.16 * enter + drift + t * 0.26) *
+                                  overscroll)
+                              .clamp(1.0, 1.6);
                       return Opacity(
                         opacity: (0.25 + 0.75 * enter).clamp(0.0, 1.0),
                         child: Transform.translate(
@@ -1241,7 +1363,9 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     return Builder(
       builder: (context) {
         final accent = iosAccent(context);
-        final initial = name.isEmpty ? '♪' : String.fromCharCode(name.runes.first);
+        final initial = name.isEmpty
+            ? '♪'
+            : String.fromCharCode(name.runes.first);
         return DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(
@@ -1321,10 +1445,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
               key: const ValueKey('artist-source-switcher'),
               onTap: () => unawaited(_openSourceSwitcher()),
               builder: (context, pressed) => Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 2,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -1372,9 +1493,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                     textAlign: TextAlign.center,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: MeiloType.caption1(tracking).copyWith(
-                      color: Colors.white.withValues(alpha: 0.46),
-                    ),
+                    style: MeiloType.caption1(tracking)
+                        .copyWith(color: Colors.white.withValues(alpha: 0.46)),
                   ),
                 ),
               ),
@@ -1436,13 +1556,17 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   /// 页面级动作（换平台 / 搜这位歌手 / 下载整列 / 收藏）都收进这一颗菜单，
   /// 顶栏就不用再排第三第四个圈。
   Widget _topBarMore() {
+    // 详情还没到时菜单里的每一项都无从谈起：视觉置灰并禁用点击，而不是
+    // 看起来能点、点下去静默无响应（问题 #13）。
+    final enabled = _detail != null;
     return Semantics(
       button: true,
+      enabled: enabled,
       label: '更多操作',
       child: Builder(
         builder: (anchor) => Pressable(
           key: const ValueKey('artist-more'),
-          onTap: () => _openArtistMenu(anchor),
+          onTap: enabled ? () => _openArtistMenu(anchor) : null,
           builder: (context, pressed) => AnimatedScale(
             scale: pressed ? 0.92 : 1,
             duration: Motion.fast,
@@ -1457,16 +1581,18 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: Colors.black.withValues(
-                      alpha: pressed ? 0.34 : 0.24,
+                      alpha: enabled ? (pressed ? 0.34 : 0.24) : 0.12,
                     ),
                     border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.16),
+                      color: Colors.white.withValues(
+                        alpha: enabled ? 0.16 : 0.08,
+                      ),
                     ),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     AppIcons.more,
                     size: 20,
-                    color: Colors.white,
+                    color: Colors.white.withValues(alpha: enabled ? 1 : 0.35),
                   ),
                 ),
               ),
@@ -1477,7 +1603,10 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     );
   }
 
-  /// 页面级 ⋯ 菜单：换平台 / 搜歌手 / 下载当前列表 / 收藏。
+  /// 页面级 ⋯ 菜单：对齐 Apple Music 歌手页（问题 #13）。
+  ///
+  /// 收藏/取消收藏**不在这里** —— 顶栏左侧那颗爱心已经是同一件事，菜单里
+  /// 再放一次只会让两个入口互相打脸。
   Future<void> _openArtistMenu(BuildContext anchor) async {
     final detail = _detail;
     if (detail == null) return;
@@ -1487,6 +1616,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     final profile = detail.profile;
     final songs = _activeSongs;
     final cover = profile.cover.isNotEmpty ? profile.cover : widget.row.cover;
+    final pinned = await LibraryPinsStore.isPinned(_entry.key);
+    if (!mounted) return;
     await showIosContextMenu(
       context: context,
       dark: true,
@@ -1502,29 +1633,99 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
       ),
       actions: <IosContextAction>[
         IosContextAction(
-          label: '切换音源平台',
+          label: pinned ? '取消置顶' : '置顶到音乐库',
+          icon: pinned ? AppIcons.pinFilled : AppIcons.pin,
+          onTap: () => unawaited(_togglePin()),
+        ),
+        IosContextAction(
+          label: '分享歌手',
+          icon: AppIcons.share,
+          onTap: () => unawaited(_shareArtist(profile)),
+        ),
+        IosContextAction(
+          label: '播放热门歌曲',
+          icon: AppIcons.play,
+          onTap: () => unawaited(_playHotSongs()),
+        ),
+        IosContextAction(
+          label: '切换音源平台（当前：${profile.source.label}）',
           icon: AppIcons.tune,
           onTap: () => unawaited(_openSourceSwitcher()),
         ),
-        if (widget.onSearchArtist != null)
-          IosContextAction(
-            label: '搜索该歌手曲目',
-            icon: AppIcons.search,
-            onTap: () => widget.onSearchArtist!(profile.name),
-          ),
         if (widget.onDownloadAll != null && songs.isNotEmpty)
           IosContextAction(
             label: '下载当前列表曲目',
             icon: AppIcons.download,
-            onTap: () => unawaited(widget.onDownloadAll!(songs)),
+            onTap: () => unawaited(_downloadSongs(songs)),
           ),
         IosContextAction(
-          label: _favorite ? '取消收藏歌手' : '收藏歌手',
-          icon: _favorite ? AppIcons.heartFilled : AppIcons.heartOutline,
-          onTap: () => unawaited(_toggleFavorite()),
+          label: '刷新资料',
+          icon: AppIcons.refresh,
+          onTap: () => unawaited(_load()),
         ),
       ],
     );
+  }
+
+  /// 置顶 / 取消置顶这位歌手（首页「已置顶」区）。
+  Future<void> _togglePin() async {
+    final PinToggle result;
+    try {
+      result = await LibraryPinsStore.toggle(LibraryPin.ofEntry(_entry));
+    } catch (_) {
+      if (mounted) showToast('置顶没存下来，再试一次');
+      return;
+    }
+    if (!mounted) return;
+    switch (result) {
+      case PinToggle.pinned:
+        HapticFeedback.selectionClick();
+        showToast('已置顶到音乐库');
+      case PinToggle.unpinned:
+        HapticFeedback.selectionClick();
+        showToast('已取消置顶');
+      case PinToggle.limitReached:
+        showToast('最多置顶 ${LibraryPinsStore.maxPins} 项');
+      case PinToggle.invalid:
+        break;
+    }
+  }
+
+  /// 分享歌手：把名字、平台与主页信息复制到剪贴板（本机没有系统分享面板的
+  /// 统一入口，复制 + Toast 是 Apple Music 之外最稳的等价物）。
+  Future<void> _shareArtist(ArtistProfile profile) async {
+    final aliases = profile.aliases.trim();
+    final text = <String>[
+      profile.name,
+      if (aliases.isNotEmpty) aliases,
+      profile.source.label,
+      if (profile.songCount > 0) '${profile.songCount} 首歌曲',
+    ].join(' · ');
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) showToast('已复制歌手信息');
+  }
+
+  /// 播放热门歌曲：不管当前屏上排的是热门还是发布时间，都取热门桶整份入队。
+  Future<void> _playHotSongs() async {
+    if (_busy) return;
+    final songs = _songsBySort[ArtistSort.hot] ?? _activeSongs;
+    if (songs.isEmpty) {
+      showToast('这位歌手还没有可播放的曲目');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final books = [for (final s in songs) musicBook(s)];
+      widget.state.adoptMany(books);
+      widget.state.queue.setList(
+        [for (final b in books) QueueItem(b.id, 1)],
+        startAt: 0,
+        shuffle: false,
+      );
+      await widget.onOpenBook(books.first.id);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   /// Apple Music 双等宽胶囊：播放 / 随机播放。收藏已移入顶栏右上角玻璃圆钮。
@@ -1544,7 +1745,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     final tracking = iosTracking(context);
     final title = songs.isEmpty
         ? '歌曲'
-        : (_songSort == ArtistSort.hot ? '热门歌曲' : '最新歌曲');
+        : (_displayedSongSort == ArtistSort.hot ? '热门歌曲' : '最新歌曲');
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         MeiloSkin.pagePad,
@@ -1556,10 +1757,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         children: <Widget>[
           Text(
             title,
-            style: MeiloType.title3(tracking).copyWith(
-              fontWeight: FontWeight.w700,
-              color: Colors.white,
-            ),
+            style: MeiloType.title3(tracking)
+                .copyWith(fontWeight: FontWeight.w700, color: Colors.white),
           ),
           const Spacer(),
           if (_songSortLoading)
@@ -1615,18 +1814,15 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
             children: <Widget>[
               Text(
                 '查看全部歌曲',
-                style: MeiloType.footnote(tracking).copyWith(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
+                style: MeiloType.footnote(tracking)
+                    .copyWith(color: Colors.white, fontWeight: FontWeight.w600),
               ),
               const Spacer(),
               Text(
                 '共 $total 首',
                 style: MeiloType.withTabular(
-                  MeiloType.caption1(tracking).copyWith(
-                    color: Colors.white.withValues(alpha: 0.62),
-                  ),
+                  MeiloType.caption1(tracking)
+                      .copyWith(color: Colors.white.withValues(alpha: 0.62)),
                 ),
               ),
               const SizedBox(width: 4),
@@ -1656,10 +1852,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         children: <Widget>[
           Text(
             '专辑',
-            style: MeiloType.title3(tracking).copyWith(
-              fontWeight: FontWeight.w700,
-              color: Colors.white,
-            ),
+            style: MeiloType.title3(tracking)
+                .copyWith(fontWeight: FontWeight.w700, color: Colors.white),
           ),
           const Spacer(),
           if (_albums.length > 6) ...[
@@ -1671,9 +1865,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                 child: Text(
                   '全部',
                   style: MeiloType.caption1(tracking).copyWith(
-                    color: Colors.white.withValues(
-                      alpha: pressed ? 1.0 : 0.70,
-                    ),
+                    color: Colors.white.withValues(alpha: pressed ? 1.0 : 0.70),
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -1733,9 +1925,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                     if (album.date.isNotEmpty)
                       Text(
                         album.date,
-                        style: MeiloType.caption1(tracking).copyWith(
-                          color: MeiloSkin.faint(dark),
-                        ),
+                        style: MeiloType.caption1(tracking)
+                            .copyWith(color: MeiloSkin.faint(dark)),
                       ),
                     const SizedBox(height: 4),
                     Text(
@@ -1753,9 +1944,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                       Text(
                         '${album.trackCount} 首',
                         style: MeiloType.withTabular(
-                          MeiloType.caption1(tracking).copyWith(
-                            color: MeiloSkin.faint(dark),
-                          ),
+                          MeiloType.caption1(tracking)
+                              .copyWith(color: MeiloSkin.faint(dark)),
                         ),
                       ),
                     ],
@@ -1881,7 +2071,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                   : () => widget.onOpenArtist!(
                       MusicSearchRow(
                         kind: MusicSearchKind.artist,
-                        source: MusicSearchSource.tryOfId(a.source) ??
+                        source:
+                            MusicSearchSource.tryOfId(a.source) ??
                             MusicSearchSource.netease,
                         id: a.id,
                         title: a.name,
@@ -1910,11 +2101,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                               color: MeiloSkin.faint(dark),
                             ),
                           )
-                        : CoverArt(
-                            url: a.cover,
-                            size: 88,
-                            radius: 44,
-                          ),
+                        : CoverArt(url: a.cover, size: 88, radius: 44),
                     const SizedBox(height: 8),
                     Text(
                       a.name,
@@ -1941,8 +2128,12 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     // 这一页永远是深色底，所以直接钉死。
     const dark = true;
     final tracking = iosTracking(context);
+    // 高度按系统字号现算：封面 118 + 8 间距 + 两行标题(36) + 2 + 副标(16) + 6。
+    // 写死 184 时 1.3× 字号下第二行会被裁掉（RenderFlex overflow）。
+    final ts = MediaQuery.textScalerOf(context);
+    final stripHeight = 118 + 8 + ts.scale(36) + 2 + ts.scale(16) + 6;
     return SnapRow(
-      height: 184,
+      height: stripHeight,
       step: 118 + 12,
       padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
       spacing: 12,
@@ -2044,8 +2235,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     final rowKeyId = song.id != 0
         ? '${song.id}'
         : (song.playRid.isNotEmpty
-            ? song.playRid
-            : '${song.name}|${song.artist}');
+              ? song.playRid
+              : '${song.name}|${song.artist}');
     final fallbackCover = _detail?.profile.cover.isNotEmpty == true
         ? _detail!.profile.cover
         : widget.row.cover;
@@ -2083,9 +2274,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
               Text(
                 song.lengthLabel,
                 style: MeiloType.withTabular(
-                  MeiloType.caption1(tracking).copyWith(
-                    color: MeiloSkin.faint(dark),
-                  ),
+                  MeiloType.caption1(tracking)
+                      .copyWith(color: MeiloSkin.faint(dark)),
                 ),
               ),
               Builder(builder: (ctx) => _songMenuButton(ctx, song, rowKeyId)),
@@ -2099,11 +2289,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   }
 
   /// 行尾那颗 ⋯：Apple 曲目行的右侧按钮，点开与长按同一组动作。
-  Widget _songMenuButton(
-    BuildContext anchor,
-    MusicSong song,
-    String rowKeyId,
-  ) {
+  Widget _songMenuButton(BuildContext anchor, MusicSong song, String rowKeyId) {
     return Pressable(
       key: ValueKey<String>('artist-song-menu-$rowKeyId'),
       onTap: () => _showSongContextMenu(anchor, song),
@@ -2123,10 +2309,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
 
   /// 歌手页曲目行的 iOS 上下文菜单：下一首播放 / 加入队列 / 收藏或取消收藏 /
   /// 添加到歌单。与专辑页 / 歌单页保持同一套动作口径。
-  Future<void> _showSongContextMenu(
-    BuildContext anchor,
-    MusicSong song,
-  ) async {
+  Future<void> _showSongContextMenu(BuildContext anchor, MusicSong song) async {
     final RenderBox? box = anchor.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     final Rect anchorRect = box.localToGlobal(Offset.zero) & box.size;
@@ -2145,9 +2328,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                   ? _detail!.profile.cover
                   : widget.row.cover),
         title: song.name,
-        subtitle: song.subtitleCompact.isEmpty
-            ? null
-            : song.subtitleCompact,
+        subtitle: song.subtitleCompact.isEmpty ? null : song.subtitleCompact,
       ),
       actions: <IosContextAction>[
         IosContextAction(
@@ -2174,18 +2355,29 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           IosContextAction(
             label: '下载这首歌',
             icon: AppIcons.download,
-            onTap: () => unawaited(widget.onDownloadAll!(<MusicSong>[song])),
+            onTap: () => unawaited(_downloadSongs(<MusicSong>[song])),
           ),
         if (widget.onSearchSong != null)
           IosContextAction(
             label: '搜其他音源',
             icon: AppIcons.search,
-            onTap: () => widget.onSearchSong!(
-              '${song.name} ${song.artist}'.trim(),
-            ),
+            onTap: () =>
+                widget.onSearchSong!('${song.name} ${song.artist}'.trim()),
           ),
       ],
     );
+  }
+
+  /// 下载当前列表 / 单曲：入队后给一句确认。
+  ///
+  /// 宿主那条回调只负责把任务排进下载队列，界面上什么都不会变；没有这句
+  /// Toast，用户点完「下载」看不到任何反馈，会以为没点中。
+  Future<void> _downloadSongs(List<MusicSong> songs) async {
+    final run = widget.onDownloadAll;
+    if (run == null || songs.isEmpty) return;
+    HapticFeedback.selectionClick();
+    await run(songs);
+    if (mounted) showToast('已加入下载队列 · ${songs.length} 首');
   }
 
   void _queueSong(MusicSong song, {required bool next}) {
@@ -2365,9 +2557,9 @@ class _SourceSheet extends StatelessWidget {
                       artistName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: MeiloType.footnote(tracking).copyWith(
-                        color: Colors.white.withValues(alpha: 0.55),
-                      ),
+                      style: MeiloType.footnote(
+                        tracking,
+                      ).copyWith(color: Colors.white.withValues(alpha: 0.55)),
                     ),
                   ],
                 ),
@@ -2637,10 +2829,8 @@ class _AllAlbumsSheetState extends State<_AllAlbumsSheet> {
             album.name,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: MeiloType.footnote(tracking).copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.w500,
-            ),
+            style: MeiloType.footnote(tracking)
+                .copyWith(color: Colors.white, fontWeight: FontWeight.w500),
           ),
           const SizedBox(height: 2),
           Text(
@@ -2650,13 +2840,11 @@ class _AllAlbumsSheetState extends State<_AllAlbumsSheet> {
             ].join(' · '),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: MeiloType.caption1(
-              tracking,
-            ).copyWith(color: Colors.white.withValues(alpha: 0.55)),
+            style: MeiloType.caption1(tracking)
+                .copyWith(color: Colors.white.withValues(alpha: 0.55)),
           ),
         ],
       ),
     );
   }
 }
-

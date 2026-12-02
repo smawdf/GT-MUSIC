@@ -345,6 +345,10 @@ void main() {
       await tester.tap(find.text('导入'));
       await tester.pumpAndSettle();
 
+      // 脚本页分成「导入脚本 / 测试与维护」两组，删除键落到 600dp 视口之外：
+      // 先滚进视野再点。
+      await tester.ensureVisible(find.byIcon(AppIcons.delete));
+      await tester.pumpAndSettle();
       await tester.tap(find.byIcon(AppIcons.delete));
       await tester.pumpAndSettle();
       await tester.tap(find.text('删除脚本'));

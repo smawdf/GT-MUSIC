@@ -7,6 +7,7 @@ import 'package:gt_listen/models.dart';
 import 'package:gt_listen/player.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/am_transport.dart';
+import 'package:gt_listen/ui/ios/app_icons.dart';
 import 'package:gt_listen/ui/more_actions.dart';
 import 'package:gt_listen/ui/now_playing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -209,6 +210,141 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey<String>('more-intro-sheet')), findsOneWidget);
       expect(find.text('长篇评书简介'), findsOneWidget);
+    });
+  });
+
+  /// 给了曲目头（播放页 `•••` 那条路）走的是 Apple Music 版布局：曲目卡 +
+  /// **一排**高频动作 + 语义分组。锁住三件事：没有标题栏/排序栏、每个动作只
+  /// 出现一次、有声开关与倍速都还在（key 不变）。
+  group('更多操作 · Apple Music 分组菜单', () {
+    Future<void> pumpMenu(
+      WidgetTester tester, {
+      bool spoken = true,
+      VoidCallback? onDownload,
+      ValueChanged<double>? onPickSpeed,
+    }) async {
+      tester.view.physicalSize = const Size(400, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MoreActionsSheet(
+              dark: true,
+              sortOrder: MoreSortOrder.frequency,
+              customOrder: const <String>[],
+              sourceLabel: '网易云音乐',
+              sleepLabel: '25 分钟',
+              onPick: (_) {},
+              onSort: (_) {},
+              onCustomOrder: (_) {},
+              trackTitle: '晴天',
+              trackArtist: '周杰伦',
+              playbackSpeed: 1.25,
+              onPickSpeed: onPickSpeed ?? (_) {},
+              onDownload: onDownload,
+              isSpokenContent: spoken ? true : null,
+              onToggleSkipIntro: spoken ? (_) {} : null,
+              onToggleSkipOutro: spoken ? (_) {} : null,
+              bookIntro: '长篇评书简介',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('没有标题栏与排序栏：曲目卡 + 一排快捷 + 语义分组', (tester) async {
+      await pumpMenu(tester);
+      // Apple Music 播放页那颗 `•••` 没有标题栏，也没有手动排序栏。
+      expect(find.text('更多操作'), findsNothing);
+      expect(find.byIcon(AppIcons.swapVert), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('more-track-header-card')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('more-quick-tile-strip')),
+        findsOneWidget,
+      );
+      // 零重复：收藏在播放页主按钮上、队列在底栏、收起靠下滑，都不在表里。
+      expect(find.text('收藏'), findsNothing);
+      expect(find.text('取消收藏'), findsNothing);
+      expect(find.text('播放队列'), findsNothing);
+      expect(find.text('收起播放页'), findsNothing);
+      // 加歌单只在快捷栏出现一次，列表里不再重复。
+      expect(find.text('加歌单'), findsOneWidget);
+      expect(find.text('添加到歌单'), findsNothing);
+      // 播放与显示 / 曲目与信息两组都在。
+      for (final label in <String>[
+        '音源',
+        '播放速度',
+        '歌词显示',
+        '定时关闭',
+        '歌曲信息',
+        '复制歌曲信息',
+      ]) {
+        expect(find.text(label), findsOneWidget, reason: '缺了「$label」这一行');
+      }
+      // 右侧当前值：音源 / 倍速 / 定时剩余。
+      expect(find.text('网易云音乐'), findsOneWidget);
+      expect(find.text('1.25x'), findsOneWidget);
+      expect(find.text('25 分钟'), findsOneWidget);
+    });
+
+    testWidgets('有声控制分组：跳过片头 / 片尾 / 简介各一行', (tester) async {
+      await pumpMenu(tester);
+      expect(
+        find.byKey(const ValueKey<String>('more-skip-intro')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('more-skip-outro')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey<String>('more-intro')), findsOneWidget);
+      expect(find.text('简介'), findsOneWidget);
+      // 简介只在分组里出现一次（快捷栏不再补一格）。
+      expect(find.byKey(const ValueKey<String>('more-quick-tile-strip')),
+          findsOneWidget);
+    });
+
+    testWidgets('播放速度行点开倍速表；下载快捷格把动作交回宿主', (tester) async {
+      final speeds = <double>[];
+      var downloads = 0;
+      await pumpMenu(
+        tester,
+        onDownload: () => downloads++,
+        onPickSpeed: speeds.add,
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('more-speed')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('1.5x'));
+      await tester.pumpAndSettle();
+      expect(speeds, <double>[1.5]);
+
+      await tester.tap(find.byKey(const ValueKey<String>('more-download')));
+      await tester.pumpAndSettle();
+      expect(downloads, 1);
+    });
+
+    testWidgets('复制歌曲信息是即时动作：行尾不给箭头', (tester) async {
+      await pumpMenu(tester, spoken: false);
+      final copy = find.byKey(const ValueKey<String>('more-copy'));
+      expect(copy, findsOneWidget);
+      expect(
+        find.descendant(of: copy, matching: find.byIcon(AppIcons.chevronRight)),
+        findsNothing,
+      );
+      // 「还有一层」的行仍然带箭头。
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('more-song_info')),
+          matching: find.byIcon(AppIcons.chevronRight),
+        ),
+        findsOneWidget,
+      );
     });
   });
 

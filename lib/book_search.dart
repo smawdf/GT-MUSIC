@@ -59,6 +59,34 @@ class BookSearchService {
   final T78Catalog t78;
   final NeteaseCatalog netease;
 
+  /// 已经收过口没有。收口只该发生一次：六个 catalog 各自握着一个 HttpClient，
+  /// 重复关在部分替身实现上会抛（真机上是 keep-alive 连接池重复 close）。
+  bool _disposed = false;
+
+  /// 关掉六路 catalog 的连接池。
+  ///
+  /// 为什么要显式收：这六个客户端是**长活**的（HttpClient 默认带 keep-alive，
+  /// 不会因为一次 [search] 结束就自己断开），而听书面每换一次词都只调 search、
+  /// 从不碰它们。没有这个方法，页面关掉之后连接一直挂到进程结束 ——
+  /// 搜索页反复开关就是反复漏连接池。
+  ///
+  /// 谁建的谁负责关：外部注入的 catalog 也一并关（[BookSearchService] 是它们
+  /// 的所有者，见构造函数的 `?? ...(HttpClient())`），但外部注入的 **service**
+  /// 不归页面关（见 ui/book_search_surface.dart 的 dispose）。
+  ///
+  /// 重复调用安全：`_disposed` 挡住第二次；各 catalog 的 dispose 内部也对
+  /// 「测试注入的假 client 不接受 close」做了兜底。
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    remote.dispose();
+    kuwo.dispose();
+    qtfm.dispose();
+    bili.dispose();
+    t78.dispose();
+    netease.dispose();
+  }
+
   /// 关键词 → 结果。任一路挂掉只当它返回空，不牵连其它源站。
   ///
   /// [dictionary] 是拼音扩展的词表（本应用已知的检索词与演播者名）；

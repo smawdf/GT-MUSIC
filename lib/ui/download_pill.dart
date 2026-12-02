@@ -31,6 +31,15 @@ class DownloadBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final accent = iosAccent(context);
     final tracking = iosTracking(context);
+    // 单集下载在「还不知道总字节」时没有百分比可报：此时传 null 让转圈保持
+    // 不定进度，别把一条永远停在 0% 的进度条摆给用户看。已经停下 / 下完的
+    // 任务不给 null —— 不定进度条会一直转，看起来像还在跑。
+    final known = task.isSingle
+        ? (task.expectedBytes ?? 0) > 0
+        : task.total > 0;
+    final double? barValue = known
+        ? task.progressRatio
+        : (task.running ? null : task.progress);
     return Pressable(
       onTap: onTap,
       builder: (context, pressed) => AnimatedScale(
@@ -38,6 +47,11 @@ class DownloadBadge extends StatelessWidget {
         duration: const Duration(milliseconds: 120),
         curve: Curves.easeOut,
         child: Container(
+          // 左右各让 16dp：胶囊贴着屏幕边缘时，长标题会顶到刘海 / 圆角上。
+          margin: const EdgeInsets.symmetric(horizontal: 16),
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(context).width - 32,
+          ),
           padding: const EdgeInsets.fromLTRB(10, 6, 12, 6),
           decoration: BoxDecoration(
             color: MeiloSkin.card(dark).withValues(alpha: dark ? 0.92 : 0.94),
@@ -58,18 +72,23 @@ class DownloadBadge extends StatelessWidget {
                 width: 14,
                 height: 14,
                 child: CircularProgressIndicator(
-                  // total 还没定（清点中）时不假装有百分比，只转圈。
-                  value: task.total > 0 ? task.progress : null,
+                  value: barValue,
                   strokeWidth: 2,
                   color: accent,
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                '正在下载 · ${task.statusText}',
-                style: MeiloType.caption1(tracking).copyWith(
-                  color: MeiloSkin.text(dark),
-                  fontWeight: FontWeight.w600,
+              // 书名 + 失败原因都可能很长：给它一个可收缩的槽位并单行省略，
+              // 不让标题把胶囊撑出屏幕（原来 Row 里是裸 Text，只能硬顶）。
+              Flexible(
+                child: Text(
+                  '正在下载 · ${task.statusText}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: MeiloType.caption1(tracking).copyWith(
+                    color: MeiloSkin.text(dark),
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
               if (more > 0)
@@ -149,13 +168,16 @@ class _DownloadTasksSheet extends StatelessWidget {
                       ),
                     ),
                     if (tasks.any((DownloadTask t) => t.running))
-                      TextButton(
-                        onPressed: () {
+                      // 不用裸 TextButton：M3 默认主题会给它一块紫底 + 水波纹，
+                      // 在这张 iOS 卡片里像外挂控件。行尾动作统一走 IosRowAction。
+                      IosRowAction(
+                        label: '全部停止',
+                        color: MeiloSkin.destructive(dark),
+                        onTap: () {
                           for (final DownloadTask t in tasks) {
                             if (t.running) downloads.cancel(t.bookId);
                           }
                         },
-                        child: const Text('全部停止'),
                       ),
                   ],
                 ),
@@ -233,14 +255,26 @@ class _TaskRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                task.statusText,
-                style: MeiloType.caption1(tracking)
-                    .copyWith(color: MeiloSkin.sub(dark)),
+              // 状态文案也会带失败原因（可能一整句），给它一个上限并允许省略，
+              // 长报错不该把标题和「停止」挤出卡片。
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 150),
+                child: Text(
+                  task.statusText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: MeiloType.caption1(tracking)
+                      .copyWith(color: MeiloSkin.sub(dark)),
+                ),
               ),
               if (task.running) ...<Widget>[
                 const SizedBox(width: 4),
-                TextButton(onPressed: onStop, child: const Text('停止')),
+                IosRowAction(
+                  label: '停止',
+                  color: MeiloSkin.destructive(dark),
+                  onTap: onStop,
+                ),
               ],
             ],
           ),

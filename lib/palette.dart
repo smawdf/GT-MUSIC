@@ -215,6 +215,13 @@ class CoverSampler {
     }
   }
 
+  /// 同步窥视已经算过的色板：不下载、不改变 LRU 顺序。
+  ///
+  /// 切歌第 0 帧用它判断「这首歌的颜色是不是已经在手上」—— 命中就直接用，
+  /// 没命中就沿用上一首的颜色等 [fromUrl] 回来，绝不先闪一帧兜底朱红。
+  static CoverPalette? peekMemo(String url) =>
+      url.isEmpty ? null : _paletteMemo[url];
+
   /// 下载并缩到 64² 后取色。任何失败返回 null，由调用方回落离线 palette。
   static Future<CoverPalette?> fromUrl(String url) async {
     if (url.isEmpty) return null;

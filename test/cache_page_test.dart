@@ -146,7 +146,7 @@ void main() {
   });
 
   group('占用行', () {
-    testWidgets('显示集数与大小，点清空回调一次', (tester) async {
+    testWidgets('显示数与大小，点清空回调一次（默认音乐模式说「首」）', (tester) async {
       var cleared = 0;
       await tester.pumpWidget(
         _wrap(
@@ -158,10 +158,28 @@ void main() {
         ),
       );
 
-      expect(find.text('7 集 · 5.0 MB'), findsOneWidget);
+      expect(find.text('7 首 · 5.0 MB'), findsOneWidget);
       await tester.tap(find.text('清空'));
       await tester.pump();
       expect(cleared, 1);
+    });
+
+    testWidgets('听书模式下同一行说「集」', (tester) async {
+      await tester.pumpWidget(
+        ModeScope(
+          controller: ModeController(AppMode.book),
+          child: _wrap(
+            CacheUsageRow(
+              usage: const CacheUsage(5 * 1024 * 1024, 7),
+              clearing: false,
+              onClear: () {},
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('7 集 · 5.0 MB'), findsOneWidget);
+      expect(find.text('7 首 · 5.0 MB'), findsNothing);
     });
 
     testWidgets('统计中显示占位，没有缓存时清空点不动', (tester) async {

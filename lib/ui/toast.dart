@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
 
@@ -158,7 +159,8 @@ class _AmHudPill extends StatelessWidget {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final tone = SurfaceTone.of(context, dark: dark);
     final accent = iosAccent(context);
-    final ink = dark ? Colors.white : const Color(0xFF1C1C1E);
+    // 正文墨色走皮肤语义 token（浅色黑 / 深色白），不再写死 #1C1C1E。
+    final ink = MeiloSkin.text(dark);
     return Material(
       color: tone.fill,
       borderRadius: BorderRadius.circular(999),

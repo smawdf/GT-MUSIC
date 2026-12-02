@@ -582,6 +582,33 @@ final Map<bool, List<LyricFetcher>> _chainCache = <bool, List<LyricFetcher>>{};
 const int _cacheLimit = 128;
 final Map<String, LyricsFound> _cache = <String, LyricsFound>{};
 
+/// 直连口（QQ 的歌词口 + 译文贴片）拿到的词。
+///
+/// 这条路不走 [findLyrics]，那份缓存里没有它；不另存一份的话，QQ 歌第二次进
+/// 歌词页仍要重新联网，屏上就会先闪一帧「正在取歌词…」。进程内有效、不落盘。
+final Map<String, LyricsFound> _directCache = <String, LyricsFound>{};
+
+/// 同步内存缓存查询：命中即「这首词已经在本进程里」。
+///
+/// 界面层（`LyricsPane._load`）拿它来跳过 `_Phase.loading`：同一首第二次进歌词页
+/// 直接就是 ready，一帧等待文案都不摆。只看内存、不看磁盘 —— 磁盘是异步 IO，
+/// 同步不了；冷启动第一首仍会走一次 loading（那边另有 150ms 延迟才显示文案）。
+///
+/// 直连口那份优先：QQ 的歌它才带着译文，而 [findLyrics] 缓存里可能只是
+/// 用来贴译文的那份逐字词（没有译文）。
+LyricsFound? peekCachedLyrics(LyricQuery q) =>
+    _directCache[q.key] ?? _cache[q.key];
+
+/// 把直连口取到的词记进内存（进程内，不落盘）。
+LyricsFound rememberDirectLyrics(LyricQuery q, LyricsFound found) {
+  if (q.key.isEmpty || found.lrc.isEmpty) return found;
+  if (_directCache.length >= _cacheLimit) {
+    _directCache.remove(_directCache.keys.first);
+  }
+  _directCache[q.key] = found;
+  return found;
+}
+
 /// 界面层唯一入口：先网易云（有 id 才问），再按链兜底。
 ///
 /// 速度优先的三条约束（用户反复反馈「歌词加载太慢」后重排）：
@@ -1074,6 +1101,7 @@ class LyricDiskCache {
       // 目录读不到/删不掉只是占点空间，不该冒到设置页。
     }
     _cache.clear();
+    _directCache.clear();
     _chainCache.clear();
   }
 }
@@ -1081,6 +1109,7 @@ class LyricDiskCache {
 /// 测试用：清空缓存，避免用例之间互相污染。
 void clearLyricFallbackCache() {
   _cache.clear();
+  _directCache.clear();
   _chainCache.clear();
   LyricDiskCache.clearSync();
 }

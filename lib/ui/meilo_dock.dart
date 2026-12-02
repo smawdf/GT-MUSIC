@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../core/dock_compact.dart';
+import '../core/dock_tint.dart';
 import '../core/liquid_glass.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
@@ -92,7 +93,9 @@ double dockCompactCircleScale(double progress, {bool reduced = false}) {
 ///
 /// 库的 minimized 是布尔、不是 0→1 的进度，且由假变真时会把整棵子树换成另一块
 /// 玻璃（新面首绘偶发一帧白）—— 所以这里**恒传 `minimized: false`**，不接库的
-/// 收起分支；紧凑态改画两颗自己的 [navGlassShell] 圆，按 [morph] 做透明度交叉。
+/// 收起分支；紧凑态改画自己的 [navGlassShell] 圆。左侧选中圆按 [morph] 淡入淡出；
+/// 右侧搜索圆**展开与紧凑共用同一枚**（钉在 `right: 0`，不参与 bar 的 scaleX
+/// 形变，只按进度收直径 60 → 50，见 P1-5），否则过渡里会同时出现两个搜索圆。
 /// 宿主管的只有几何：迷你条滑位、整簇 124 → 60、合并态 2dp 居中（见 Shell）。
 class MeiloDock extends StatelessWidget {
   const MeiloDock({
@@ -200,7 +203,6 @@ class MeiloDock extends StatelessWidget {
       curve: Curves.easeOutCubic,
       builder: (context, animatedAccent, child) {
         final accentColor = animatedAccent ?? targetAccent;
-        final achromatic = MeiloAccent.isAchromatic(accentColor);
         final tabsSpec = <GlassTab>[
           for (final tab in tabs)
             GlassTab(
@@ -211,7 +213,9 @@ class MeiloDock extends StatelessWidget {
               // 传进去的 10sp 排版），所以单改 `labelFontSize` 是无效的，
               // 真正能让文字消失的只有这一处。
               label: showLabels ? tab.label : '',
-              glowColor: accentColor.withValues(alpha: dark ? 0.28 : 0.18),
+              // 选中态只染图标与文字：格子后面不再铺一层彩色光晕，
+              // 否则整块选中格看起来都变成了封面色。
+              glowColor: null,
             ),
         ];
 
@@ -220,18 +224,25 @@ class MeiloDock extends StatelessWidget {
           builder: (context, _) {
             final progress = morph.value.clamp(0.0, 1.0);
             final reduced = Motion.reduced(context);
-            // 这一帧的底栏高度：展开 60 → 合并 50（与迷你条、两颗紧凑圆同高）。
+            // 这一帧的底栏高度：展开 60（= [MeiloSkin.dockHeight]）→ 合并 50
+            // （与迷你条、两颗紧凑圆同高）。
             final double dockHeight = lerpDouble(
               height,
               kDockCompactDiameter,
               progress,
             )!;
+            // P1-5：右侧搜索圆的直径走**同一条**插值（展开 60 → 紧凑 50，
+            // 与导航栏等高 → 与迷你条等高），行高只有一个来源。
+            // 关键是它不再参与下面那层 `Transform.scale(scaleX: …)`：搜索圆全程
+            // 钉在 right: 0，只缩直径，不横向压扁、也不左移 —— 所以过渡里不会出现
+            // 「大圆被压扁 + 小圆淡入」两枚同时可见的搜索圆。
+            final double searchDiameter = dockHeight;
             // 两态**同时常驻**，只做透明度交叉：
             //  · 展开态用库的 minimizable，但始终 `minimized: false` —— 库一旦由
             //    假变真会把整棵子树换成另一块玻璃（内部 `if (isSearchActive)` 那条），
             //    新玻璃首绘那一帧就是用户说的「一帧白」。
-            //  · 紧凑态自己画：两颗与迷你条同高（50）的圆，材质同源（navGlassShell）。
-            //    尺寸全程不变，只淡入淡出 —— 缩到底那一帧一行三件同高。
+            //  · 紧凑态自己画：左侧选中圆恒 50、只淡入淡出（缩到底那一帧一行三件同高）；
+            //    右侧搜索圆不淡入淡出，它是展开态那颗本身，只跟着 [searchDiameter] 收。
             // 两端 opacity 是 0 / 1：Flutter 在 0 时直接跳过绘制，静止态只有一棵
             // 玻璃面在跑；只有过渡那 200~300ms 两边同时在场。
             return SizedBox(
@@ -261,7 +272,20 @@ class MeiloDock extends StatelessWidget {
                                 minimized: false,
                                 onMinimizedTabTap: onExpand,
                                 trailingButton: GlassTabBarTrailingButton(
-                                  icon: Icon(AppIcons.search),
+                                  // P1-5：库这颗尾随药丸现在只干两件事——给四格条
+                                  // 占住右侧的落位，以及把 `Icons.search_rounded`
+                                  // 留在 GlassTabBar 里（test/dock_component_test.dart
+                                  // 的「点搜索圆交回宿主」按图标找它，并断言点一下
+                                  // 会交回宿主）。但它是**库内部**画的，位置在整个
+                                  // IgnorePointer 子树里，必然跟着上面那层
+                                  // Transform.scale 一起被横向压扁、左移。
+                                  // 用户真正看见的那一枚是本文件右侧的共享搜索圆
+                                  // （固定在 right: 0），所以把库这颗的字形藏掉：
+                                  // 否则形变途中会有两个搜索图标一起左移。
+                                  icon: Opacity(
+                                    opacity: 0,
+                                    child: Icon(AppIcons.search),
+                                  ),
                                   onTap: onSearch,
                                   label: '搜索',
                                 ),
@@ -292,13 +316,12 @@ class MeiloDock extends StatelessWidget {
                                 ),
                                 // 指示块是 MeiloX 的「中性 10% 块」，不是库默认的强调色块：
                                 // 图标与文字吃 accent，块本身保持中性（深色白 10% / 浅色黑 10%）。
-                                indicatorColor: MeiloSkin.dockIndicatorTinted(
-                                  accentColor,
-                                  dark: dark,
-                                ),
-                                interactionGlowColor: accentColor.withValues(
-                                  alpha: dark ? 0.24 : 0.16,
-                                ),
+                                // 只有 `selectedIconColor` / `selectedLabelStyle` 着强调色，
+                                // 选中的是图标与文字，不是整块指示器。
+                                indicatorColor: dockIndicatorColor(dark),
+                                // 整条底栏不再施加彩色交互光晕：那层色会把玻璃面
+                                // 渲染成一块带色塑料，与「中性透镜」的口径冲突。
+                                interactionGlowColor: null,
                                 showIndicator: true,
                                 quality: navGlassQuality(progress),
                                 settings: settings,
@@ -315,7 +338,6 @@ class MeiloDock extends StatelessWidget {
                                 tabs: tabs,
                                 index: index,
                                 onSelected: onSelected,
-                                onSearch: onSearch,
                                 dark: dark,
                                 height: dockHeight,
                                 gap: gap,
@@ -325,7 +347,6 @@ class MeiloDock extends StatelessWidget {
                                 showLabels: showLabels,
                                 settings: settings,
                                 quality: navGlassQuality(progress),
-                                searchSemantic: '搜索',
                                 material: barMaterial,
                               ),
                       ),
@@ -346,34 +367,42 @@ class MeiloDock extends StatelessWidget {
                       quality: navGlassQuality(progress),
                       material: barMaterial,
                       icon: tabs[index].activeIcon ?? tabs[index].icon,
+                      // 紧凑圆同样只染图标：玻璃面本身保持中性，
+                      // 不再叠一层封面色径向洗光（那块色让选中态变成「彩色圆」）。
                       color: accentColor,
-                      washColor: achromatic
-                          ? null
-                          : accentColor.withValues(alpha: dark ? 0.14 : 0.10),
                       semantic: tabs[index].label,
                       onTap: onExpand,
                       visible: dockCompactCircleOpacity(progress),
                       scale: dockCompactCircleScale(progress, reduced: reduced),
                     ),
                   ),
-                  // 紧凑搜索圆：与展开态那颗同一图标、同一落位。
+                  // 搜索圆（P1-5）：展开态与紧凑态**共用这一枚**，钉死在 right: 0，
+                  // 而且不在上面那层 Transform.scale 里 —— 形变途中它只按
+                  // [searchDiameter] 收直径（60 → 50），既不横向压扁也不左移，
+                  // 所以过渡里始终只有一枚可见的搜索圆。
                   Positioned(
                     right: 0,
-                    top: (dockHeight - kDockCompactDiameter) / 2,
-                    width: kDockCompactDiameter,
-                    height: kDockCompactDiameter,
+                    top: (dockHeight - searchDiameter) / 2,
+                    width: searchDiameter,
+                    height: searchDiameter,
                     child: _CompactGlassCircle(
                       key: const Key('dock-compact-search'),
+                      // 既有测试按这个 key 找「轻量档的搜索圆」；轻量档自己的圆已经
+                      // 撤掉了（那也是被压扁的那一颗），搜索圆全场只剩这一枚，
+                      // 于是 key 落在共享圆的点按层上。
+                      buttonKey: const Key('dock-lightweight-search'),
                       dark: dark,
                       settings: settings,
                       quality: navGlassQuality(progress),
                       material: barMaterial,
+                      diameter: searchDiameter,
                       icon: AppIcons.search,
                       color: ink.withValues(alpha: 0.72),
                       semantic: '搜索',
                       onTap: onSearch,
-                      visible: dockCompactCircleOpacity(progress),
-                      scale: dockCompactCircleScale(progress, reduced: reduced),
+                      // 它就是展开态那颗搜索圆，全程在场：不再淡入淡出，
+                      // 也不做绽放缩放（直径已经由 searchDiameter 承担形变）。
+                      visible: 1.0,
                     ),
                   ),
                 ],
@@ -386,11 +415,13 @@ class MeiloDock extends StatelessWidget {
   }
 }
 
-/// 紧凑态的一颗玻璃圆（选中 Tab / 搜索）。常驻挂载，只随进度淡入淡出。
+/// 一颗玻璃圆（紧凑态选中 Tab / 搜索）。常驻挂载。
 ///
 /// 为什么不用库的收起分支：库在 `minimized` 翻转时会把整棵子树换成另一块
 /// 玻璃，新面的首绘偶发一帧白。这里换成我们自己的圆 —— 与迷你条、底栏同
-/// 一个 [navGlassShell]，尺寸恒为 [kDockCompactDiameter]，只做透明度。
+/// 一个 [navGlassShell]。左侧选中圆恒定 [kDockCompactDiameter]（只做透明度
+/// 与绽放缩放）；右侧搜索圆按 [diameter] 从 60 收到 50（P1-5，展开与紧凑
+/// 共用同一枚，不参与 bar 的 scaleX 形变）。
 class _CompactGlassCircle extends StatelessWidget {
   const _CompactGlassCircle({
     super.key,
@@ -400,11 +431,12 @@ class _CompactGlassCircle extends StatelessWidget {
     required this.material,
     required this.icon,
     required this.color,
-    this.washColor,
     required this.semantic,
     this.onTap,
     required this.visible,
     this.scale = 1.0,
+    this.diameter = kDockCompactDiameter,
+    this.buttonKey,
   });
 
   final bool dark;
@@ -417,9 +449,6 @@ class _CompactGlassCircle extends StatelessWidget {
 
   final IconData icon;
   final Color color;
-
-  /// 给紧凑圆的玻璃层再加一道很淡的封面色径向洗光； achromatic 封面为 null。
-  final Color? washColor;
   final String semantic;
   final VoidCallback? onTap;
 
@@ -429,6 +458,15 @@ class _CompactGlassCircle extends StatelessWidget {
   /// 液态形变期从 0.84 绽放至 1.0；`p == 1` 时精确 1.0，保持 50dp 布局尺寸。
   /// Transform.scale 不改变 layout size，因此 getSize 恒为 50。
   final double scale;
+
+  /// 这一颗圆的直径（dp）。默认 [kDockCompactDiameter]（紧凑态固定 50）；
+  /// 共享搜索圆在形变途中由 60 平滑收到 50，所以玻璃面、圆角与布局尺寸
+  /// 全部跟着这个值走（[Transform.scale] 不改布局，做不到这一点）。
+  final double diameter;
+
+  /// 点按层（GestureDetector）上的 key。共享搜索圆要保留既有测试用的
+  /// `dock-lightweight-search`，又不能和左侧那颗圆撞 key，所以只给搜索圆传。
+  final Key? buttonKey;
 
   @override
   Widget build(BuildContext context) {
@@ -442,34 +480,20 @@ class _CompactGlassCircle extends StatelessWidget {
             button: true,
             label: semantic,
             child: GestureDetector(
+              key: buttonKey,
               behavior: HitTestBehavior.opaque,
               onTap: onTap,
               child: navGlassShell(
                 dark: dark,
                 material: material,
                 settings: settings,
-                radius: BorderRadius.circular(kDockCompactDiameter / 2),
-                width: kDockCompactDiameter,
-                height: kDockCompactDiameter,
+                radius: BorderRadius.circular(diameter / 2),
+                width: diameter,
+                height: diameter,
                 quality: quality,
                 child: Stack(
                   alignment: Alignment.center,
                   children: <Widget>[
-                    if (washColor != null)
-                      Positioned.fill(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            gradient: RadialGradient(
-                              colors: <Color>[
-                                washColor!,
-                                washColor!.withValues(alpha: 0),
-                              ],
-                              stops: const <double>[0.0, 1.0],
-                            ),
-                          ),
-                        ),
-                      ),
                     Icon(icon, size: MeiloSkin.dockIcon, color: color),
                   ],
                 ),
@@ -486,8 +510,9 @@ class _CompactGlassCircle extends StatelessWidget {
 ///
 /// 为什么不复用库的 `GlassTabBar`：那条组件每一格都自带玻璃面与 shader 参数，
 /// 在「轻磨砂 / 纯色省电」这两档里全都用不上 —— 省电档连一点模糊都不该有。
-/// 这里换成最简单的 `Row` + 中性指示块：几何、配色、交互与库那条**逐项对齐**
-/// （4 格等分、强调色图标/文字、非选中 72% 墨色、右侧搜索圆），只是没有折射。
+/// 这里换成 `Stack` + [AnimatedAlign]：一个**全胶囊**中性指示块在格子之间平滑
+/// 滑动（不再是每格一块圆角 16 的方底硬切），几何、配色、交互与库那条逐项对齐
+/// （4 格等分、强调色只落图标/文字、非选中 72% 墨色、右侧给搜索圆让出同样的宽）。
 ///
 /// 材质本身不在这里画：外壳交给 [navGlassShell]，它按传进来的 [material] 落到
 /// [FrostedNavSurface] / [SolidNavSurface]（见 `core/nav_glass_shell.dart`），
@@ -497,7 +522,6 @@ class _LightweightDockBar extends StatelessWidget {
     required this.tabs,
     required this.index,
     required this.onSelected,
-    required this.onSearch,
     required this.dark,
     required this.height,
     required this.gap,
@@ -507,14 +531,12 @@ class _LightweightDockBar extends StatelessWidget {
     required this.showLabels,
     required this.settings,
     required this.quality,
-    required this.searchSemantic,
     required this.material,
   });
 
   final List<MeiloDockTab> tabs;
   final int index;
   final ValueChanged<int> onSelected;
-  final VoidCallback onSearch;
   final bool dark;
 
   /// 当帧行高（展开 60，形变途中收到 50）。
@@ -532,7 +554,6 @@ class _LightweightDockBar extends StatelessWidget {
   final bool showLabels;
   final LiquidGlassSettings settings;
   final GlassQuality quality;
-  final String searchSemantic;
 
   /// 这一条要画的材质档（frosted / solid，或总开关关掉后换算出来的 solid）。
   final NavBarMaterial material;
@@ -540,6 +561,18 @@ class _LightweightDockBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final BorderRadius pill = BorderRadius.circular(height / 2);
+    // 搜索圆直径跟当帧行高：展开态 60（与导航胶囊同高），形变落定后 50
+    // （= 紧凑圆 / 迷你条）。这一档不再自己画那颗圆（P1-5：它长在 Transform
+    // 里，会被压扁并左移），只按同一个直径把宽度让出来 —— 见下方 Row 尾部。
+    final double searchDiameter = height
+        .clamp(kDockCompactDiameter, MeiloSkin.dockHeight)
+        .toDouble();
+    final Duration slide = Motion.reduced(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 260);
+    // 图标与库那条同一档（28）× 0.92：给 10sp 标签留出行高，形变到 50 高时
+    // 也不会把文字挤出胶囊（展开时库那条同样按行高等比让位）。
+    final double iconSize = MeiloSkin.dockIcon * 0.92;
     // 字号只夹到 1.2：底栏是固定行高的控件，系统字号再大也只能牺牲一点，
     // 否则文字会把图标挤出胶囊（这一档没有库的自适应排版兜底）。
     return MediaQuery.withClampedTextScaling(
@@ -563,52 +596,68 @@ class _LightweightDockBar extends StatelessWidget {
                     horizontal: 4,
                     vertical: 3,
                   ),
-                  child: Row(
-                    children: <Widget>[
-                      for (var i = 0; i < tabs.length; i++) _cell(context, i),
-                    ],
+                  child: LayoutBuilder(
+                    builder: (BuildContext context, BoxConstraints c) {
+                      final int count = tabs.length;
+                      final double slot = count <= 0
+                          ? c.maxWidth
+                          : c.maxWidth / count;
+                      // 指示块整块平移：-1（最左）… 1（最右），与格子等宽等分。
+                      final double x = count <= 1
+                          ? 0
+                          : -1 + 2 * index.clamp(0, count - 1) / (count - 1);
+                      return Stack(
+                        children: <Widget>[
+                          // 一个**全胶囊**中性指示块（圆角 = 高/2），由
+                          // [AnimatedAlign] 从一格滑到另一格；以前是每格各画一块
+                          // 圆角 16 的方底硬切，切换时像换了一张卡片而不是选中移动。
+                          Positioned.fill(
+                            child: AnimatedAlign(
+                              duration: slide,
+                              curve: Curves.easeOutCubic,
+                              alignment: Alignment(x, 0),
+                              child: SizedBox(
+                                width: slot,
+                                height: c.maxHeight,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    // 中性透镜：块本身不吃强调色，
+                                    // 强调色只落在选中格的图标与文字上。
+                                    color: dockIndicatorColor(dark),
+                                    borderRadius: BorderRadius.circular(
+                                      (height - 6) / 2,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Row(
+                            children: <Widget>[
+                              for (var i = 0; i < count; i++)
+                                _cell(i, iconSize),
+                            ],
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),
             ),
             SizedBox(width: gap),
-            // 右侧搜索圆：与展开态那颗同图标、同直径（50），点它交回宿主。
-            SizedBox(
-              width: kDockCompactDiameter,
-              height: kDockCompactDiameter,
-              child: Semantics(
-                button: true,
-                label: searchSemantic,
-                child: GestureDetector(
-                  key: const Key('dock-lightweight-search'),
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onSearch,
-                  child: navGlassShell(
-                    dark: dark,
-                    material: material,
-                    settings: settings,
-                    radius: BorderRadius.circular(kDockCompactDiameter / 2),
-                    width: kDockCompactDiameter,
-                    height: kDockCompactDiameter,
-                    quality: quality,
-                    child: Center(
-                      child: Icon(
-                        AppIcons.search,
-                        size: MeiloSkin.dockIcon,
-                        color: ink.withValues(alpha: 0.72),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            // 右侧不再自己画搜索圆（P1-5）：这一整条都在 `Transform.scale` 里，
+            // 自己画就一定会被横向压扁、右沿左移，和上面那枚永不形变的共享圆
+            // 撞成「两个搜索圆」。这里只把它的位置按同样的直径 + 缝让出来，
+            // 否则第四格会滑到共享圆底下。可见的那一枚在 [MeiloDock] 的 Stack 里。
+            SizedBox(width: searchDiameter),
           ],
         ),
       ),
     );
   }
 
-  Widget _cell(BuildContext context, int i) {
+  Widget _cell(int i, double iconSize) {
     final tab = tabs[i];
     final selected = i == index;
     final color = selected ? accentColor : ink.withValues(alpha: 0.72);
@@ -624,36 +673,24 @@ class _LightweightDockBar extends StatelessWidget {
           onTap: () => onSelected(i),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 2),
-            child: AnimatedContainer(
-              duration: Motion.reduced(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              decoration: BoxDecoration(
-                // 与库那条同一个「中性 10% 块」：块本身不吃强调色，
-                // 强调色只落在选中格的图标与文字上。
-                color: selected
-                    ? MeiloSkin.dockIndicatorTinted(accentColor, dark: dark)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(icon, size: MeiloSkin.dockIcon * 0.86, color: color),
-                  if (showLabels) ...<Widget>[
-                    const SizedBox(height: 2),
-                    Text(
-                      tab.label,
-                      maxLines: 1,
-                      softWrap: false,
-                      overflow: TextOverflow.fade,
-                      style: labelStyle.copyWith(color: color),
-                    ),
-                  ],
+            // 指示块已提到父级 Stack（整块滑动），这里只画内容：
+            // 选中态 = 强调色图标 + 强调色文字。
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(icon, size: iconSize, color: color),
+                if (showLabels) ...<Widget>[
+                  const SizedBox(height: 2),
+                  Text(
+                    tab.label,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.fade,
+                    style: labelStyle.copyWith(color: color),
+                  ),
                 ],
-              ),
+              ],
             ),
           ),
         ),

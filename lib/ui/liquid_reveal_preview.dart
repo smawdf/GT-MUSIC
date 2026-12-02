@@ -173,476 +173,480 @@ class _LiquidRevealPreviewPageState extends State<LiquidRevealPreviewPage> {
     final EdgeInsets insets = MediaQuery.viewPaddingOf(context);
     final double toolbar = insets.top + _previewToolbarContent;
 
-    return Scaffold(
-      backgroundColor: MeiloSkin.page(dark),
-      body: Stack(
-        children: <Widget>[
-          Positioned.fill(
-            child: SingleChildScrollView(
-              controller: _scroll,
-              physics: const BouncingScrollPhysics(
-                parent: AlwaysScrollableScrollPhysics(),
-              ),
-              padding: EdgeInsets.fromLTRB(
-                MeiloSkin.pagePad,
-                toolbar + 12,
-                MeiloSkin.pagePad,
-                insets.bottom + 32,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Text(
-                    '液体切换预览',
-                    style: MeiloType.largeTitle(
-                      tracking,
-                    ).copyWith(color: MeiloSkin.text(dark)),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '点击右上角固定按钮或下方按钮体验从按钮下方流出的液体主题切换，滚动后两层仍严格对齐。',
-                    style: MeiloType.footnote(
-                      tracking,
-                    ).copyWith(color: MeiloSkin.sub(dark), height: 1.45),
-                  ),
-                  const SizedBox(height: 20),
-
-                  // 1. 卡片 + 实时触发 + 动画时长
-                  SurfaceCard(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(
-                                    dark ? '当前：深色主题' : '当前：浅色主题',
-                                    style: MeiloType.headline(
-                                      tracking,
-                                    ).copyWith(color: MeiloSkin.text(dark)),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    '支持连点打断与反向切换',
-                                    style: MeiloType.footnote(
-                                      tracking,
-                                    ).copyWith(color: MeiloSkin.sub(dark)),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            _TogglePillButton(
-                              key: _inlineToggleKey,
-                              dark: dark,
-                              accent: accent,
-                              tracking: tracking,
-                              label: dark ? '切至浅色' : '切至深色',
-                              onTap: () => _triggerToggle(_inlineToggleKey),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 16),
-                        Row(
-                          children: <Widget>[
-                            Text(
-                              '动画时长',
-                              style: MeiloType.body(
-                                tracking,
-                              ).copyWith(color: MeiloSkin.text(dark)),
-                            ),
-                            const Spacer(),
-                            Text(
-                              '${_durationMs.round()} ms',
-                              style: MeiloType.footnote(
-                                tracking,
-                              ).copyWith(color: MeiloSkin.sub(dark)),
-                            ),
-                          ],
-                        ),
-                        IosSlider(
-                          value: _durationMs,
-                          min: 600,
-                          max: 1800,
-                          step: 50,
-                          onChanged: (double ms) {
-                            setState(() => _durationMs = ms);
-                            final LiquidThemeRevealController? reveal =
-                                _revealOf(context);
-                            if (reveal != null) {
-                              reveal.duration = Duration(
-                                milliseconds: ms.round(),
-                              );
-                            }
-                          },
-                        ),
-                      ],
+    // 画布与全站同源（纯色 / 渐变 / 封面取色），Scaffold 自己透明显式露出它。
+    return DecoratedBox(
+      decoration: MeiloSkin.pageDecoration(dark),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: SingleChildScrollView(
+                controller: _scroll,
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
+                padding: EdgeInsets.fromLTRB(
+                  MeiloSkin.pagePad,
+                  toolbar + 12,
+                  MeiloSkin.pagePad,
+                  insets.bottom + 32,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Text(
+                      '液体切换预览',
+                      style: MeiloType.largeTitle(tracking)
+                          .copyWith(color: MeiloSkin.text(dark)),
                     ),
-                  ),
-                  const SizedBox(height: 16),
+                    const SizedBox(height: 6),
+                    Text(
+                      '点击右上角固定按钮或下方按钮体验从按钮下方流出的液体主题切换，滚动后两层仍严格对齐。',
+                      style: MeiloType.footnote(tracking)
+                          .copyWith(color: MeiloSkin.sub(dark), height: 1.45),
+                    ),
+                    const SizedBox(height: 20),
 
-                  // 2. 同步音效控制与简短试听
-                  SurfaceCard(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            Icon(
-                              skin.liquidSound
-                                  ? AppIcons.volumeUp
-                                  : AppIcons.volumeOff,
-                              size: 20,
-                              color: MeiloSkin.text(dark),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                '液体同步音效',
-                                style: MeiloType.headline(
-                                  tracking,
-                                ).copyWith(color: MeiloSkin.text(dark)),
-                              ),
-                            ),
-                            IosSwitch(
-                              value: skin.liquidSound,
-                              onChanged: skin.setLiquidSound,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Opacity(
-                          opacity: skin.liquidSound ? 1.0 : 0.42,
-                          child: Column(
+                    // 1. 卡片 + 实时触发 + 动画时长
+                    SurfaceCard(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Row(
                             children: <Widget>[
-                              Row(
-                                children: <Widget>[
-                                  Text(
-                                    '音效音量',
-                                    style: MeiloType.body(
-                                      tracking,
-                                    ).copyWith(color: MeiloSkin.text(dark)),
-                                  ),
-                                  const Spacer(),
-                                  Text(
-                                    '${(skin.liquidSoundVolume * 100).round()}%',
-                                    style: MeiloType.footnote(
-                                      tracking,
-                                    ).copyWith(color: MeiloSkin.sub(dark)),
-                                  ),
-                                ],
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                      dark ? '当前：深色主题' : '当前：浅色主题',
+                                      style: MeiloType.headline(
+                                        tracking,
+                                      ).copyWith(color: MeiloSkin.text(dark)),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '支持连点打断与反向切换',
+                                      style: MeiloType.footnote(tracking)
+                                          .copyWith(color: MeiloSkin.sub(dark)),
+                                    ),
+                                  ],
+                                ),
                               ),
-                              IosSlider(
-                                value: skin.liquidSoundVolume,
-                                min: 0.0,
-                                max: 1.0,
-                                step: 0.05,
-                                enabled: skin.liquidSound,
-                                onChanged: skin.setLiquidSoundVolume,
+                              _TogglePillButton(
+                                key: _inlineToggleKey,
+                                dark: dark,
+                                accent: accent,
+                                tracking: tracking,
+                                label: dark ? '切至浅色' : '切至深色',
+                                onTap: () => _triggerToggle(_inlineToggleKey),
                               ),
                             ],
                           ),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 10,
-                          runSpacing: 8,
-                          children: <Widget>[
-                            SurfaceChip(
-                              label: '试听 浅→深（低沉）',
-                              icon: Icon(
-                                AppIcons.play,
-                                size: 16,
-                                color: MeiloSkin.text(dark),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: <Widget>[
+                              Text(
+                                '动画时长',
+                                style: MeiloType.body(tracking)
+                                    .copyWith(color: MeiloSkin.text(dark)),
                               ),
-                              labelStyle: MeiloType.footnote(
-                                tracking,
-                              ).copyWith(color: MeiloSkin.text(dark)),
-                              onTap: () =>
-                                  _previewAudio(LiquidRevealDirection.toDark),
-                            ),
-                            SurfaceChip(
-                              label: '试听 深→浅（清亮）',
-                              icon: Icon(
-                                AppIcons.play,
-                                size: 16,
-                                color: MeiloSkin.text(dark),
+                              const Spacer(),
+                              Text(
+                                '${_durationMs.round()} ms',
+                                style: MeiloType.footnote(tracking)
+                                    .copyWith(color: MeiloSkin.sub(dark)),
                               ),
-                              labelStyle: MeiloType.footnote(
-                                tracking,
-                              ).copyWith(color: MeiloSkin.text(dark)),
-                              onTap: () =>
-                                  _previewAudio(LiquidRevealDirection.toLight),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // 3. 表单与筛选状态保持卡片
-                  SurfaceCard(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          '表单与筛选状态保持',
-                          style: MeiloType.headline(
-                            tracking,
-                          ).copyWith(color: MeiloSkin.text(dark)),
-                        ),
-                        const SizedBox(height: 10),
-                        TextField(
-                          controller: _noteCtrl,
-                          style: MeiloType.body(
-                            tracking,
-                          ).copyWith(color: MeiloSkin.text(dark)),
-                          decoration: InputDecoration(
-                            hintText: '输入任意文本并在切换主题后核对内容保留',
-                            hintStyle: MeiloType.body(
-                              tracking,
-                            ).copyWith(color: MeiloSkin.faint(dark)),
-                            filled: true,
-                            fillColor: dark
-                                ? MeiloSkin.elevated(true)
-                                : MeiloSkin.page(false),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide(
-                                color: MeiloSkin.hairline(dark),
-                              ),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide(
-                                color: MeiloSkin.hairline(dark),
-                              ),
-                            ),
+                            ],
                           ),
-                        ),
-                        const SizedBox(height: 12),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: <Widget>[
-                            for (int i = 0; i < _filters.length; i++)
-                              SurfaceChip(
-                                label: _filters[i],
-                                selected: _selectedFilter == i,
-                                selectedColor: accent,
-                                labelStyle: MeiloType.footnote(tracking)
-                                    .copyWith(
-                                      color: _selectedFilter == i
-                                          ? (accent.computeLuminance() > 0.5
-                                                ? Colors.black
-                                                : Colors.white)
-                                          : MeiloSkin.text(dark),
-                                      fontWeight: _selectedFilter == i
-                                          ? FontWeight.w600
-                                          : FontWeight.w400,
-                                    ),
-                                onTap: () =>
-                                    setState(() => _selectedFilter = i),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // 4. 主题响应式矢量图表卡片（观察液体扫过图表时的逐像素主题切换）
-                  SurfaceCard(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            Text(
-                              '流体液面与帧耗示例图表',
-                              style: MeiloType.headline(
-                                tracking,
-                              ).copyWith(color: MeiloSkin.text(dark)),
-                            ),
-                            const Spacer(),
-                            Text(
-                              _filters[_selectedFilter],
-                              style: MeiloType.footnote(
-                                tracking,
-                              ).copyWith(color: MeiloSkin.sub(dark)),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          height: 132,
-                          child: CustomPaint(
-                            painter: _PreviewWaveChartPainter(
-                              dark: dark,
-                              accent: accent,
-                              seed: _selectedFilter,
-                            ),
+                          IosSlider(
+                            value: _durationMs,
+                            min: 600,
+                            max: 1800,
+                            step: 50,
+                            onChanged: (double ms) {
+                              setState(() => _durationMs = ms);
+                              final LiquidThemeRevealController? reveal =
+                                  _revealOf(context);
+                              if (reveal != null) {
+                                reveal.duration = Duration(
+                                  milliseconds: ms.round(),
+                                );
+                              }
+                            },
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
+                    const SizedBox(height: 16),
 
-                  // 5. 额外滚动卡用于测试深度滚动后 sticky 顶栏与两层对齐
-                  for (int idx = 1; idx <= 3; idx++) ...<Widget>[
+                    // 2. 同步音效控制与简短试听
                     SurfaceCard(
                       padding: const EdgeInsets.all(16),
-                      child: Row(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: accent.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            alignment: Alignment.center,
-                            child: Icon(
-                              AppIcons.glass,
-                              size: 20,
-                              color: accent,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text(
-                                  '滚动对齐验证卡片 #$idx',
-                                  style: MeiloType.body(tracking).copyWith(
-                                    fontWeight: FontWeight.w600,
-                                    color: MeiloSkin.text(dark),
-                                  ),
+                          Row(
+                            children: <Widget>[
+                              Icon(
+                                skin.liquidSound
+                                    ? AppIcons.volumeUp
+                                    : AppIcons.volumeOff,
+                                size: 20,
+                                color: MeiloSkin.text(dark),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  '液体同步音效',
+                                  style: MeiloType.headline(tracking)
+                                      .copyWith(color: MeiloSkin.text(dark)),
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  '下滑后点击固定顶栏切换按钮，液体经过背景、卡片、文字与边框时实时切换。',
-                                  style: MeiloType.footnote(tracking).copyWith(
-                                    color: MeiloSkin.sub(dark),
-                                  ),
+                              ),
+                              IosSwitch(
+                                value: skin.liquidSound,
+                                onChanged: skin.setLiquidSound,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Opacity(
+                            opacity: skin.liquidSound ? 1.0 : 0.42,
+                            child: Column(
+                              children: <Widget>[
+                                Row(
+                                  children: <Widget>[
+                                    Text(
+                                      '音效音量',
+                                      style: MeiloType.body(
+                                        tracking,
+                                      ).copyWith(color: MeiloSkin.text(dark)),
+                                    ),
+                                    const Spacer(),
+                                    Text(
+                                      '${(skin.liquidSoundVolume * 100).round()}%',
+                                      style: MeiloType.footnote(tracking)
+                                          .copyWith(color: MeiloSkin.sub(dark)),
+                                    ),
+                                  ],
+                                ),
+                                IosSlider(
+                                  value: skin.liquidSoundVolume,
+                                  min: 0.0,
+                                  max: 1.0,
+                                  step: 0.05,
+                                  enabled: skin.liquidSound,
+                                  onChanged: skin.setLiquidSoundVolume,
                                 ),
                               ],
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            children: <Widget>[
+                              SurfaceChip(
+                                label: '试听 浅→深（低沉）',
+                                icon: Icon(
+                                  AppIcons.play,
+                                  size: 16,
+                                  color: MeiloSkin.text(dark),
+                                ),
+                                labelStyle: MeiloType.footnote(tracking)
+                                    .copyWith(color: MeiloSkin.text(dark)),
+                                onTap: () =>
+                                    _previewAudio(LiquidRevealDirection.toDark),
+                              ),
+                              SurfaceChip(
+                                label: '试听 深→浅（清亮）',
+                                icon: Icon(
+                                  AppIcons.play,
+                                  size: 16,
+                                  color: MeiloSkin.text(dark),
+                                ),
+                                labelStyle: MeiloType.footnote(tracking)
+                                    .copyWith(color: MeiloSkin.text(dark)),
+                                onTap: () => _previewAudio(
+                                  LiquidRevealDirection.toLight,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // 3. 表单与筛选状态保持卡片
+                    SurfaceCard(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '表单与筛选状态保持',
+                            style: MeiloType.headline(tracking)
+                                .copyWith(color: MeiloSkin.text(dark)),
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: _noteCtrl,
+                            style: MeiloType.body(tracking)
+                                .copyWith(color: MeiloSkin.text(dark)),
+                            decoration: InputDecoration(
+                              hintText: '输入任意文本并在切换主题后核对内容保留',
+                              hintStyle: MeiloType.body(tracking)
+                                  .copyWith(color: MeiloSkin.faint(dark)),
+                              filled: true,
+                              fillColor: dark
+                                  ? MeiloSkin.elevated(true)
+                                  : MeiloSkin.page(false),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(
+                                  color: MeiloSkin.hairline(dark),
+                                ),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(
+                                  color: MeiloSkin.hairline(dark),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: <Widget>[
+                              for (int i = 0; i < _filters.length; i++)
+                                SurfaceChip(
+                                  label: _filters[i],
+                                  selected: _selectedFilter == i,
+                                  selectedColor: accent,
+                                  labelStyle: MeiloType.footnote(tracking)
+                                      .copyWith(
+                                        color: _selectedFilter == i
+                                            ? (accent.computeLuminance() > 0.5
+                                                  ? Colors.black
+                                                  : Colors.white)
+                                            : MeiloSkin.text(dark),
+                                        fontWeight: _selectedFilter == i
+                                            ? FontWeight.w600
+                                            : FontWeight.w400,
+                                      ),
+                                  onTap: () =>
+                                      setState(() => _selectedFilter = i),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // 4. 主题响应式矢量图表卡片（观察液体扫过图表时的逐像素主题切换）
+                    SurfaceCard(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              // 标题占满剩余宽度并单行省略：320dp × 1.3 倍字号时
+                              // 「流体液面与帧耗示例图表」会把右侧档位名挤出卡片。
+                              Expanded(
+                                child: Text(
+                                  '流体液面与帧耗示例图表',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: MeiloType.headline(tracking)
+                                      .copyWith(color: MeiloSkin.text(dark)),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                _filters[_selectedFilter],
+                                style: MeiloType.footnote(tracking)
+                                    .copyWith(color: MeiloSkin.sub(dark)),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            height: 132,
+                            child: CustomPaint(
+                              painter: _PreviewWaveChartPainter(
+                                dark: dark,
+                                accent: accent,
+                                seed: _selectedFilter,
+                              ),
                             ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 12),
-                  ],
-                ],
-              ),
-            ),
-          ),
+                    const SizedBox(height: 16),
 
-          // 固定顶栏（sticky header）：包含返回键与实时可点击的主题切换按钮。
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: AnimatedBuilder(
-              animation: _scrollProgress,
-              builder: (BuildContext context, _) {
-                final double p = _scrollProgress.value;
-                return SizedBox(
-                  height: toolbar,
-                  child: Stack(
-                    children: <Widget>[
-                      if (p > 0)
-                        Positioned.fill(
-                          child: ColoredBox(
-                            color: MeiloSkin.page(
-                              dark,
-                            ).withValues(alpha: (p * 1.6).clamp(0.0, 1.0)),
-                          ),
-                        ),
-                      Positioned(
-                        top: insets.top,
-                        left: MeiloSkin.pagePad,
-                        right: MeiloSkin.pagePad,
-                        height: _previewToolbarContent,
+                    // 5. 额外滚动卡用于测试深度滚动后 sticky 顶栏与两层对齐
+                    for (int idx = 1; idx <= 3; idx++) ...<Widget>[
+                      SurfaceCard(
+                        padding: const EdgeInsets.all(16),
                         child: Row(
                           children: <Widget>[
-                            Semantics(
-                              button: true,
-                              label: '返回外观',
-                              child: Pressable(
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  Navigator.of(context).maybePop();
-                                },
-                                builder: (BuildContext context, bool pressed) =>
-                                    Container(
-                                      width: MeiloSkin.iconButton,
-                                      height: MeiloSkin.iconButton,
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(
-                                        color:
-                                            (dark
-                                                    ? MeiloSkin.elevated(true)
-                                                    : MeiloSkin.card(false))
-                                                .withValues(
-                                                  alpha: pressed ? 0.8 : 1.0,
-                                                ),
-                                        shape: BoxShape.circle,
-                                      ),
-                                      child: Icon(
-                                        AppIcons.chevronLeft,
-                                        size: 24,
-                                        color: MeiloSkin.text(dark),
-                                      ),
-                                    ),
+                            Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: accent.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              alignment: Alignment.center,
+                              child: Icon(
+                                AppIcons.glass,
+                                size: 20,
+                                color: accent,
                               ),
                             ),
+                            const SizedBox(width: 12),
                             Expanded(
-                              child: Center(
-                                child: Opacity(
-                                  opacity: p,
-                                  child: Text(
-                                    '液体切换预览',
-                                    style: MeiloType.headline(
-                                      tracking,
-                                    ).copyWith(color: MeiloSkin.text(dark)),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text(
+                                    '滚动对齐验证卡片 #$idx',
+                                    style: MeiloType.body(tracking).copyWith(
+                                      fontWeight: FontWeight.w600,
+                                      color: MeiloSkin.text(dark),
+                                    ),
                                   ),
-                                ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '下滑后点击固定顶栏切换按钮，液体经过背景、卡片、文字与边框时实时切换。',
+                                    style: MeiloType.footnote(tracking)
+                                        .copyWith(color: MeiloSkin.sub(dark)),
+                                  ),
+                                ],
                               ),
-                            ),
-                            _TogglePillButton(
-                              key: _stickyToggleKey,
-                              dark: dark,
-                              accent: accent,
-                              tracking: tracking,
-                              label: dark ? '浅色' : '深色',
-                              onTap: () => _triggerToggle(_stickyToggleKey),
                             ),
                           ],
                         ),
                       ),
+                      const SizedBox(height: 12),
                     ],
-                  ),
-                );
-              },
+                  ],
+                ),
+              ),
             ),
-          ),
-        ],
+
+            // 固定顶栏（sticky header）：包含返回键与实时可点击的主题切换按钮。
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: AnimatedBuilder(
+                animation: _scrollProgress,
+                builder: (BuildContext context, _) {
+                  final double p = _scrollProgress.value;
+                  return SizedBox(
+                    height: toolbar,
+                    child: Stack(
+                      children: <Widget>[
+                        if (p > 0)
+                          Positioned.fill(
+                            // 只是视觉层，不参与命中：滚上来的卡片会滑到顶栏底下，
+                            // 这一层一旦吃掉点击，「返回」键以外的上半屏就点不动了。
+                            child: IgnorePointer(
+                              child: ColoredBox(
+                                // 取页面渐变的第一站，避免与画布顶端差一档形成接缝。
+                                color: MeiloSkin.pageTop(
+                                  dark,
+                                ).withValues(alpha: (p * 1.6).clamp(0.0, 1.0)),
+                              ),
+                            ),
+                          ),
+                        Positioned(
+                          top: insets.top,
+                          left: MeiloSkin.pagePad,
+                          right: MeiloSkin.pagePad,
+                          height: _previewToolbarContent,
+                          child: Row(
+                            children: <Widget>[
+                              Semantics(
+                                button: true,
+                                label: '返回外观',
+                                child: Pressable(
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    Navigator.of(context).maybePop();
+                                  },
+                                  builder:
+                                      (
+                                        BuildContext context,
+                                        bool pressed,
+                                      ) => Container(
+                                        width: MeiloSkin.iconButton,
+                                        height: MeiloSkin.iconButton,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color:
+                                              (dark
+                                                      ? MeiloSkin.elevated(true)
+                                                      : MeiloSkin.card(false))
+                                                  .withValues(
+                                                    alpha: pressed ? 0.8 : 1.0,
+                                                  ),
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: Icon(
+                                          AppIcons.chevronLeft,
+                                          size: 24,
+                                          color: MeiloSkin.text(dark),
+                                        ),
+                                      ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Center(
+                                  child: Opacity(
+                                    opacity: p,
+                                    child: Text(
+                                      '液体切换预览',
+                                      style: MeiloType.headline(
+                                        tracking,
+                                      ).copyWith(color: MeiloSkin.text(dark)),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              _TogglePillButton(
+                                key: _stickyToggleKey,
+                                dark: dark,
+                                accent: accent,
+                                tracking: tracking,
+                                label: dark ? '浅色' : '深色',
+                                onTap: () => _triggerToggle(_stickyToggleKey),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -689,9 +693,8 @@ class _TogglePillButton extends StatelessWidget {
               const SizedBox(width: 6),
               Text(
                 label,
-                style: MeiloType.footnote(
-                  tracking,
-                ).copyWith(color: fg, fontWeight: FontWeight.w600),
+                style: MeiloType.footnote(tracking)
+                    .copyWith(color: fg, fontWeight: FontWeight.w600),
               ),
             ],
           ),
@@ -726,10 +729,7 @@ class _PreviewWaveChartPainter extends CustomPainter {
 
     const int bars = 10;
     final double gap = 8.0;
-    final double barW = math.max(
-      6.0,
-      (size.width - gap * (bars - 1)) / bars,
-    );
+    final double barW = math.max(6.0, (size.width - gap * (bars - 1)) / bars);
     final Paint barPaint = Paint()
       ..color = accent.withValues(alpha: dark ? 0.34 : 0.24);
     final Path linePath = Path();

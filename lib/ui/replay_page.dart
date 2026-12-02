@@ -2,6 +2,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart' show CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -10,12 +11,14 @@ import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../listening_stats.dart';
 import '../music_search_rows.dart';
+import '../player.dart';
 import '../remote_catalog.dart';
 import '../state.dart';
 import 'common.dart';
 import 'ios/app_icons.dart';
 import 'ios/kit.dart';
 import 'ios/nav.dart';
+import 'surface.dart';
 import 'toast.dart';
 
 /// 从本地书 id（首字母即来源前缀）推断艺人主页的搜索源。
@@ -46,6 +49,7 @@ class ReplayPage extends StatefulWidget {
     this.onOpenArtist,
     this.store,
     this.now,
+    this.player,
   });
 
   final AppState state;
@@ -54,6 +58,12 @@ class ReplayPage extends StatefulWidget {
   final void Function(MusicSearchRow row)? onOpenArtist;
   final ListeningStatsStore? store;
   final DateTime? now;
+
+  /// 播放器：进页面时先把「正在听的这一首」还没落盘的时长写进账本。
+  ///
+  /// 可选是因为这一层的构造方（音乐库页）手里只有 [AppState]；没传就退回
+  /// [PlayerService.active]（App 里只有一个播放器）。
+  final PlayerService? player;
 
   @override
   State<ReplayPage> createState() => _ReplayPageState();
@@ -68,6 +78,16 @@ class _ReplayPageState extends State<ReplayPage> {
   ReplayPeriod _period = ReplayPeriod.month;
   bool _loaded = false;
 
+  /// 上一次「按状态变化」重读账本的时刻：状态通知跟着播放进度每几百毫秒抖
+  /// 一次，不压频率就会一直重读盘。
+  DateTime? _lastStateReloadAt;
+
+  /// 正在读账本：并发请求只记一个标记，收尾后再补一次，绝不叠加 setState。
+  bool _reloading = false;
+  bool _reloadQueued = false;
+
+  PlayerService? get _player => widget.player ?? PlayerService.active;
+
   @override
   void initState() {
     super.initState();
@@ -78,16 +98,61 @@ class _ReplayPageState extends State<ReplayPage> {
       _collapse.value = p;
     });
     _store = widget.store ?? ListeningStatsStore.shared;
-    _load();
+    // 账本一变（新记录落盘 / 清空）就重画：这一页是长驻的一层，自己不会知道
+    // 刚刚又听完了一首。
+    ListeningStatsStore.revision.addListener(_onStatsChanged);
+    widget.state.structuralChanges.addListener(_onStateChanged);
+    unawaited(_reload());
+  }
+
+  void _onStatsChanged() => unawaited(_reload());
+
+  /// 状态变化（切歌 / 收藏 / 历史写入）时重读一次。
+  ///
+  /// `structuralChanges` 是所有 notify 的镜像，播放进度也在里面 —— 压到 2 秒
+  /// 一次，既能让「刚播完一首」立刻反映出来，又不会每帧读一遍盘。
+  void _onStateChanged() {
+    final now = DateTime.now();
+    final last = _lastStateReloadAt;
+    if (last != null && now.difference(last) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastStateReloadAt = now;
+    unawaited(_reload());
+  }
+
+  Future<void> _reload() async {
+    if (_reloading) {
+      _reloadQueued = true;
+      return;
+    }
+    _reloading = true;
+    try {
+      await _load();
+    } finally {
+      _reloading = false;
+      if (_reloadQueued && mounted) {
+        _reloadQueued = false;
+        unawaited(_reload());
+      }
+    }
   }
 
   Future<void> _load() async {
+    // 先把「正在听的这一首」还没落盘的时长写进账本，再读全量。
+    // 少了这一步，用户刚听完一首就点进回忆页，看到的是上一次的旧数字 ——
+    // 而那一首往往正是他想看的。
+    try {
+      await _player?.flushListeningStats();
+    } catch (_) {}
     try {
       final events = await _store.load();
       if (!mounted) return;
       // 老版本可能已经往账本里写过有声书 / B 站事件：展示前再按音乐单曲过滤，
       // 保证「音乐回忆」页面不会被历史脏数据污染。
-      final musicEvents = events.where((e) => isReplayMusicItem(bookId: e.bookId)).toList(growable: false);
+      final musicEvents = events
+          .where((e) => isReplayMusicItem(bookId: e.bookId))
+          .toList(growable: false);
       setState(() {
         _events = musicEvents;
         _loaded = true;
@@ -100,17 +165,26 @@ class _ReplayPageState extends State<ReplayPage> {
 
   @override
   void dispose() {
+    ListeningStatsStore.revision.removeListener(_onStatsChanged);
+    widget.state.structuralChanges.removeListener(_onStateChanged);
     _collapse.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
-  ReplaySummary get _summary => ListeningStatsStore.summarize(
-    _events,
-    period: _period,
-    now: widget.now,
-    fallbackHistory: widget.state.history,
-  );
+  ReplaySummary get _summary {
+    // 正在听的这一首也算进战报：账本里可能还没有它（累计够时长但还没落盘）。
+    final live = _player?.activeListeningEvent;
+    final events = live == null
+        ? _events
+        : <ListeningEvent>[..._events, live];
+    return ListeningStatsStore.summarize(
+      events,
+      period: _period,
+      now: widget.now,
+      fallbackHistory: widget.state.history,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -119,270 +193,307 @@ class _ReplayPageState extends State<ReplayPage> {
     final accent = iosAccent(context);
     final summary = _summary;
 
-    return Scaffold(
-      backgroundColor: MeiloSkin.page(dark),
-      body: SafeArea(
-        bottom: false,
-        child: CustomScrollView(
-          controller: _scroll,
-          physics: const BouncingScrollPhysics(
-            parent: AlwaysScrollableScrollPhysics(),
-          ),
-          slivers: [
-            SliverPersistentHeader(
-              pinned: true,
-              delegate: IosTopBarDelegate(
-                progress: _collapse,
-                title: '音乐回忆',
-                dark: dark,
-                leading: IconButton(
-                  onPressed: widget.onClose,
-                  tooltip: '返回',
-                  icon: Icon(AppIcons.backIos, size: 18),
-                  color: MeiloSkin.text(dark),
-                ),
-                actions: [
-                  IconButton(
-                    key: const ValueKey<String>('replay-share-btn'),
-                    // 账本还在读、或这一期一次都没播时没有可分享的内容：
-                    // 按钮置灰（onPressed: null），别让它复制出一段空的「0 次」。
-                    onPressed: _loaded && !summary.isEmpty
-                        ? () => _copyReport(summary)
-                        : null,
-                    tooltip: '分享',
-                    icon: Icon(AppIcons.share, size: 20),
+    return DecoratedBox(
+      // 画布与整站同源（纯色 / 渐变 / 封面取色三种皮肤模式走同一张描述），
+      // Scaffold 自己透明 —— 不然折叠时会在页底露出一条硬编码的平底色。
+      decoration: MeiloSkin.pageDecoration(dark),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          bottom: false,
+          child: CustomScrollView(
+            controller: _scroll,
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
+            slivers: [
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: IosTopBarDelegate(
+                  progress: _collapse,
+                  title: '音乐回忆',
+                  dark: dark,
+                  // 顶栏底衬取画布最上沿的颜色：渐变皮肤下不会差一档。
+                  backgroundColor: MeiloSkin.pageTop(dark),
+                  leading: IconButton(
+                    onPressed: widget.onClose,
+                    tooltip: '返回',
+                    icon: Icon(AppIcons.backIos, size: 18),
                     color: MeiloSkin.text(dark),
-                    disabledColor: MeiloSkin.faint(dark),
                   ),
-                ],
-              ),
-            ),
-            SliverToBoxAdapter(
-              child: IosLargeTitle(
-                '音乐回忆',
-                trailing: Text(
-                  summary.period.label,
-                  style: MeiloType.footnote(tracking)
-                      .copyWith(color: MeiloSkin.sub(dark)),
-                ),
-              ),
-            ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: _PeriodButton(
-                        key: const ValueKey<String>('replay-period-month'),
-                        label: ReplayPeriod.month.label,
-                        selected: _period == ReplayPeriod.month,
-                        dark: dark,
-                        onTap: () {
-                          if (_period == ReplayPeriod.month) return;
-                          HapticFeedback.selectionClick();
-                          setState(() => _period = ReplayPeriod.month);
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _PeriodButton(
-                        key: const ValueKey<String>('replay-period-all'),
-                        label: ReplayPeriod.allTime.label,
-                        selected: _period == ReplayPeriod.allTime,
-                        dark: dark,
-                        onTap: () {
-                          if (_period == ReplayPeriod.allTime) return;
-                          HapticFeedback.selectionClick();
-                          setState(() => _period = ReplayPeriod.allTime);
-                        },
-                      ),
+                  actions: [
+                    IconButton(
+                      key: const ValueKey<String>('replay-share-btn'),
+                      // 账本还在读、或这一期一次都没播时没有可分享的内容：
+                      // 按钮置灰（onPressed: null），别让它复制出一段空的「0 次」。
+                      onPressed: _loaded && !summary.isEmpty
+                          ? () => _copyReport(summary)
+                          : null,
+                      tooltip: '分享',
+                      icon: Icon(AppIcons.share, size: 20),
+                      color: MeiloSkin.text(dark),
+                      disabledColor: MeiloSkin.faint(dark),
                     ),
                   ],
                 ),
               ),
-            ),
-            if (!_loaded)
-              const SliverToBoxAdapter(child: SizedBox(height: 24))
-            else if (summary.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
-                  child: IosEmpty(
-                    icon: AppIcons.sparkle,
-                    title: '还没有听歌统计',
-                    message: '听几首歌，这里就会生成你的音乐回忆',
-                  ),
-                ),
-              )
-            else ...[
+              // iOS 原生下拉刷新：账本 / 历史在别处变过时，下拉即可重读。
+              // 必须放在固定顶栏**之后**：放到前面时刷新指示器会被顶栏盖住，
+              // 下拉看不到任何回弹。回调走 `_reload`（带串行化），不再直接
+              // `_load`，避免和状态通知的并发读叠在一起。
+              CupertinoSliverRefreshControl(onRefresh: _reload),
               SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    IosKit.rowInset,
-                    20,
-                    IosKit.rowInset,
-                    0,
-                  ),
-                  child: RepaintBoundary(
-                    key: const ValueKey<String>('replay-hero-card'),
-                    child: _HeroCard(summary: summary, dark: dark, accent: accent),
+                // 随折叠淡出的大标题：顶栏的居中标题接手时不会两个「音乐回忆」
+                // 叠在一起（旧实现用静态大标题，交接段有明显重影）。
+                child: IosFadingLargeTitle(
+                  '音乐回忆',
+                  collapse: _collapse,
+                  trailing: Text(
+                    summary.period.label,
+                    style: MeiloType.footnote(
+                      tracking,
+                    ).copyWith(color: MeiloSkin.sub(dark)),
                   ),
                 ),
               ),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    IosKit.rowInset,
-                    28,
-                    IosKit.rowInset,
-                    6,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: IosKit.rowInset,
                   ),
-                  child: Text(
-                    '最常听歌曲',
-                    style: MeiloType.title3(tracking)
-                        .copyWith(color: MeiloSkin.text(dark)),
-                  ),
-                ),
-              ),
-              if (summary.topTracks.isEmpty)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: IosKit.rowInset,
+                  child: SurfaceSegmented(
+                    key: const ValueKey<String>('replay-period-segmented'),
+                    labels: <String>[
+                      ReplayPeriod.month.label,
+                      ReplayPeriod.allTime.label,
+                    ],
+                    selectedIndex: _period.index,
+                    dark: dark,
+                    onSelected: (i) {
+                      final next = ReplayPeriod.values[i];
+                      if (next == _period) return;
+                      HapticFeedback.selectionClick();
+                      setState(() => _period = next);
+                    },
+                    selectedTextStyle: MeiloType.caption1(tracking).copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: MeiloSkin.text(dark),
                     ),
-                    child: Text(
-                      '还没有足够的歌曲数据',
-                      style: MeiloType.footnote(tracking)
-                          .copyWith(color: MeiloSkin.sub(dark)),
+                    unselectedTextStyle: MeiloType.caption1(
+                      tracking,
+                    ).copyWith(color: MeiloSkin.sub(dark)),
+                  ),
+                ),
+              ),
+              if (!_loaded)
+                const SliverToBoxAdapter(child: SizedBox(height: 24))
+              else if (summary.isEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: IosEmpty(
+                      icon: AppIcons.sparkle,
+                      title: '还没有听歌统计',
+                      message: '听几首歌，这里就会生成你的音乐回忆',
                     ),
                   ),
                 )
-              else
-                SliverList.builder(
-                  itemCount: summary.topTracks.length,
-                  itemBuilder: (context, i) => _RankRow(
-                    key: ValueKey<String>('replay-track-${summary.topTracks[i].bookId}'),
-                    rank: i + 1,
-                    title: summary.topTracks[i].title,
-                    subtitle: summary.topTracks[i].artist,
-                    cover: summary.topTracks[i].cover,
-                    detail: _statDetail(
-                      summary.topTracks[i].playCount,
-                      summary.topTracks[i].totalSeconds,
-                    ),
-                    dark: dark,
-                    accent: accent,
-                    onTap: widget.onOpenBook == null
-                        ? null
-                        : () => unawaited(
-                            widget.onOpenBook!(summary.topTracks[i].bookId),
-                          ),
-                  ),
-                ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    IosKit.rowInset,
-                    28,
-                    IosKit.rowInset,
-                    6,
-                  ),
-                  child: Text(
-                    '最常听艺人',
-                    style: MeiloType.title3(tracking)
-                        .copyWith(color: MeiloSkin.text(dark)),
-                  ),
-                ),
-              ),
-              if (summary.topArtists.isEmpty)
+              else ...[
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: IosKit.rowInset,
+                    padding: const EdgeInsets.fromLTRB(
+                      IosKit.rowInset,
+                      20,
+                      IosKit.rowInset,
+                      0,
                     ),
-                    child: Text(
-                      '还没有足够的艺人数据',
-                      style: MeiloType.footnote(tracking)
-                          .copyWith(color: MeiloSkin.sub(dark)),
+                    child: RepaintBoundary(
+                      key: const ValueKey<String>('replay-hero-card'),
+                      child: _HeroCard(
+                        summary: summary,
+                        dark: dark,
+                        accent: accent,
+                      ),
                     ),
-                  ),
-                )
-              else
-                SliverList.builder(
-                  itemCount: summary.topArtists.length,
-                  itemBuilder: (context, i) => _RankRow(
-                    key: ValueKey<String>('replay-artist-${summary.topArtists[i].artist}'),
-                    rank: i + 1,
-                    title: summary.topArtists[i].artist,
-                    subtitle: '',
-                    detail: _statDetail(
-                      summary.topArtists[i].playCount,
-                      summary.topArtists[i].totalSeconds,
-                    ),
-                    cover: summary.topArtists[i].cover,
-                    roundCover: true,
-                    dark: dark,
-                    accent: accent,
-                    onTap: widget.onOpenArtist == null
-                        ? null
-                        : () {
-                            final t = summary.topArtists[i];
-                            final source = replayArtistSource(t.bookId);
-                            if (source == null) {
-                              showToast('暂无该艺人主页');
-                              return;
-                            }
-                            widget.onOpenArtist!(
-                              MusicSearchRow(
-                                kind: MusicSearchKind.artist,
-                                source: source,
-                                id: 'replay:${t.artist}',
-                                title: t.artist,
-                                subtitle: '',
-                                cover: t.cover,
-                              ),
-                            );
-                          },
                   ),
                 ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    IosKit.rowInset,
-                    24,
-                    IosKit.rowInset,
-                    MediaQuery.paddingOf(context).bottom + 24,
-                  ),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      key: const ValueKey<String>('replay-copy-btn'),
-                      onPressed: () => _copyReport(summary),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: accent,
-                        foregroundColor: MeiloAccent.content(accent),
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
+                _sectionTitle(context, dark, '最常听歌曲'),
+                if (summary.topTracks.isEmpty)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: IosKit.rowInset,
                       ),
                       child: Text(
-                        '复制音乐回忆战报',
-                        style: MeiloType.body(tracking)
-                            .copyWith(fontWeight: FontWeight.w600),
+                        '还没有足够的歌曲数据',
+                        style: MeiloType.footnote(
+                          tracking,
+                        ).copyWith(color: MeiloSkin.sub(dark)),
                       ),
                     ),
+                  )
+                else
+                  SliverList.separated(
+                    itemCount: summary.topTracks.length,
+                    itemBuilder: (context, i) => _RankRow(
+                      key: ValueKey<String>(
+                        'replay-track-${summary.topTracks[i].bookId}',
+                      ),
+                      rank: i + 1,
+                      title: summary.topTracks[i].title,
+                      subtitle: summary.topTracks[i].artist,
+                      cover: summary.topTracks[i].cover,
+                      detail: _statDetail(
+                        summary.topTracks[i].playCount,
+                        summary.topTracks[i].totalSeconds,
+                      ),
+                      dark: dark,
+                      accent: accent,
+                      onTap: widget.onOpenBook == null
+                          ? null
+                          : () => unawaited(
+                              widget.onOpenBook!(summary.topTracks[i].bookId),
+                            ),
+                    ),
+                    separatorBuilder: (_, _) => _hairline(dark),
+                  ),
+                _sectionTitle(context, dark, '最常听艺人'),
+                if (summary.topArtists.isEmpty)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: IosKit.rowInset,
+                      ),
+                      child: Text(
+                        '还没有足够的艺人数据',
+                        style: MeiloType.footnote(
+                          tracking,
+                        ).copyWith(color: MeiloSkin.sub(dark)),
+                      ),
+                    ),
+                  )
+                else
+                  SliverList.separated(
+                    itemCount: summary.topArtists.length,
+                    itemBuilder: (context, i) => _RankRow(
+                      key: ValueKey<String>(
+                        'replay-artist-${summary.topArtists[i].artist}',
+                      ),
+                      rank: i + 1,
+                      title: summary.topArtists[i].artist,
+                      subtitle: '',
+                      detail: _statDetail(
+                        summary.topArtists[i].playCount,
+                        summary.topArtists[i].totalSeconds,
+                      ),
+                      cover: summary.topArtists[i].cover,
+                      roundCover: true,
+                      dark: dark,
+                      accent: accent,
+                      onTap: widget.onOpenArtist == null
+                          ? null
+                          : () {
+                              final t = summary.topArtists[i];
+                              final source = replayArtistSource(t.bookId);
+                              if (source == null) {
+                                showToast('暂无该艺人主页');
+                                return;
+                              }
+                              widget.onOpenArtist!(
+                                MusicSearchRow(
+                                  kind: MusicSearchKind.artist,
+                                  source: source,
+                                  id: 'replay:${t.artist}',
+                                  title: t.artist,
+                                  subtitle: '',
+                                  cover: t.cover,
+                                ),
+                              );
+                            },
+                    ),
+                    separatorBuilder: (_, _) => _hairline(dark),
+                  ),
+                SliverToBoxAdapter(
+                  child: ListenableBuilder(
+                    // 常驻底栏（Dock + 迷你播放条）的高度是运行时实测的：
+                    // 不订阅就会用首帧的旧留白，按钮永远有一截压在玻璃下面。
+                    listenable: widget.state.structuralChanges,
+                    builder: (context, _) {
+                      final bottomPad =
+                          calculateBottomInset(
+                            context,
+                            hasActiveTrack: widget.state.hasActiveTrack,
+                            measured: widget.state.bottomClusterHeight,
+                          ) +
+                          24;
+                      return Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          IosKit.rowInset,
+                          24,
+                          IosKit.rowInset,
+                          bottomPad,
+                        ),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: FilledButton(
+                            key: const ValueKey<String>('replay-copy-btn'),
+                            onPressed: () => _copyReport(summary),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: accent,
+                              foregroundColor: MeiloAccent.content(accent),
+                              // iOS 胶囊按钮：整全圆角 + 50dp 高，与本页其余
+                              // 「填色主按钮」保持同一套观感。
+                              minimumSize: const Size.fromHeight(50),
+                              padding: const EdgeInsets.symmetric(vertical: 14),
+                              shape: const StadiumBorder(),
+                            ),
+                            child: Text(
+                              '复制音乐回忆战报',
+                              style: MeiloType.body(
+                                tracking,
+                              ).copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
   }
+
+  /// 段标题（20/22 Bold，与首页板块标题同一套节奏）。
+  Widget _sectionTitle(BuildContext context, bool dark, String title) {
+    final tracking = iosTracking(context);
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          IosKit.rowInset,
+          28,
+          IosKit.rowInset,
+          6,
+        ),
+        child: Text(
+          title,
+          style: MeiloType.title3(tracking).copyWith(color: MeiloSkin.text(dark)),
+        ),
+      ),
+    );
+  }
+
+  /// 通栏列表的发丝分隔线：与行首文字左缘对齐（排名 20 + 间距 10 + 封面 48）。
+  Widget _hairline(bool dark) => Padding(
+    padding: const EdgeInsets.only(left: IosKit.rowInset + 78),
+    child: SizedBox(
+      height: IosKit.hairline,
+      child: ColoredBox(color: MeiloSkin.hairline(dark)),
+    ),
+  );
 
   String _statDetail(int playCount, int seconds) {
     final minutes = (seconds / 60).round();
@@ -397,56 +508,7 @@ class _ReplayPageState extends State<ReplayPage> {
   }
 }
 
-class _PeriodButton extends StatelessWidget {
-  const _PeriodButton({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.dark,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final bool dark;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final tracking = iosTracking(context);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        height: 32,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected
-              ? (dark ? const Color(0xFF2C2C2E) : Colors.white)
-              : MeiloSkin.segmentTrack(dark),
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: selected
-              ? <BoxShadow>[
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.12),
-                    blurRadius: 3,
-                    offset: const Offset(0, 1),
-                  ),
-                ]
-              : const <BoxShadow>[],
-        ),
-        child: Text(
-          label,
-          style: MeiloType.caption1(tracking).copyWith(
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            color: selected ? MeiloSkin.text(dark) : MeiloSkin.sub(dark),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
+/// 战报 Hero 卡：一段低亮度渐变 + 总时长 + 三枚指标。
 class _HeroCard extends StatelessWidget {
   const _HeroCard({
     required this.summary,
@@ -458,19 +520,33 @@ class _HeroCard extends StatelessWidget {
   final bool dark;
   final Color accent;
 
+  /// Apple Music Replay 的浅色签名渐变（紫 → 品红），不是页面面色，
+  /// 因此不随皮肤切换 —— 它本身就是「回忆」的识别色。
+  ///
+  /// 三个 stop 都比上一版压深了一档：白字要满足 WCAG AA（>= 4.5:1），
+  /// 原来的 `#5B5BFF / #8E5BFF / #FF6B9A` 在亮端只有 3:1 上下。
+  static const List<Color> _lightStops = <Color>[
+    Color(0xFF4B3FE0),
+    Color(0xFF7638D8),
+    Color(0xFFC8285D),
+  ];
+
+  /// 亮色强调色回落到 Apple Music 的深绯红-梅色：默认深色主题的强调色是纯白，
+  /// 直接铺在卡顶就是白字白底。
+  static const Color _crimsonPlum = Color(0xFF7A1C32);
+
   @override
   Widget build(BuildContext context) {
     final tracking = iosTracking(context);
     // 渐变在浅色下也是深紫粉：文字一律白色，不能在暗底上画黑字。
-    final textColor = Colors.white;
-    final subColor = const Color(0xB2FFFFFF);
-    // 暗色下默认强调色是纯白 —— 直接铺在卡顶就是白字白底。必须给第一个
-    // stop 一个**保证低亮度**的深色：亮色强调色回落到 Apple Music 的
-    // 深绯红-梅色，自定义彩色则与深炭灰按 0.65 混合。这样任何主题下白字
-    // 都有 >= 7:1 的对比度。
+    const textColor = Colors.white;
+    // 副标题提亮到 85% 白：70% 白压在亮端 stop 上只有 3.3:1，达不到 AA。
+    const subColor = Color(0xD9FFFFFF);
+    // 暗色下第一个 stop 必须**保证低亮度**（白字要 >= 4.5:1 的对比度）：
+    // 亮色强调色回落到深绯红-梅，自定义彩色则与卡面底色按 0.65 混合。
     final Color darkTop = accent.computeLuminance() > 0.45
-        ? const Color(0xFF7A1C32) // rich Apple Music crimson-plum
-        : Color.lerp(const Color(0xFF1C1C1E), accent, 0.65)!;
+        ? _crimsonPlum
+        : Color.lerp(MeiloSkin.elevated(true), accent, 0.65)!;
     return Container(
       key: const ValueKey<String>('replay-hero-gradient'),
       width: double.infinity,
@@ -483,14 +559,10 @@ class _HeroCard extends StatelessWidget {
           colors: dark
               ? <Color>[
                   darkTop,
-                  const Color(0xFF2C2C2E),
-                  const Color(0xFF0B0B0C),
+                  MeiloSkin.elevated(true),
+                  MeiloSkin.page(true),
                 ]
-              : <Color>[
-                  const Color(0xFF5B5BFF),
-                  const Color(0xFF8E5BFF),
-                  const Color(0xFFFF6B9A),
-                ],
+              : _lightStops,
         ),
       ),
       child: Column(
@@ -578,6 +650,10 @@ class _Metric extends StatelessWidget {
   }
 }
 
+/// 榜单里的一行：名次 + 封面 + 标题/副标 + 右侧数据。
+///
+/// 用 [IosListRow] 而不是 Material [ListTile]：后者自带 40dp 的水波纹与
+/// 4dp 的默认内距，和本页其余 iOS 行对不齐；分隔线由外层发丝线统一画。
 class _RankRow extends StatelessWidget {
   const _RankRow({
     super.key,
@@ -605,7 +681,7 @@ class _RankRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tracking = iosTracking(context);
-    return ListTile(
+    return IosListRow(
       onTap: onTap,
       leading: Row(
         mainAxisSize: MainAxisSize.min,
@@ -631,25 +707,15 @@ class _RankRow extends StatelessWidget {
           ),
         ],
       ),
-      title: Text(
-        title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: MeiloType.headline(tracking)
-            .copyWith(color: MeiloSkin.text(dark)),
-      ),
-      subtitle: Text(
-        subtitle,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: MeiloType.footnote(tracking)
-            .copyWith(color: MeiloSkin.sub(dark)),
-      ),
+      title: title,
+      titleMaxLines: 1,
+      // 艺人行没有副标：传 null 而不是空串，行高才会走 52dp 那一档。
+      subtitle: subtitle.isEmpty ? null : subtitle,
+      subtitleMaxLines: 1,
       trailing: Text(
         detail,
         style: MeiloType.withTabular(
-          MeiloType.caption1(tracking)
-              .copyWith(color: MeiloSkin.sub(dark)),
+          MeiloType.caption1(tracking).copyWith(color: MeiloSkin.sub(dark)),
         ),
       ),
     );

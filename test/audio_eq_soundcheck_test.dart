@@ -8,7 +8,6 @@ import 'package:gt_listen/models.dart';
 import 'package:gt_listen/player.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/eq_page.dart';
-import 'package:gt_listen/ui/ios/kit.dart';
 import 'package:gt_listen/ui/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -313,10 +312,11 @@ void main() {
       expect(find.text('5 段频响调节'), findsOneWidget);
       expect(find.text('60 Hz'), findsOneWidget);
       expect(find.text('14 kHz'), findsOneWidget);
-      expect(find.byType(IosSlider), findsNWidgets(kEqBandCount));
+      // 5 根**竖向数轴推子**（不是横向 IosSlider）：曲线与推子同一套坐标系。
+      expect(find.byType(EqBandFader), findsNWidgets(kEqBandCount));
     });
 
-    testWidgets('选择预设、拖动滑杆切自定义并回写 AppState', (tester) async {
+    testWidgets('选择预设、拖动竖向推子切自定义并回写 AppState', (tester) async {
       final state = AppState();
       await pumpEqPage(tester, state);
       await tester.pumpAndSettle();
@@ -327,25 +327,18 @@ void main() {
       expect(state.eqPreset, 'pop');
       expect(state.eqBands, EqPreset.pop.bandsDb);
 
-      final slider = tester.widget<IosSlider>(
-        find.descendant(
-          of: find.byKey(const ValueKey<String>('eq-band-2')),
-          matching: find.byType(IosSlider),
-        ),
-      );
-      // 关闭状态（off）时滑杆只读，点选流行后即可编辑。
-      expect(slider.enabled, isTrue);
+      final band2 = find.byKey(const ValueKey<String>('eq-band-2'));
+      // `eq-band-N` 就挂在推子自己身上（不是它的祖先），所以直接取这个 widget。
+      final fader = tester.widget<EqBandFader>(band2);
+      // EQ 已开（选了「流行」）：推子可拖，读数就是当前 dB。
+      expect(fader.value, EqPreset.pop.bandsDb[2]);
 
-      await tester.ensureVisible(find.byKey(const ValueKey<String>('eq-band-2')));
-      // IosSlider 的 gesture 识别器只挂在滑块行上；dragFrom 可能从行外起步，
-      // 这里直接定位 IosSlider 自身再拖，确保命中水平手势区域。
-      final sliderCenter = tester.getCenter(
-        find.descendant(
-          of: find.byKey(const ValueKey<String>('eq-band-2')),
-          matching: find.byType(IosSlider),
-        ),
-      );
-      await tester.dragFrom(sliderCenter, const Offset(70, 0));
+      // 轨道自己带 key：纵向拖动必须落在它的手势区内，否则会被外层
+      // SingleChildScrollView 的竖直滚动抢走。
+      final track = find.byKey(const ValueKey<String>('eq-band-track-2'));
+      await tester.ensureVisible(track);
+      await tester.pumpAndSettle();
+      await tester.dragFrom(tester.getCenter(track), const Offset(0, -60));
       await tester.pumpAndSettle();
 
       expect(state.eqPreset, 'custom');

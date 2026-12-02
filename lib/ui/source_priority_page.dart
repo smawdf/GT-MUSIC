@@ -108,13 +108,21 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
       );
     }
 
+    Widget sectionHeader(String text) => IosSectionHeader(
+      text,
+      padding: const EdgeInsets.fromLTRB(0, 24, 0, 8),
+    );
+
     Widget chainRow(SourceSpec spec) {
       final stat = widget.router.statOf(spec.id);
       final measured = stat != null && stat.samples > 0;
       final bits = <String>[
         if (spec.fromRule) '规则源',
-        if (spec.priority != 0) '明示 ${spec.priority}',
-        '种子 ${spec.seed}',
+        // 「明示 / 种子」是调度器内部的术语：用户看到只会问「明示什么？」
+        // 「种子是什么种子？」。换成动作本身的说法 —— 手动置顶的优先级，
+        // 以及还没实测数据时用的默认顺序。
+        if (spec.priority != 0) '手动置顶 ${spec.priority}',
+        '默认顺序 ${spec.seed}',
         if (measured) '可用性 ${stat.availabilityText}',
         if (measured) '${stat.ok}/${stat.samples} 成功',
         if (measured && stat.cooling) '冷却中',
@@ -134,8 +142,8 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const IosSectionHeader('先试谁'),
-        IosGroupedCard(
+        sectionHeader('先试谁'),
+        IosPlainList(
           children: <Widget>[
             Semantics(
               container: true,
@@ -145,6 +153,11 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
                 child: IosListRow(
                   leading: IosGlyph(AppIcons.tune),
                   title: '社区脚本优先',
+                  // 副标把「优先」到底改变什么说清楚：开 = 先问社区脚本，
+                  // 关 = 先走内置链路、脚本只在前面的都失败时兜底。
+                  subtitle: widget.state.scriptsFirst
+                      ? '先问社区脚本，取不到再退到内置链路'
+                      : '先走内置链路，社区脚本只在全都失败时兜底',
                   onTap: () => _setFirst(!widget.state.scriptsFirst),
                   trailing: ExcludeSemantics(
                     child: IgnorePointer(
@@ -160,8 +173,8 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
           ],
         ),
         if (widget.router.manualOrder.isNotEmpty) ...[
-          const IosSectionHeader('体检排序'),
-          IosGroupedCard(
+          sectionHeader('体检排序'),
+          IosPlainList(
             children: <Widget>[
               IosListRow(
                 leading: IosGlyph(AppIcons.speed),
@@ -183,8 +196,8 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
           const SizedBox(height: MeiloSkin.gapTight),
         ],
         const SizedBox(height: MeiloSkin.gapTight),
-        const IosSectionHeader('脚本顺序'),
-        IosGroupedCard(
+        sectionHeader('脚本顺序'),
+        IosPlainList(
           children: <Widget>[
             if (scripts.isEmpty)
               const IosListRow(title: '还没有导入脚本', enabled: false),
@@ -192,10 +205,10 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
           ],
         ),
         const SizedBox(height: MeiloSkin.gapTight),
-        IosSectionHeader(
+        sectionHeader(
           '此刻的前 ${order.length > preview ? preview : order.length} 条链路',
         ),
-        IosGroupedCard(
+        IosPlainList(
           children: <Widget>[
             for (final spec in order.take(preview)) chainRow(spec),
           ],

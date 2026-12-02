@@ -412,7 +412,10 @@ class _DiscoverViewState extends State<DiscoverView> {
 
   /// 首次/重试取数：所有来源并发拉取（缓存命中同步上屏）；
   /// 每个异步返回点都复核 [_musicGen]，快切分类不会串台。
-  Future<void> _loadMusic() async {
+  ///
+  /// [force] 给下拉刷新用：跳过「这家已经有内容就跳过」和进程内缓存两道短路，
+  /// 无条件重打一遍网络，回来再把结果整份换上去（见 [_refreshMusic]）。
+  Future<void> _loadMusic({bool force = false}) async {
     final gen = ++_musicGen;
     // 等账号读出来再发请求：这一次请求就是最终内容，不做「先游客后登录」两遍。
     await _acctReady;
@@ -422,7 +425,7 @@ class _DiscoverViewState extends State<DiscoverView> {
         List<MusicPlatform>.of(_sources.enabled);
     await Future.wait<void>(<Future<void>>[
       for (final platform in platforms)
-        _loadMusicPlatform(gen, platform, cat),
+        _loadMusicPlatform(gen, platform, cat, force: force),
     ]);
     if (!mounted || gen != _musicGen) return;
     setState(() {
@@ -436,19 +439,21 @@ class _DiscoverViewState extends State<DiscoverView> {
   Future<void> _loadMusicPlatform(
     int gen,
     MusicPlatform platform,
-    String? cat,
-  ) async {
-    if (_musics.containsKey(platform) || _musicFailedOf.contains(platform)) {
+    String? cat, {
+    bool force = false,
+  }) async {
+    // force（下拉刷新）时不能短路：旧内容本来就在 _musics 里，短路等于没刷新。
+    if (!force &&
+        (_musics.containsKey(platform) || _musicFailedOf.contains(platform))) {
       return;
     }
     final String? cookie = _cookieOf(platform);
     // 分类对各家都生效（网易云 cat / QQ categoryId / 酷狗按名检索）。
     // **必须先算 cat 再查缓存**：缓存键是「平台 + 账号 + 分类」。
-    final MusicFeed? cached = MusicFeed.cachedOf(
-      platform,
-      cookie: cookie,
-      cat: cat,
-    );
+    // force 时直接跳过缓存：这一趟要的就是网络上的新数据。
+    final MusicFeed? cached = force
+        ? null
+        : MusicFeed.cachedOf(platform, cookie: cookie, cat: cat);
     if (cached != null) {
       if (!mounted || gen != _musicGen) return;
       setState(() => _musics[platform] = cached);
@@ -471,13 +476,17 @@ class _DiscoverViewState extends State<DiscoverView> {
       if (!mounted || gen != _musicGen) return;
       setState(() {
         if (feed.isEmpty) {
-          _musicFailedOf.add(platform);
+          // 强制刷新时这家原来就有内容（旧的一份还在 _musics 里）：留旧的，
+          // 也不记「失败」—— 记了以后 _ensureMusic 会一直跳过这家。
+          if (!_musics.containsKey(platform)) _musicFailedOf.add(platform);
         } else {
           _musics[platform] = feed;
         }
       });
     } catch (_) {
       if (!mounted || gen != _musicGen) return;
+      // 同上：屏上还有旧内容就别把它抹成错误态。
+      if (_musics.containsKey(platform)) return;
       setState(() => _musicFailedOf.add(platform));
     }
   }
@@ -535,23 +544,21 @@ class _DiscoverViewState extends State<DiscoverView> {
     _loadMusic();
   }
 
-  /// 下拉刷新（音乐模式）：清缓存 → 重取三家（保留当前分类）。
+  /// 下拉刷新（音乐模式）：清缓存 → 强制重取三家（保留当前分类）。
   Future<void> _refreshMusic() async {
     MusicFeed.clearCache();
-    if (mounted) {
-      setState(() {
-        _musics.clear();
-        _musicFailedOf.clear();
-        _musicFailed = false;
-      });
-    }
-    await _loadMusic();
+    // **不再清 _musics**。清空会让 AnimatedSwitcher 把整棵列表换成骨架，而
+    // CupertinoSliverRefreshControl 就在那棵树里 —— 手指还按着，转轮连同列表
+    // 一起被拆掉，屏上还会闪一帧骨架。改成 force 覆盖刷新：新数据回来之前
+    // 旧歌单继续挂在屏上，成功后由 _loadMusicPlatform 按平台整份替换。
+    await _loadMusic(force: true);
   }
 
   /// 下拉刷新（听书模式）：清缓存后重取书目。
   Future<void> _refreshBook() async {
     HomeFeed.invalidate();
-    if (mounted) setState(() => _feed = null);
+    // 同理不清 _feed：置 null 会卸载整棵列表（含刷新控件本身），下拉到一半
+    // 转轮就消失了。旧内容留着，_load 拿到新书目后再整体替换。
     await _load();
   }
 
@@ -666,6 +673,13 @@ class _DiscoverViewState extends State<DiscoverView> {
               key: const ValueKey<String>('discover-top-bar'),
               progress: p,
               title: '发现',
+              // 本页顶栏是自绘的一层 Stack（没有外层 AppBar 替它垫状态栏）：
+              // 不置这一位，状态栏那几十 dp 是空的，滚动时卡片会从时间/电量
+              // 底下穿过去。置真后底衬一直铺到 y=0，内部那行标题下移安全区。
+              includeStatusBar: true,
+              // 底色显式取「页面顶部」那一档：默认值虽然也是它，但这里写出来
+              // 是为了跟下面滚动内容的底色同一个来源，换皮肤时不会两边分家。
+              backgroundColor: MeiloSkin.pageTop(dark),
             ),
           ),
         ),
@@ -719,6 +733,11 @@ class _DiscoverViewState extends State<DiscoverView> {
     );
   }
 
+  /// 内容分支（CustomScrollView）的状态栏留白挂在刷新控件外层的 SliverPadding
+  /// 上，大标题那一层 SliverPadding 只剩 [_kTitleInset]；骨架与失败态是普通
+  /// ListView/SingleChildScrollView，没有刷新控件也没有 sliver 分层，所以由
+  /// 这里把状态栏一并算进去 —— 两个分支加起来的总落点相同，骨架 / 内容 /
+  /// 失败三态互相切换时大标题不会上下跳。
   double _topInset(BuildContext context) =>
       MediaQuery.paddingOf(context).top + _kTitleInset;
 
@@ -947,7 +966,14 @@ class _DiscoverViewState extends State<DiscoverView> {
         IosContextAction(
           label: saved ? '取消收藏' : '收藏',
           icon: saved ? AppIcons.heartFilled : AppIcons.heartOutline,
-          onTap: () => widget.state.toggleFavOf(book.id),
+          onTap: () => widget.state.toggleFavOf(
+            book.id,
+            // 未入库的推荐卡：书目一并存进快照，收藏页才画得出来。
+            meta: AppState.favMetaFrom(
+              book,
+              cover: HomeFeed.coverOf(book.id) ?? '',
+            ),
+          ),
         ),
       ],
     );
@@ -1402,30 +1428,39 @@ class _DiscoverViewState extends State<DiscoverView> {
           ],
         ),
         const SizedBox(height: _kBlockSpacing),
-        Row(
-          children: <Widget>[
-            for (int i = 0; i < 3; i++)
-              Padding(
-                padding: EdgeInsets.only(left: i == 0 ? 0 : _kRowGap),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Container(
-                      width: 120,
-                      height: 120,
-                      decoration: BoxDecoration(
-                        color: block,
-                        borderRadius: BorderRadius.circular(IosKit.cardRadius),
+        // 3 张 120dp 卡 + 两个 12dp 缝 = 384dp，360dp 宽屏去掉左右内距只剩 328，
+        // 直接摆一行会横向溢出 56px（黄黑条）。骨架只是占位，套一层永不滚动的
+        // 横向 ScrollView 让多出来的部分被裁掉即可；physics 钉死不可滚，骨架
+        // 不该能被拖动或弹动。
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          physics: const NeverScrollableScrollPhysics(),
+          child: Row(
+            children: <Widget>[
+              for (int i = 0; i < 3; i++)
+                Padding(
+                  padding: EdgeInsets.only(left: i == 0 ? 0 : _kRowGap),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Container(
+                        width: 120,
+                        height: 120,
+                        decoration: BoxDecoration(
+                          color: block,
+                          borderRadius:
+                              BorderRadius.circular(IosKit.cardRadius),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    bar(96, 12),
-                    const SizedBox(height: 6),
-                    bar(56, 10),
-                  ],
+                      const SizedBox(height: 8),
+                      bar(96, 12),
+                      const SizedBox(height: 6),
+                      bar(56, 10),
+                    ],
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ],
     );
@@ -2347,87 +2382,100 @@ class _DiscoverViewState extends State<DiscoverView> {
         borderRadius: BorderRadius.circular(radius),
       ),
     );
+    // 每个骨架块的左右 16：与真实板块的 MeiloSkin.pagePad 同一条线（列表本身
+    // 不再出横向内距，见下面 padding 上的注释）。cellW 仍按「整宽减两侧 16」
+    // 算，所以 16 + cellW + 12 + cellW + 16 正好铺满一屏宽。
+    Widget padded(Widget child) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
+      child: child,
+    );
 
     return ListView(
       physics: const NeverScrollableScrollPhysics(),
-      padding: EdgeInsets.only(
-        top: _topInset(context),
-        left: MeiloSkin.pagePad,
-        right: MeiloSkin.pagePad,
-      ),
+      // 只留纵向内距：水平内距**不能**放在 ListView 上。_largeTitle 自己就带
+      // 左右 16，叠上这里再一层就成 32，标题与下面骨架块会缩进不一致（视觉上
+      // 标题比卡片往里缩一截）。横向留白改由每个骨架块自带 —— 见 [padded]。
+      padding: EdgeInsets.only(top: _topInset(context)),
       children: <Widget>[
         // 骨架态也先立标题：三态切换时标题不会跳出来又缩回去。
+        // 它自带 pagePad 内距，不要再套 [padded]，否则又是双重缩进。
         _largeTitle(context, dark),
         const SizedBox(height: _kTitleToContent),
         // 来源行
-        bar(64, 13),
+        padded(bar(64, 13)),
         const SizedBox(height: _kSectionPadV),
         // 分类胶囊行
-        SizedBox(
-          height: _kChipHeight,
-          child: Row(
-            children: <Widget>[
-              bar(56, _kChipHeight, radius: MeiloSkin.radiusPill),
-              const SizedBox(width: _kChipGap),
-              bar(48, _kChipHeight, radius: MeiloSkin.radiusPill),
-              const SizedBox(width: _kChipGap),
-              bar(56, _kChipHeight, radius: MeiloSkin.radiusPill),
-              const SizedBox(width: _kChipGap),
-              bar(48, _kChipHeight, radius: MeiloSkin.radiusPill),
-            ],
+        padded(
+          SizedBox(
+            height: _kChipHeight,
+            child: Row(
+              children: <Widget>[
+                bar(56, _kChipHeight, radius: MeiloSkin.radiusPill),
+                const SizedBox(width: _kChipGap),
+                bar(48, _kChipHeight, radius: MeiloSkin.radiusPill),
+                const SizedBox(width: _kChipGap),
+                bar(56, _kChipHeight, radius: MeiloSkin.radiusPill),
+                const SizedBox(width: _kChipGap),
+                bar(48, _kChipHeight, radius: MeiloSkin.radiusPill),
+              ],
+            ),
           ),
         ),
         const SizedBox(height: _kBlockSpacing),
         // 满宽主推 banner
-        AspectRatio(
-          aspectRatio: _kHeroAspect,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: block,
-              borderRadius: BorderRadius.circular(_kFeatureRadius),
+        padded(
+          AspectRatio(
+            aspectRatio: _kHeroAspect,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: block,
+                borderRadius: BorderRadius.circular(_kFeatureRadius),
+              ),
             ),
           ),
         ),
         const SizedBox(height: _kBlockSpacing),
         // 2 列网格
-        Row(
-          children: <Widget>[
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                SizedBox(
-                  width: cellW,
-                  height: cellW,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: block,
-                      borderRadius: BorderRadius.circular(_kCoverRadius),
+        padded(
+          Row(
+            children: <Widget>[
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SizedBox(
+                    width: cellW,
+                    height: cellW,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: block,
+                        borderRadius: BorderRadius.circular(_kCoverRadius),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: _kCoverToTitle),
-                bar(cellW - 16, 13),
-              ],
-            ),
-            const SizedBox(width: _kGridSeam),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                SizedBox(
-                  width: cellW,
-                  height: cellW,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: block,
-                      borderRadius: BorderRadius.circular(_kCoverRadius),
+                  const SizedBox(height: _kCoverToTitle),
+                  bar(cellW - 16, 13),
+                ],
+              ),
+              const SizedBox(width: _kGridSeam),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SizedBox(
+                    width: cellW,
+                    height: cellW,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: block,
+                        borderRadius: BorderRadius.circular(_kCoverRadius),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: _kCoverToTitle),
-                bar(cellW - 16, 13),
-              ],
-            ),
-          ],
+                  const SizedBox(height: _kCoverToTitle),
+                  bar(cellW - 16, 13),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
     );
@@ -2453,7 +2501,9 @@ class _PlayDot extends StatelessWidget {
       child: Icon(
         AppIcons.play,
         size: size * 0.55,
-        color: const Color(0xFF101014),
+        // 白底盘上的墨色：走皮肤「深色页面」那一档，不再钉死 #101014
+        // （换皮肤后这块会与页底同一套炭色，而不是永远一个偏蓝的黑）。
+        color: MeiloSkin.page(true),
       ),
     );
   }

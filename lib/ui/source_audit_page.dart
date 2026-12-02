@@ -23,7 +23,9 @@ import 'toast.dart';
 /// 时间，这些源还灵不灵」。所以它慢、它要联网、它必须在后台跑 —— 页面只是
 /// [SourceAuditService] 的一个订阅者，退出去照跑，回来接着看。
 ///
-/// 版式沿用设置栈的分组卡：状态一张卡、每组平台一张卡，一行一个「链路 × 档位」。
+/// 版式沿用设置栈的通栏列表：状态一段、每组平台一段，一行一个「链路 × 档位」。
+/// 分组小标题的左内距归零 —— 外层已经是设置列的 16dp 页边距，标题再缩 16 就是
+/// 双重缩进，看着比行文字还往右一点。
 class SourceAuditPage extends StatefulWidget {
   const SourceAuditPage({
     super.key,
@@ -220,9 +222,17 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
 
         Widget statusRow(String title, String value) => IosListRow(
           title: title,
-          trailing: Text(
-            value,
-            style: MeiloType.body(tracking).copyWith(color: muted),
+          trailing: ConstrainedBox(
+            // 结论 / 时间戳这类值能长到一整句：不限宽的话，320–360dp 上右侧
+            // 文本会把标题挤成一列竖排并横向溢出。给出上限 + 两行省略。
+            constraints: const BoxConstraints(maxWidth: 190),
+            child: Text(
+              value,
+              maxLines: 2,
+              textAlign: TextAlign.right,
+              overflow: TextOverflow.ellipsis,
+              style: MeiloType.body(tracking).copyWith(color: muted),
+            ),
           ),
         );
 
@@ -239,8 +249,8 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            IosSectionHeader('体检'),
-            IosGroupedCard(
+            _sectionHeader('体检'),
+            IosPlainList(
               dark: dark,
               children: [
                 statusRow('状态', status),
@@ -328,8 +338,8 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
               ],
             ),
             if (rep != null && rep.rows.isNotEmpty) ...[
-              const IosSectionHeader('小结 · 一条音源一行'),
-              IosGroupedCard(
+              _sectionHeader('小结 · 一条音源一行'),
+              IosPlainList(
                 dark: dark,
                 children: [
                   for (final line in rep.summaryLines)
@@ -338,8 +348,8 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
               ),
             ],
             if (rep != null && rep.rows.isNotEmpty) ...[
-              const IosSectionHeader('按音源 · 能解析的站'),
-              IosGroupedCard(
+              _sectionHeader('按音源 · 能解析的站'),
+              IosPlainList(
                 dark: dark,
                 children: [
                   for (final s in rep.sourceSiteSummaries)
@@ -361,8 +371,8 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
               ),
             ],
             if (rep != null && rep.notes.isNotEmpty) ...[
-              IosSectionHeader('未纳入'),
-              IosGroupedCard(
+              _sectionHeader('未纳入'),
+              IosPlainList(
                 dark: dark,
                 children: [
                   for (final n in rep.notes)
@@ -400,8 +410,8 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        IosSectionHeader('${rep.groupLabel(groupId)}（$ok/${rows.length} 可用）'),
-        IosGroupedCard(
+        _sectionHeader('${rep.groupLabel(groupId)}（$ok/${rows.length} 可用）'),
+        IosPlainList(
           dark: dark,
           children: [
             for (final r in rows)
@@ -421,6 +431,10 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
     );
   }
 }
+
+/// 分组小标题：左内距归零（外层已有 16dp 页边距）。
+Widget _sectionHeader(String text) =>
+    IosSectionHeader(text, padding: const EdgeInsets.fromLTRB(0, 24, 0, 8));
 
 /// 只读小标签（档位）。
 class _Chip extends StatelessWidget {

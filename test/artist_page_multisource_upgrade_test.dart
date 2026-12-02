@@ -37,8 +37,9 @@ MusicSong _song(int i) => MusicSong(
   seconds: 200 + i,
 );
 
-List<MusicSong> _songs(int count) =>
-    <MusicSong>[for (var i = 1; i <= count; i++) _song(i)];
+List<MusicSong> _songs(int count) => <MusicSong>[
+  for (var i = 1; i <= count; i++) _song(i),
+];
 
 const _twoAlbums = <ArtistAlbum>[
   ArtistAlbum(id: 11, name: '叶惠美', date: '2003.07.31', trackCount: 11),
@@ -155,9 +156,10 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     toastMsg.value = '';
-    final view =
-        TestWidgetsFlutterBinding.ensureInitialized().platformDispatcher.views
-            .first;
+    final view = TestWidgetsFlutterBinding.ensureInitialized()
+        .platformDispatcher
+        .views
+        .first;
     view.physicalSize = const Size(800, 2400);
     view.devicePixelRatio = 1.0;
     addTearDown(view.reset);
@@ -188,9 +190,7 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('曲目排序：热门 ↔ 发布时间', () {
-    testWidgets('切到发布时间会打 songsBySort(latest)，再切回热门走缓存不再取数', (
-      tester,
-    ) async {
+    testWidgets('切到发布时间会打 songsBySort(latest)，再切回热门走缓存不再取数', (tester) async {
       final latest = <MusicSong>[
         const MusicSong(id: 91, name: '最新一首', artist: '周杰伦', seconds: 180),
         const MusicSong(id: 92, name: '次新一首', artist: '周杰伦', seconds: 190),
@@ -204,7 +204,10 @@ void main() {
       );
       await settle(tester);
 
-      expect(find.byKey(const ValueKey('artist-song-sort-hot')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('artist-song-sort-hot')),
+        findsOneWidget,
+      );
       expect(
         find.byKey(const ValueKey('artist-song-sort-latest')),
         findsOneWidget,
@@ -274,9 +277,7 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('曲目 8 首预览与展开', () {
-    testWidgets('先只摆 8 首，点「查看全部歌曲」摊开，播放仍入队全部 12 首', (
-      tester,
-    ) async {
+    testWidgets('先只摆 8 首，点「查看全部歌曲」摊开，播放仍入队全部 12 首', (tester) async {
       final state = AppState();
       final played = <String>[];
       final service = _FakeArtist(detail: _neteaseDetail(songCount: 12));
@@ -315,9 +316,7 @@ void main() {
       expect(state.queue.index, 0);
     });
 
-    testWidgets('下面没有别的段落时不折到 8 首（大列表照旧全量懒加载）', (
-      tester,
-    ) async {
+    testWidgets('下面没有别的段落时不折到 8 首（大列表照旧全量懒加载）', (tester) async {
       final service = _FakeArtist(
         detail: _neteaseDetail(songCount: 30, albums: const <ArtistAlbum>[]),
       );
@@ -463,7 +462,10 @@ void main() {
 
     testWidgets('专辑不多时没有「全部」入口', (tester) async {
       final service = _FakeArtist(
-        detail: _neteaseDetail(songCount: 2, albums: singlesFirst.take(3).toList()),
+        detail: _neteaseDetail(
+          songCount: 2,
+          albums: singlesFirst.take(3).toList(),
+        ),
       );
       await tester.pumpWidget(
         _host(service: service, state: AppState(), played: [], opened: []),
@@ -510,7 +512,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('artist-more')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text('切换音源平台'));
+      await tester.tap(find.textContaining('切换音源平台'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
 
@@ -573,9 +575,8 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('宿主回调：下载 / 搜索', () {
-    testWidgets('顶栏 ⋯ 菜单触发 onSearchArtist 与 onDownloadAll', (tester) async {
+    testWidgets('顶栏 ⋯ 菜单按 Apple Music 歌手页给齐动作', (tester) async {
       final downloads = <List<MusicSong>>[];
-      final searched = <String>[];
       final service = _FakeArtist(detail: _neteaseDetail(songCount: 3));
       await tester.pumpWidget(
         _host(
@@ -584,7 +585,7 @@ void main() {
           played: [],
           opened: [],
           onDownloadAll: (songs) async => downloads.add(songs),
-          onSearchArtist: searched.add,
+          onSearchArtist: (_) {},
           onSearchSong: (_) {},
         ),
       );
@@ -593,16 +594,15 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('artist-more')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('搜索该歌手曲目'), findsOneWidget);
+      // 收藏已经在顶栏爱心上，菜单里不再重复。
+      expect(find.text('收藏歌手'), findsNothing);
+      expect(find.text('置顶到音乐库'), findsOneWidget);
+      expect(find.text('分享歌手'), findsOneWidget);
+      expect(find.text('播放热门歌曲'), findsOneWidget);
+      expect(find.text('切换音源平台（当前：网易云）'), findsOneWidget);
       expect(find.text('下载当前列表曲目'), findsOneWidget);
-      await tester.tap(find.text('搜索该歌手曲目'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(searched, <String>['周杰伦']);
+      expect(find.text('刷新资料'), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('artist-more')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('下载当前列表曲目'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
@@ -664,10 +664,12 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('下载当前列表曲目'), findsNothing);
-      expect(find.text('搜索该歌手曲目'), findsNothing);
-      expect(find.text('切换音源平台'), findsOneWidget);
+      expect(find.textContaining('切换音源平台'), findsOneWidget);
       await dismissMenu(tester);
-      expect(find.byKey(const ValueKey<String>('ios-context-menu')), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('ios-context-menu')),
+        findsNothing,
+      );
 
       await tester.tap(
         find.byKey(const ValueKey<String>('artist-song-menu-1')),
@@ -706,9 +708,7 @@ void main() {
           similarArtists: similar,
         );
 
-    testWidgets('非网易云且首屏没有相似艺人时，后台 loadSimilar 补上那一排', (
-      tester,
-    ) async {
+    testWidgets('非网易云且首屏没有相似艺人时，后台 loadSimilar 补上那一排', (tester) async {
       final service = _FakeArtist(
         detail: qqDetail(),
         similar: const <SimilarArtist>[
@@ -777,9 +777,7 @@ void main() {
   // H. 兜底匹配提示
   // ---------------------------------------------------------------------------
 
-  testWidgets('详情平台与点进来的行平台不一致时，档案行下面补一句自动匹配', (
-    tester,
-  ) async {
+  testWidgets('详情平台与点进来的行平台不一致时，档案行下面补一句自动匹配', (tester) async {
     final service = _FakeArtist(
       detail: ArtistDetail(
         profile: const ArtistProfile(

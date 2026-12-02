@@ -13,6 +13,7 @@ import 'package:gt_listen/ui/am_chrome.dart';
 import 'package:gt_listen/ui/am_transport.dart';
 import 'package:gt_listen/ui/common.dart';
 import 'package:gt_listen/ui/lyrics_view.dart';
+import 'package:gt_listen/ui/music_queue_page.dart';
 import 'package:gt_listen/ui/now_playing.dart';
 
 /// 造一本「单集专辑」（音乐模式里每一首歌都是这个形状）。
@@ -178,6 +179,22 @@ void main() {
     expect(pane.controlsTop, isNotNull);
   });
 
+  testWidgets('切歌词不重建歌词面板：同一份 State，取词不会被重跑一遍', (tester) async {
+    await pump(tester);
+    final before = tester.state(find.byType(LyricsPane));
+    await tester.tap(find.byIcon(AppIcons.lyrics));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    // 舞台根节点从 GestureDetector 变回裸 Stack 时（旧写法），这棵子树会被
+    // 整块卸载重建 —— 屏幕上先闪一句「正在取歌词…」再出词。
+    expect(identical(before, tester.state(find.byType(LyricsPane))), isTrue);
+
+    await tester.tap(find.bySemanticsLabel('退出歌词'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(identical(before, tester.state(find.byType(LyricsPane))), isTrue);
+  });
+
   testWidgets('歌词键是双向门：再点一次回封面，不是只能进不能出', (tester) async {
     await pump(tester);
     Future<double> paneOpacity() async {
@@ -260,13 +277,29 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   });
 
-  testWidgets('更多弹层里仍报得出音源，并留了收起入口', (tester) async {
+  testWidgets('更多弹层：Apple Music 分组菜单（曲目卡 + 一排快捷 + 音源行，零重复）', (
+    tester,
+  ) async {
     await pump(tester);
     await tester.tap(find.byIcon(AppIcons.more).first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 320));
+    // 曲目卡 + 唯一一排高频动作（旧版这里是四宫格 + 胶囊条 + 九行平铺列表）。
+    expect(
+      find.byKey(const ValueKey<String>('more-track-header-card')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('more-quick-tile-strip')),
+      findsOneWidget,
+    );
+    // 音源仍在表里（右侧报当前音源）。
     expect(find.text('音源'), findsOneWidget);
-    expect(find.text('收起播放页'), findsOneWidget);
+    // Apple Music 那颗 `•••` 没有标题栏、也没有手动排序栏。
+    expect(find.text('更多操作'), findsNothing);
+    // 「收藏」（播放页主按钮）、「收起播放页」（下滑即可）都不再重复摆一遍。
+    expect(find.text('收藏'), findsNothing);
+    expect(find.text('收起播放页'), findsNothing);
   });
 
   testWidgets('歌曲信息表：与标题重名的回目、与资源 ID 同号的专辑 ID 都不摆', (tester) async {
@@ -401,9 +434,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 320));
 
     expect(state.queue.repeat, RepeatMode.all);
-    // 主态的底部动作条里也有一个播放模式键（同一件事的另一个入口），
-    // 所以这里点名点队列头上那一颗（它排在树的后半）。
-    await tester.tap(find.byIcon(AppIcons.playOrder));
+    // 主态的底部动作条里也有一个播放模式键（同一件事的另一个入口，两处现在
+    // 用的是同一个 `repeat` 字形），所以这里点名点**队列页自己**那一颗。
+    await tester.tap(
+      find.descendant(
+        of: find.byType(MusicQueuePage),
+        matching: find.byIcon(AppIcons.playOrder),
+      ),
+    );
     await tester.pump(const Duration(milliseconds: 60));
     expect(state.queue.repeat, RepeatMode.one);
     expect(find.byIcon(AppIcons.repeatOne), findsWidgets);
@@ -461,9 +499,12 @@ void main() {
       final box = tester.getSize(find.byType(CoverArt));
       expect(box.width, closeTo(plan.side, 0.5), reason: '$screen 封面宽');
       expect(box.height, closeTo(plan.side, 0.5), reason: '$screen 封面高');
-      // 控制区整体等比缩放，横向会跟着缩；进度条按 1/scale 放宽排，缩完
-      // 正好等于「屏宽 − 2×封面内距」—— 与封面同一条竖线
+      // 控制区整体等比缩放，横向会跟着缩；进度条按 1/totalScale 放宽排，
+      // 缩完正好等于「屏宽 − 2×封面内距」—— 与封面同一条竖线
       // （源码 progressInset 26 == artworkInset 26）。
+      //
+      // totalScale = controlsScale × plan.scale：内层按设计稿 321 排版，外层
+      // 同时吃「矮屏收缩」和「以 360dp 为基准的等比」两层缩放。
       final bar = tester.getSize(
         find
             .byWidgetPredicate((w) => w.runtimeType.toString() == '_Scrubber')
@@ -471,7 +512,11 @@ void main() {
       );
       expect(
         bar.width,
-        closeTo((screen.width - 2 * plan.hPad) / plan.controlsScale, 1.0),
+        closeTo(
+          (screen.width - 2 * plan.hPad) /
+              (plan.controlsScale * plan.scale),
+          1.0,
+        ),
         reason: '$screen 进度条排布宽',
       );
       // 粗细是「上下」维度：常态 7（Apple Music 7 / 按下 12），不是 4。

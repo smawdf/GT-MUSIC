@@ -157,6 +157,48 @@ void main() {
     });
   });
 
+  group('sanitizeAudioOutputDevices', () {
+    test('同一副耳机的多条 profile 合并成一条，并保留 active 的那条', () {
+      final raw = <AudioOutputDevice>[
+        device('bluetooth:11', 'Xiaomi Buds 4 Pro', AudioOutputType.bluetooth),
+        device(
+          'bluetooth:12',
+          ' xiaomi buds 4 pro ',
+          AudioOutputType.bluetooth,
+          active: true,
+        ),
+        device('bluetooth:13', 'Xiaomi Buds 4 Pro', AudioOutputType.bluetooth),
+        device('speaker', '手机扬声器', AudioOutputType.speaker),
+      ];
+      final clean = sanitizeAudioOutputDevices(raw);
+      expect(clean, hasLength(2));
+      final buds = clean.firstWhere((d) => d.type == AudioOutputType.bluetooth);
+      expect(buds.id, 'bluetooth:12', reason: '重复项里应保留 active 的那条');
+      expect(buds.active, isTrue);
+      expect(clean.where((d) => d.active), hasLength(1));
+    });
+
+    test('多条同时 active 时只保留第一条，其余被降为 false', () {
+      final clean = sanitizeAudioOutputDevices(<AudioOutputDevice>[
+        device('speaker', '手机扬声器', AudioOutputType.speaker, active: true),
+        device('bt', 'AirPods Pro', AudioOutputType.bluetooth, active: true),
+        device('bt2', 'Sony WH-1000XM5', AudioOutputType.bluetooth, active: true),
+      ]);
+      expect(clean, hasLength(3));
+      expect(clean.where((d) => d.active), hasLength(1));
+      expect(clean.first.active, isTrue);
+      expect(clean.skip(1).every((d) => !d.active), isTrue);
+    });
+
+    test('不同设备类型同名不会被合并（蓝牙与有线各留一条）', () {
+      final clean = sanitizeAudioOutputDevices(<AudioOutputDevice>[
+        device('bt', '耳机', AudioOutputType.bluetooth, active: true),
+        device('wired', '耳机', AudioOutputType.wiredHeadset),
+      ]);
+      expect(clean, hasLength(2));
+    });
+  });
+
   group('AudioOutputController', () {
     test('初始加载 / 流式更新（蓝牙插入拔出）/ 选择 / 系统面板', () async {
       final speaker = device('speaker', '手机扬声器', AudioOutputType.speaker,
@@ -201,6 +243,54 @@ void main() {
 
       await controller.refresh();
       expect(controller.devices, hasLength(2));
+    });
+
+    test('重复蓝牙设备经 controller 去重后只剩一条且只有一条 active', () async {
+      final backend = _FakeAudioOutputBackend(<AudioOutputDevice>[
+        device('speaker', '手机扬声器', AudioOutputType.speaker),
+        device(
+          'bluetooth:11',
+          'Xiaomi Buds 4 Pro',
+          AudioOutputType.bluetooth,
+          active: true,
+        ),
+        device(
+          'bluetooth:12',
+          'Xiaomi Buds 4 Pro',
+          AudioOutputType.bluetooth,
+          active: true,
+        ),
+      ]);
+      final controller = AudioOutputController(backend: backend);
+      addTearDown(() {
+        controller.dispose();
+        backend.close();
+      });
+      await controller.start();
+
+      expect(controller.devices, hasLength(2));
+      expect(controller.devices.where((d) => d.active), hasLength(1));
+      expect(controller.hasExternalActive, isTrue);
+
+      // 热插拔事件同样走清洗：两条同名蓝牙仍只留一条。
+      backend.emit(<AudioOutputDevice>[
+        device('speaker', '手机扬声器', AudioOutputType.speaker),
+        device(
+          'bluetooth:11',
+          'Xiaomi Buds 4 Pro',
+          AudioOutputType.bluetooth,
+          active: true,
+        ),
+        device(
+          'bluetooth:12',
+          'Xiaomi Buds 4 Pro',
+          AudioOutputType.bluetooth,
+          active: true,
+        ),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.devices, hasLength(2));
+      expect(controller.devices.where((d) => d.active), hasLength(1));
     });
 
     test('PlatformAudioOutputBackend 非 Android 安全降级，不碰未注册通道', () async {
@@ -320,6 +410,24 @@ void main() {
       expect(button, findsOneWidget);
       expect(find.byIcon(AppIcons.bluetooth), findsOneWidget);
       expect(find.text('AirPods Pro'), findsOneWidget);
+
+      // 回归：外接蓝牙键**不画**面板切换胶囊方框 —— 旧实现那枚 36×32 的
+      // Positioned 方框会把图标顶出上沿、把设备名压在下沿截断。
+      expect(
+        find.byKey(const ValueKey<String>('am-bottom-pill-音频输出：AirPods Pro')),
+        findsNothing,
+      );
+      // 四颗等分后蓝牙键在 360dp 屏上应拿到约 77dp，而不是旧的写死 56dp。
+      final buttonWidth = tester.getSize(button).width;
+      expect(buttonWidth, greaterThanOrEqualTo(74));
+      // 图标在上、设备名在下，两者不重叠；设备名完整落在按键矩形内。
+      final iconRect = tester.getRect(find.byIcon(AppIcons.bluetooth));
+      final nameRect = tester.getRect(find.text('AirPods Pro'));
+      final buttonRect = tester.getRect(button);
+      expect(iconRect.bottom, lessThanOrEqualTo(nameRect.top));
+      expect(nameRect.left, greaterThanOrEqualTo(buttonRect.left));
+      expect(nameRect.right, lessThanOrEqualTo(buttonRect.right));
+      expect(nameRect.bottom, lessThanOrEqualTo(buttonRect.bottom));
 
       // 点击弹出音频输出面板。
       await tester.tap(button);

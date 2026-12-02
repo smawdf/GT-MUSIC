@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:gt_listen/core/am_layout.dart';
 import 'package:gt_listen/core/lyric_style.dart';
 import 'package:flutter/material.dart';
@@ -181,6 +183,35 @@ void main() {
 
     expect(find.text('歌词没取到'), findsOneWidget);
     expect(find.text('暂无歌词'), findsNothing);
+  });
+
+  testWidgets('同一首第二次进歌词页：内存命中直接 ready，一帧等待文案都不闪', (tester) async {
+    await tester.pumpWidget(host());
+    await tester.pumpAndSettle();
+    expect(find.text('第一句'), findsOneWidget);
+
+    // 卸载再挂载同一首 —— 点「歌词」时舞台若被重建，走的就是这条路。
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(host());
+    await tester.pump(); // 只走一帧：命中内存的话这时已经是 ready
+    expect(find.text('正在取歌词…'), findsNothing);
+    expect(find.text('第一句'), findsOneWidget);
+  });
+
+  testWidgets('真在等网络：先空着，超过 150ms 才摆「正在取歌词…」', (tester) async {
+    final pending = Completer<Lrc>();
+    await tester.pumpWidget(host(loader: (id) => pending.future));
+    await tester.pump();
+    // 前 150ms 一个字都不摆：读盘命中的那一次加载本来就在这一窗里结束。
+    expect(find.text('正在取歌词…'), findsNothing);
+
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('正在取歌词…'), findsOneWidget);
+
+    pending.complete(lrc);
+    await tester.pumpAndSettle();
+    expect(find.text('第一句'), findsOneWidget);
+    expect(find.text('正在取歌词…'), findsNothing);
   });
 
   /// 逐字上色是把每个字放进自己的 TextSpan（颜色各不相同），所以要递归把

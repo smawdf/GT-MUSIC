@@ -53,7 +53,14 @@ abstract final class AppIcons {
   /// 无限播放（AutoPlay）：播完队列末尾后自动续播相似歌曲。
   static const IconData infinity = CupertinoIcons.infinite;
 
-  static const IconData playOrder = Icons.playlist_play_rounded;
+  /// 顺序播放（播放模式的三态之一，未开启单曲/随机时的那一档）。
+  ///
+  /// 早先用的是 Material 的 `Icons.playlist_play_rounded`：它跟随机 / 单曲循环
+  /// 挤在同一排、还会同一个键位轮换，而 Material 那一族字形框更大、笔画更粗，
+  /// 三态一切换那颗键就像「胖了一圈」。Apple Music 这一格本来就是 `repeat`
+  /// （列表循环 / 顺序连播是同一个语义档），换成同一族、同一视觉重量的字形后
+  /// 三态切换时大小不再跳。
+  static const IconData playOrder = CupertinoIcons.repeat;
   static const IconData shuffle = CupertinoIcons.shuffle;
   static const IconData skipNext = Icons.skip_next_rounded;
   static const IconData skipPrevious = Icons.skip_previous_rounded;

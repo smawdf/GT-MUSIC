@@ -348,7 +348,8 @@ void main() {
       final timeText = find.text('你的总聆听时长');
       expect(timeText, findsOneWidget);
       final text = tester.widget<Text>(timeText);
-      expect(text.style?.color, const Color(0xB2FFFFFF));
+      // 副标亮到 85% 白：70% 白压在浅色头卡的亮端 stop 上达不到 WCAG AA。
+      expect(text.style?.color, const Color(0xD9FFFFFF));
     });
   });
 

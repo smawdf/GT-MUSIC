@@ -12,6 +12,7 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../core/anim_scope.dart';
 import '../core/app_colors.dart';
+import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
@@ -224,8 +225,16 @@ class PlayView extends StatefulWidget {
 }
 
 class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
-  /// 强调色跟随皮肤。早先写死暖玫红 #E05672，与设置页的系统红不同源。
-  Color get _accent => iosAccent(context);
+  /// 强调色跟随皮肤。
+  ///
+  /// **固定按暗场解析**：这一页从封面到工具行都是墨底，强调色要么压在深色
+  /// 背景上、要么当作实心按键的底色（字色再由 `MeiloAccent.content` 反推）。
+  /// 早先按 `iosAccent(context)` 走的是 App 主题的明暗：浅色主题下拿到的是
+  /// 给白纸底校正过的深红，拿它当实心键底色 + 白字 = 白底白字；反过来暗色
+  /// 主题配深红底也会糊成一片。主题只决定「这一页之外」的抽屉，不决定舞台。
+  Color get _accent =>
+      SkinScope.maybeOf(context)?.accentFor(true) ??
+      MeiloAccent.defaultSeed(true);
 
   /// 当前这一回的网易云 trackId（`wy:12345` → 12345）。听书与其它音源回 null：
   /// 红心是网易云账号的动作，别家的歌写不进去，菜单里就不出现。
@@ -519,77 +528,86 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
       barrierColor: Colors.black.withValues(alpha: 0.35),
       isScrollControlled: true,
       useRootNavigator: false,
-      builder: (ctx) => SizedBox(
-        height: playerSheetHeight(ctx),
-        // 底表跟应用主题走：这一页的深色只属于舞台，不属于抽屉。
-        child: SheetPlate(
-          dark: iosIsDark(ctx),
-          child: SafeArea(
-            top: false,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SheetGrip(),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 2, 24, 0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        meta.title.isEmpty ? '简介' : meta.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        // 20 → MeiloSkin.section（与 title3 同号）。字重仍留 w800：
-                        // 这张深色 sheet 的标题没有分隔线托底，靠字重压住上沿。
-                        style: MeiloType.style(
-                          size: MeiloSkin.section,
-                          weight: FontWeight.w800,
-                          color: Colors.white,
-                          tracking: _tracking,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        [
-                          if (meta.artist.isNotEmpty) meta.artist,
-                          if (book != null) '共 ${book.total} 回',
-                          if (meta.category.isNotEmpty) meta.category,
-                        ].join(' · '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        // 14 → 15（bodyMedium）；white54 换成皮肤的次级墨 ——
-                        // SheetPlate 恒为深色底，所以直接取 dark 档，不再自己调 α。
-                        style: MeiloType.style(
-                          size: MeiloSkin.body,
-                          color: MeiloSkin.sub(true),
-                          tracking: _tracking,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 28),
-                    child: Text(
-                      desc.isEmpty ? '这本书暂时没有简介。' : desc,
-                      // 行高仍是 1.65 倍（15 × 1.65 = 24.75）：MeiloType.style 吃的是
-                      // 绝对行高，疏排是这段长文可读性的来源，不跟着字号缩水。
-                      style: MeiloType.style(
-                        size: MeiloSkin.body,
-                        lineHeight: 24.75,
-                        color: MeiloSkin.sub(true),
-                        tracking: _tracking,
+      builder: (ctx) {
+        // 抽屉的明暗**由抽屉自己定**，不能沿用「播放页是暗场」的假设：
+        // 浅色主题下 SheetPlate 是亮纸底，标题却还写着 Colors.white —— 白字
+        // 压白底，整张简介表只剩抓手看得见。
+        final dark = iosIsDark(ctx);
+        return Theme(
+          data: sheetTheme(dark),
+          child: SizedBox(
+            height: playerSheetHeight(ctx),
+            // 底表跟应用主题走：这一页的深色只属于舞台，不属于抽屉。
+            child: SheetPlate(
+              dark: dark,
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SheetGrip(dark: dark),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 2, 24, 0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            meta.title.isEmpty ? '简介' : meta.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            // 20 → MeiloSkin.section（与 title3 同号）。字重仍留 w800：
+                            // 这张 sheet 的标题没有分隔线托底，靠字重压住上沿。
+                            style: MeiloType.style(
+                              size: MeiloSkin.section,
+                              weight: FontWeight.w800,
+                              color: MeiloSkin.text(dark),
+                              tracking: _tracking,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            [
+                              if (meta.artist.isNotEmpty) meta.artist,
+                              if (book != null) '共 ${book.total} 回',
+                              if (meta.category.isNotEmpty) meta.category,
+                            ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            // 14 → 15（bodyMedium）；white54 换成皮肤的次级墨 ——
+                            // 深浅两档都由 [dark] 决定，不再自己调 α。
+                            style: MeiloType.style(
+                              size: MeiloSkin.body,
+                              color: MeiloSkin.sub(dark),
+                              tracking: _tracking,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ),
+                    const SizedBox(height: 18),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(24, 0, 24, 28),
+                        child: Text(
+                          desc.isEmpty ? '这本书暂时没有简介。' : desc,
+                          // 行高仍是 1.65 倍（15 × 1.65 = 24.75）：MeiloType.style 吃的是
+                          // 绝对行高，疏排是这段长文可读性的来源，不跟着字号缩水。
+                          style: MeiloType.style(
+                            size: MeiloSkin.body,
+                            lineHeight: 24.75,
+                            color: MeiloSkin.sub(dark),
+                            tracking: _tracking,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -1123,6 +1141,13 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
 
     // 整页下拉退出。位移只写 [_pullCtl]，由 AnimatedBuilder 在这里消费；
     // 真正的页面子树交给 RepaintBoundary 缓存，拖动期间不会被重建。
+    //
+    // 外壳主动接管收起手势时（`onSheetDragUpdate != null`，音乐页 / 听书页
+    // 都走 Shell 那一套）**绝不**再挂自己这一套：两层竖直拖动识别器叠在同一
+    // 棵树上，一次下滑会同时喂给两边 —— 页面既跟手下移、又由外壳再推一次，
+    // 位移翻倍、松手还可能连发两次 onClose。有线时整页就让给外壳，只保留
+    // 顶栏抓手那一小条（见 [_topBar]）。
+    final outerDrag = widget.onSheetDragUpdate != null;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -1136,9 +1161,9 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
         // 没进 onUpdate —— 页面纹丝不动、松手也不退出。改成 `.down` 后起手点
         // 取按下位置，跨阈值的那段位移会补进第一次 update。
         dragStartBehavior: DragStartBehavior.down,
-        onVerticalDragStart: _onPullStart,
-        onVerticalDragUpdate: _onPullUpdate,
-        onVerticalDragEnd: _onPullEnd,
+        onVerticalDragStart: outerDrag ? null : _onPullStart,
+        onVerticalDragUpdate: outerDrag ? null : _onPullUpdate,
+        onVerticalDragEnd: outerDrag ? null : _onPullEnd,
         child: AnimatedBuilder(
           animation: _pullCtl,
           builder: (context, child) {
@@ -1284,7 +1309,13 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
     Color? color,
     bool active = false,
     String? semantic,
+    // 整排「顺便调的」键的 0.5 弱化。做成字形 α 而不是外层 Opacity：
+    // 亮着的那颗不再被一起压暗，也不必为此多开一层离屏合成。
+    double opacity = 1.0,
   }) {
+    final resolved = active
+        ? _accent
+        : (color ?? Colors.white.withValues(alpha: _inkUtility));
     return Semantics(
       button: true,
       label: semantic,
@@ -1298,9 +1329,9 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
           child: Icon(
             icon,
             size: size,
-            color: active
-                ? _accent
-                : (color ?? Colors.white.withValues(alpha: _inkUtility)),
+            color: opacity >= 1.0
+                ? resolved
+                : resolved.withValues(alpha: resolved.a * opacity),
           ),
         ),
       ),
@@ -1320,16 +1351,15 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
   Widget _cover(String coverUrl, {bool hug = false}) {
     return LayoutBuilder(
       builder: (ctx, c) {
-        // 封面边长 = 视口宽 − 52（AppleMusicDimensions.kt:7 artworkInset 是
-        // 封面到屏幕左右边的距离，左右各 26.dp）。外层内容列已经缩进
-        // pagePad(16)，这里只补剩下的 10，别把 26 算成 42：360dp 屏得
-        // 328 − 20 = 308dp，占宽 0.856，与源码一致；旧值 0.73 只有 257dp，
-        // 差了一整圈（docs/meilox-src/02-player.md §2）。
-        // 宽度驱动：竖屏必须真的长到 308dp（原版 264dp 起）。高度只做兜底
-        // 夹取 —— 之前竖屏这一维被底部两排（工具行 + 动作条）吃掉，封面只剩
-        // 157dp。两排合并成一排后，兜底值才真正落在宽度这一侧。
+        // 封面边长 = 内容列宽 − 2 × artworkInset(26)。**必须整条 26 都从这一
+        // 层扣掉**：进度条那一行是在同一个内容列里再缩进 `_kProgressInset`
+        // 26，两条线要对齐，封面这里就不能替外层 pagePad 打折。
+        // 旧写法 `26 − pagePad(16)` 只扣 10，封面比进度条左右各宽出 16dp，
+        // 一眼就看得出「封面和进度条不是一条线」。
+        // 高度只做兜底夹取 —— 之前竖屏这一维被底部两排（工具行 + 动作条）
+        // 吃掉，封面只剩 157dp。两排合并成一排后，兜底值才真正落在宽度一侧。
         final side = math.min(
-          c.maxWidth - 2 * (_kArtworkInset - MeiloSkin.pagePad),
+          (c.maxWidth - 2 * _kArtworkInset).clamp(0.0, double.infinity),
           c.maxHeight,
         );
         final art = AnimatedScale(
@@ -1462,7 +1492,7 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
               decoration: BoxDecoration(
-                color: iosAccent(context),
+                color: _accent,
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Text(
@@ -1470,7 +1500,10 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
                 style: MeiloType.style(
                   size: MeiloSkin.label,
                   weight: FontWeight.w700,
-                  color: Colors.white,
+                  // 白字只在深色强调色上读得清。种子色一旦偏亮（暗色主题的
+                  // 亮红、封面取色出来的浅橙），白字就掉到 2:1 以下 —— 由
+                  // 强调色自己的对比度反推墨白，不写死。
+                  color: MeiloAccent.content(_accent),
                   tracking: _tracking,
                 ),
               ),
@@ -1602,14 +1635,15 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
               HapticFeedback.mediumImpact();
               _st.toggleFav();
             },
-            // 图标 24 Bold、tint 白 α0.8（Title.kt:138-145）。收藏态换成
-            // 实心星 + 品牌色 —— 源码那颗是系统强调色，我们这里只有 brand。
+            // 图标 24 Bold。收藏与「•••」同属一套单色体系：未收藏是
+            // 白 α0.8 的描边星，已收藏是高对比的纯白实心星（Apple Music
+            // 播放页的星标不吃封面色）。
             icon: Icon(
-              _st.faved ? AppIcons.favoriteFilled : AppIcons.starBorder,
+              _st.faved ? AppIcons.favoriteFilled : AppIcons.favorite,
               size: 24,
-              color: (_st.faved ? _accent : Colors.white).withValues(
-                alpha: 0.8,
-              ),
+              color: _st.faved
+                  ? Colors.white
+                  : Colors.white.withValues(alpha: 0.8),
             ),
           ),
           const SizedBox(width: 12),
@@ -1956,29 +1990,29 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
     return Padding(
       // 与标题同一条 28dp 内缩线。
       padding: const EdgeInsets.symmetric(horizontal: _kAlbumInfoInset),
-      child: Opacity(
-        opacity: 0.5,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            _utilItem(AppIcons.listArticle, '简介', _showIntro),
-            _utilItem(
-              AppIcons.timer,
-              _st.sleepMinutes > 0 ? '定时关闭（${_st.sleepMinutes} 分）' : '定时关闭',
-              _showSleepSheet,
-              active: _st.sleepMinutes > 0,
-            ),
-            // 音量这枚展开滑杆：之前只切 0/1，想小点声只能靠系统音量键。
-            _utilItem(
-              muted ? AppIcons.volumeOff : AppIcons.volumeUp,
-              muted ? '静音中，点开可调音量' : (_showVolume ? '收起音量条' : '音量'),
-              () => setState(() => _showVolume = !_showVolume),
-              active: muted || _showVolume,
-            ),
-            _utilItem(modeIcon, modeLabel, _cyclePlayMode),
-            _utilItem(AppIcons.listBulleted, '播放队列', widget.onOpenEpisodes),
-          ],
-        ),
+      // 整排 α0.5 改由每颗键自己承担（见 [_utilItem]）：外层统一压 0.5 的话，
+      // 已经开启的那颗（定时 / 静音 / 展开音量）也被一起压暗，强调色根本看不
+      // 出来 —— 用户看到的是「点了没反应」。
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          _utilItem(AppIcons.listArticle, '简介', _showIntro),
+          _utilItem(
+            AppIcons.timer,
+            _st.sleepMinutes > 0 ? '定时关闭（${_st.sleepMinutes} 分）' : '定时关闭',
+            _showSleepSheet,
+            active: _st.sleepMinutes > 0,
+          ),
+          // 音量这枚展开滑杆：之前只切 0/1，想小点声只能靠系统音量键。
+          _utilItem(
+            muted ? AppIcons.volumeOff : AppIcons.volumeUp,
+            muted ? '静音中，点开可调音量' : (_showVolume ? '收起音量条' : '音量'),
+            () => setState(() => _showVolume = !_showVolume),
+            active: muted || _showVolume,
+          ),
+          _utilItem(modeIcon, modeLabel, _cyclePlayMode),
+          _utilItem(AppIcons.listBulleted, '播放队列', widget.onOpenEpisodes),
+        ],
       ),
     );
   }
@@ -2080,6 +2114,8 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
       size: 28,
       semantic: label,
       active: active,
+      // 未激活的那几颗才退回 0.5；激活（强调色）保持满亮，否则看不出状态。
+      opacity: active ? 1.0 : 0.5,
       onTap: () {
         HapticFeedback.selectionClick();
         onTap();

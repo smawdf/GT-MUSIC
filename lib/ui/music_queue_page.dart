@@ -151,7 +151,8 @@ class MusicQueuePage extends StatefulWidget {
   State<MusicQueuePage> createState() => _MusicQueuePageState();
 }
 
-class _MusicQueuePageState extends State<MusicQueuePage> {
+class _MusicQueuePageState extends State<MusicQueuePage>
+    with SingleTickerProviderStateMixin {
   ScrollController? _internalScrollController;
   double _lastHeaderOffset = 0.0;
 
@@ -199,6 +200,36 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
     return MusicPlatform.fromRid(rid) != null;
   }
 
+  /// 切「播放历史」时把上报的 header 位移平滑推到 [_hiddenHeaderOffset] 的
+  /// 那一小段过渡：父级的共享封面是按 offset 算位置与 alpha 的，一次性跳变
+  /// 会让它凭空消失。
+  late final AnimationController _headerFade = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+  )..addListener(_onHeaderFadeTick);
+
+  double _headerFadeFrom = 0;
+  double _headerFadeTo = 0;
+
+  /// 「历史视图下把左上角共享封面推到多高」。给足够大的负值：父级按
+  /// offset 裁出可见高度，-168 直接把它移出视口顶端（alpha → 0）。
+  static const double _hiddenHeaderOffset = -(AmLayout.lyricHeaderSize + 100);
+
+  void _onHeaderFadeTick() {
+    if (!mounted) return;
+    final t = Curves.easeOutCubic.transform(_headerFade.value);
+    final v = _headerFadeFrom + (_headerFadeTo - _headerFadeFrom) * t;
+    _lastHeaderOffset = v;
+    widget.onHeaderOffsetChanged?.call(v);
+  }
+
+  void _animateHeaderTo(double to) {
+    _headerFade.stop();
+    _headerFadeFrom = _lastHeaderOffset;
+    _headerFadeTo = to;
+    _headerFade.forward(from: 0);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -241,6 +272,13 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
         );
       }
     }
+    // revealSignal 换了一条（外壳每次打开队列都可能给一个新的 Listenable）：
+    // 不在这里换绑，新信号永远叫不动这一页，「每次打开都滚到当前曲」只在
+    // 第一次生效。
+    if (oldWidget.revealSignal != widget.revealSignal) {
+      oldWidget.revealSignal?.removeListener(_onRevealSignal);
+      widget.revealSignal?.addListener(_onRevealSignal);
+    }
   }
 
   void _onRevealSignal() {
@@ -260,6 +298,7 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
       _internalScrollController?.removeListener(_onScroll);
     }
     _internalScrollController?.dispose();
+    _headerFade.dispose();
     // 不在 dispose 回调 onHeaderOffsetChanged，避免父级 ValueNotifier 先于本组件销毁引发异常。
     super.dispose();
   }
@@ -320,6 +359,9 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
 
   void _publishHeaderOffset() {
     if (!_scrollController.hasClients) return;
+    // 过渡动画正跑着：这一帧的「真值」没有意义（历史视图里根本没有滚动），
+    // 交给 [_onHeaderFadeTick] 报，别在这里把曲线打断。
+    if (_headerFade.isAnimating) return;
     // 历史区在 header 之上，所以 header 的真实位移是「历史高度 − 滚动量」：
     // 滚动量为 0 时它被历史区顶下去一整段，历史区滚出屏幕顶端时才回到 0。
     final offset = _historyHeight - _scrollController.offset;
@@ -340,15 +382,22 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
     if (position.maxScrollExtent <= 0) return;
 
     // MeiloX collapses the 68dp cover plus its 16dp trailing gap.
+    //
+    // 吸附区间锚定在**队列头部真实的位置**上：历史区（已播放 · N 首）在
+    // header 之上，把 header 顶下去 `_historyHeight`。早先按 [0, headerSlot]
+    // 判吸附，有历史时一滚就被拉回 0 —— 共享封面会从历史区中间窜出来，视觉
+    // 上像「滚到一半自己弹回去」。
     const headerSlot = AmLayout.lyricHeaderSize + 16;
     final current = position.pixels;
-    if (current <= 0 || current >= headerSlot) return;
-    final collapsePoint = headerSlot * 0.5;
+    final headerTop = _historyHeight;
+    final headerEnd = _historyHeight + headerSlot;
+    if (current <= headerTop || current >= headerEnd) return;
+    final collapsePoint = headerTop + headerSlot * 0.5;
     final travel = current - _gestureStartOffset;
     final collapse = travel >= 8 || (travel > -8 && current >= collapsePoint);
     final target = !collapse
-        ? 0.0
-        : headerSlot.clamp(0.0, position.maxScrollExtent);
+        ? headerTop.clamp(0.0, position.maxScrollExtent)
+        : headerEnd.clamp(0.0, position.maxScrollExtent);
     if ((current - target).abs() < 0.5) return;
 
     _isSnapping = true;
@@ -652,7 +701,12 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
               borderRadius: BorderRadius.circular(14),
               child: Container(
                 key: const ValueKey('queue-autoplay-preview-list'),
-                color: MeiloSkin.card(widget.dark),
+                // 半透明叠层，不用不透明的 [MeiloSkin.card]：这张预览挂在
+                // 队列尾部，卡片底色和上面的行完全一致时读起来像「列表断成
+                // 两截」；8% 的墨/白刚好托住圆角又不抢行。
+                color: (widget.dark ? Colors.white : Colors.black).withValues(
+                  alpha: 0.08,
+                ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -761,9 +815,9 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
         borderRadius: BorderRadius.circular(10),
         child: Container(
           decoration: BoxDecoration(
-            color: widget.dark
-                ? const Color(0xFF2C2C2E)
-                : const Color(0xFFF2F2F7),
+            // 拖起来那张卡：抬一档的面颜色，跟着主题走（不再写死 0xFF2C2C2E /
+            // 0xFFF2F2F7 —— 换主题时它会留在旧配色里，像贴上去的一块）。
+            color: MeiloSkin.elevated(widget.dark),
             borderRadius: BorderRadius.circular(10),
           ),
           child: child,
@@ -873,9 +927,7 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
                     url: cover,
                     size: AmLayout.lyricHeaderSize,
                     radius: AmLayout.lyricHeaderCorner,
-                    placeholderColor: widget.dark
-                        ? const Color(0xFF2C2C2E)
-                        : const Color(0xFFE5E5EA),
+                    placeholderColor: MeiloSkin.placeholder(widget.dark),
                   ),
                 ),
               ),
@@ -1037,6 +1089,8 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
               Expanded(
                 child: Text(
                   '播放历史',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: MeiloType.style(
                     size: 17,
                     weight: FontWeight.w600,
@@ -1064,7 +1118,7 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
       label: _showHistory ? '返回待播清单' : '查看播放历史',
       child: Pressable(
         key: const ValueKey<String>('queue-history-toggle'),
-        onTap: () => setState(() => _showHistory = !_showHistory),
+        onTap: _toggleHistory,
         builder: (context, pressed) => AnimatedScale(
           scale: pressed ? 0.94 : 1,
           duration: Motion.fast,
@@ -1107,6 +1161,33 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
         ),
       ),
     );
+  }
+
+  /// 「待播 ⇄ 播放历史」切换。
+  ///
+  /// 两个方向都要和父级的共享封面打招呼：
+  ///  - 进历史：历史列表盖住了队列头部，播放页左上那颗 68dp 悬浮封面还停在
+  ///    原处，就会压在历史第一行上。上报一个足够大的负 offset，父级按它把
+  ///    封面淡出（偏移越小越淡），不再重叠。
+  ///  - 回待播：列表在这一帧重建完才重新拥有 scroll controller，所以必须等
+  ///    post-frame 再按真实滚动量报一次，把封面放回原位。
+  void _toggleHistory() {
+    final next = !_showHistory;
+    setState(() => _showHistory = next);
+    if (next) {
+      _animateHeaderTo(_hiddenHeaderOffset);
+      return;
+    }
+    // 列表在这一帧重建完才重新拥有 scroll controller，所以必须等 post-frame
+    // 再按真实滚动量算 header 的位置，然后平滑推回去。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!_scrollController.hasClients) {
+        _animateHeaderTo(0);
+        return;
+      }
+      _animateHeaderTo(_historyHeight - _scrollController.offset);
+    });
   }
 
   /// 真正的播放历史（`AppState.history`，最近在前）。
@@ -1201,9 +1282,7 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
                     url: h.cover,
                     size: 46,
                     radius: 5,
-                    placeholderColor: widget.dark
-                        ? const Color(0xFF2C2C2E)
-                        : const Color(0xFFE5E5EA),
+                    placeholderColor: MeiloSkin.placeholder(widget.dark),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -1262,6 +1341,10 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
                           ? '即将播放 · 队列是空的'
                           : '即将播放 · $upcomingCount 回')
                     : AmLayout.upcomingLabel(upcomingCount),
+                // 360dp 屏 + 1.3× 字号时这一行会折成两行，把「来自 …」挤下去、
+                // 顶破吸顶条高度。单行省略，完整信息在语义标签里。
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: MeiloType.style(
                   size: 17,
                   weight: FontWeight.w600,
@@ -1507,9 +1590,7 @@ class _MusicQueuePageState extends State<MusicQueuePage> {
                 url: cover,
                 size: 46,
                 radius: 5,
-                placeholderColor: widget.dark
-                    ? const Color(0xFF2C2C2E)
-                    : const Color(0xFFE5E5EA),
+                placeholderColor: MeiloSkin.placeholder(widget.dark),
               ),
             ),
           ),

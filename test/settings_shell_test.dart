@@ -188,7 +188,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(key.currentState!.hasDeepPage, isTrue);
       expect(find.text('预加载后面几首'), findsOneWidget);
-      expect(find.textContaining('4 集'), findsOneWidget);
+      // 这条用例没套 ModeScope，默认是音乐模式：缓存的单位跟着模式说「首」。
+      // 听书模式说「集」由 cache_page_test 单独钉住。
+      expect(find.textContaining('4 首'), findsOneWidget);
 
       // 拖到 4 档：写回 AppState，摘要跟着变。
       // 滑杆已收进 iOS 控件库：IosSlider 没有 divisions，值是 0..max 的 double，

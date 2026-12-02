@@ -439,7 +439,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
   }
 
   void _onFocusChanged() {
-    if (!_focusNode.hasFocus && _controller.text.isEmpty) return;
+    // 焦点状态没变就别重建：这个回调在「已经无焦点且框里没字」时仍会被叫到
+    // （例如收起键盘、点遮罩），重建一次整页只为了把同一个 false 写回去，
+    // 而 _focused == hasFocus 就说明这一次什么都不会变。
+    if (_focused == _focusNode.hasFocus) return;
     if (mounted) setState(() => _focused = _focusNode.hasFocus);
   }
 
@@ -541,10 +544,28 @@ class MusicSearchViewState extends State<MusicSearchView> {
   }
 
   /// 这一屏要问哪几家。选 B 站时是空表：B 站不走五家那条路。
+  ///
+  /// 「全部」时：若用户设置了首页账号排序，按用户首选平台前置再补齐其余源站；
+  /// 未自定义排序时沿用 [MusicSearchSource.values] 默认顺序（网易云、QQ 在最前）。
   List<MusicSearchSource> get _sources => switch (_src) {
-    // 五家全问（咪咕也能播了：mg rid 走 lx-mg 音源，详见 music_search.dart 的
-    // parseMiguPcSongs）。「全部 · 歌曲」不再剔除咪咕。
-    null => <MusicSearchSource>[for (final s in MusicSearchSource.values) s],
+    null => () {
+      if (widget.state.homeRecOrderIds.isEmpty) {
+        return <MusicSearchSource>[for (final s in MusicSearchSource.values) s];
+      }
+      final ordered = <MusicSearchSource>[];
+      final pref = MusicSources.resolve(
+        enabledIds: widget.state.homeRecEnabledIds,
+        orderIds: widget.state.homeRecOrderIds,
+      ).order;
+      for (final p in pref) {
+        final s = MusicSearchSource.tryOfPlatform(p);
+        if (s != null && !ordered.contains(s)) ordered.add(s);
+      }
+      for (final s in MusicSearchSource.values) {
+        if (!ordered.contains(s)) ordered.add(s);
+      }
+      return ordered;
+    }(),
     _PlatformPick(:final source) => <MusicSearchSource>[source],
     _BiliPick() => const <MusicSearchSource>[],
   };
@@ -965,9 +986,11 @@ class MusicSearchViewState extends State<MusicSearchView> {
       final books = [for (final s in songs) musicBook(s)];
       widget.state.setMusicSeed(books);
       widget.state.adoptMany(books);
-      widget.state.queue.setList(<QueueItem>[
-        for (final b in books) QueueItem(b.id, 1),
-      ], startAt: songs.indexOf(song), shuffle: false);
+      widget.state.queue.setList(
+        <QueueItem>[for (final b in books) QueueItem(b.id, 1)],
+        startAt: songs.indexOf(song),
+        shuffle: false,
+      );
       await widget.onOpenBook(book.id);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -978,34 +1001,39 @@ class MusicSearchViewState extends State<MusicSearchView> {
   Widget build(BuildContext context) {
     final dark = iosIsDark(context);
     final tracking = iosTracking(context);
-    final page = Scaffold(
-      // 整页底色自己铺：外层 _overlaySlot 那层是透明的，靠它透下去的
-      // 会是首页封面（听书页当初就踩过这个坑，见 SearchView 顶注释）。
-      backgroundColor: MeiloSkin.page(dark),
-      body: SafeArea(
-        bottom: false,
-        child: CustomScrollView(
-          controller: _scroll,
-          // 顶部允许 iOS 橡皮筋下拉（驱动 CupertinoSliverRefreshControl），
-          // 底部夹住越界避免单次大甩把「加载更多」甩到视口外。
-          physics: const _SearchBouncingPhysics(
-            parent: AlwaysScrollableScrollPhysics(),
-          ),
-          slivers: <Widget>[
-            SliverPersistentHeader(
-              pinned: true,
-              delegate: IosTopBarDelegate(
-                progress: _progress,
-                // 折叠后才需要名字：写死「搜索」会和下面 34sp 大标题撞名。
-                title: _keyword.isEmpty ? null : _keyword,
-                dark: dark,
-                actions: <Widget>[_closeButton(dark)],
-              ),
+    final page = DecoratedBox(
+      // 画布与全站同源（纯色 / 渐变 / 封面取色），Scaffold 自己透明 ——
+      // 外层 _overlaySlot 是透明的，靠它透下去的会是首页封面。
+      decoration: MeiloSkin.pageDecoration(dark),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          bottom: false,
+          child: CustomScrollView(
+            controller: _scroll,
+            // 顶部允许 iOS 橡皮筋下拉（驱动 CupertinoSliverRefreshControl），
+            // 底部夹住越界避免单次大甩把「加载更多」甩到视口外。
+            physics: const _SearchBouncingPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
             ),
-            CupertinoSliverRefreshControl(onRefresh: _run),
-            SliverToBoxAdapter(child: _header(dark, tracking)),
-            ..._bodySlivers(dark, tracking),
-          ],
+            slivers: <Widget>[
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: IosTopBarDelegate(
+                  progress: _progress,
+                  // 折叠后才需要名字：写死「搜索」会和下面 34sp 大标题撞名。
+                  title: _keyword.isEmpty ? null : _keyword,
+                  dark: dark,
+                  actions: <Widget>[_closeButton(dark)],
+                  // 顶栏底衬取画布顶端色：滚起来不会出现一条色带。
+                  backgroundColor: MeiloSkin.pageTop(dark),
+                ),
+              ),
+              CupertinoSliverRefreshControl(onRefresh: _run),
+              SliverToBoxAdapter(child: _header(dark, tracking)),
+              ..._bodySlivers(dark, tracking),
+            ],
+          ),
         ),
       ),
     );
@@ -1046,10 +1074,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
           builder: (context, p, child) => Opacity(
             key: const ValueKey<String>('search-large-title'),
             opacity: (1.0 - p * 1.45).clamp(0.0, 1.0),
-            child: IgnorePointer(
-              ignoring: p > 0.45,
-              child: child,
-            ),
+            child: IgnorePointer(ignoring: p > 0.45, child: child),
           ),
           child: const IosLargeTitle('搜索'),
         ),
@@ -1065,13 +1090,14 @@ class MusicSearchViewState extends State<MusicSearchView> {
             focusNode: _focusNode,
             // 带词进来（歌手气泡 / 题材入口）或落在听书面时结果就是用户要看的，
             // 别把键盘怼上来盖住半屏；从底部搜索入口 fresh 打开才自动聚焦。
-            autofocus: (widget.initialQuery?.trim().isEmpty ?? true) &&
+            autofocus:
+                (widget.initialQuery?.trim().isEmpty ?? true) &&
                 !widget.initialBookSurface,
             placeholder: _surface == _Surface.book
                 ? '搜书名、演播者'
                 : (_scope == _SearchScope.library
-                    ? '在音乐库中搜索'
-                    : '艺人、歌曲、歌词以及更多内容'),
+                      ? '在音乐库中搜索'
+                      : '艺人、歌曲、歌词以及更多内容'),
             textStyle: MeiloType.body(tracking),
             placeholderStyle: MeiloType.subheadline(tracking),
             iconColor: MeiloSkin.faint(dark),
@@ -1136,8 +1162,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
             ),
           ),
         // 平台药丸只在音乐面有意义：听书面下没有任何一家在生效，摆着只是噪音。
-        if (_surface == _Surface.music &&
-            _scope == _SearchScope.online) _sourceStrip(dark, tracking),
+        if (_surface == _Surface.music && _scope == _SearchScope.online)
+          _sourceStrip(dark, tracking),
       ],
     );
   }
@@ -1238,7 +1264,11 @@ class MusicSearchViewState extends State<MusicSearchView> {
         key: const ValueKey('music-search-scope'),
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          pill('全网', _SearchScope.online, const ValueKey('search-scope-online')),
+          pill(
+            '全网',
+            _SearchScope.online,
+            const ValueKey('search-scope-online'),
+          ),
           const SizedBox(width: 8),
           pill(
             '音乐库',
@@ -1337,6 +1367,25 @@ class MusicSearchViewState extends State<MusicSearchView> {
     _ => false,
   };
 
+  /// 空态 / 报错态统一让出常驻底栏。
+  ///
+  /// [IosEmpty] 自己是在剩余空间里居中的，底部不垫这一截时，它下面那颗「重试」
+  /// 会正好落进玻璃簇的覆盖带里 —— 看着在，手指点下去却先被玻璃拦住。
+  /// 高度口径与列表末尾完全一致（实测栏高 + 14dp 呼吸缝，见
+  /// [calculateBottomInset]），不另写常量，也不叠加第二份。
+  Widget _aboveDock(Widget child) {
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: calculateBottomInset(
+          context,
+          hasActiveTrack: widget.state.hasActiveTrack,
+          measured: widget.state.bottomClusterHeight,
+        ),
+      ),
+      child: child,
+    );
+  }
+
   List<Widget> _bodySlivers(bool dark, double tracking) {
     // 听书面：整段结果让给宿主，这一页只负责「框和标题不重建」。
     final surface = widget.bookSurface;
@@ -1345,7 +1394,13 @@ class MusicSearchViewState extends State<MusicSearchView> {
         SliverToBoxAdapter(child: surface(context, _keyword, _pickQuery)),
         SliverToBoxAdapter(
           child: SizedBox(
-            height: 120 + MediaQuery.viewPaddingOf(context).bottom,
+            height:
+                calculateBottomInset(
+                  context,
+                  hasActiveTrack: widget.state.hasActiveTrack,
+                  measured: widget.state.bottomClusterHeight,
+                ) +
+                24,
           ),
         ),
       ];
@@ -1387,7 +1442,13 @@ class MusicSearchViewState extends State<MusicSearchView> {
           ...bili,
           SliverToBoxAdapter(
             child: SizedBox(
-              height: 120 + MediaQuery.viewPaddingOf(context).bottom,
+              height:
+                  calculateBottomInset(
+                    context,
+                    hasActiveTrack: widget.state.hasActiveTrack,
+                    measured: widget.state.bottomClusterHeight,
+                  ) +
+                  24,
             ),
           ),
         ];
@@ -1395,18 +1456,23 @@ class MusicSearchViewState extends State<MusicSearchView> {
       return <Widget>[
         SliverFillRemaining(
           hasScrollBody: false,
-          child: IosEmpty(
-            icon: _error != null ? AppIcons.cloudOff : AppIcons.search,
-            title: _error ?? '没有找到「$_keyword」',
-            message: _error == null ? '换个歌名、艺术家，或少打一个字' : null,
-            action: SurfaceChip(
-              label: '重试',
-              dark: dark,
-              onTap: _run,
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-              labelStyle: MeiloType.footnote(tracking).copyWith(
-                color: MeiloSkin.text(dark),
-                fontWeight: FontWeight.w600,
+          child: _aboveDock(
+            IosEmpty(
+              icon: _error != null ? AppIcons.cloudOff : AppIcons.search,
+              title: _error ?? '没有找到「$_keyword」',
+              message: _error == null ? '换个歌名、艺术家，或少打一个字' : null,
+              action: SurfaceChip(
+                label: '重试',
+                dark: dark,
+                onTap: _run,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 8,
+                ),
+                labelStyle: MeiloType.footnote(tracking).copyWith(
+                  color: MeiloSkin.text(dark),
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ),
@@ -1442,7 +1508,11 @@ class MusicSearchViewState extends State<MusicSearchView> {
               if (index == 0 && top != null) {
                 return _topResultRow(top, dark, tracking);
               }
-              return _row(listed[index - (top == null ? 0 : 1)], dark, tracking);
+              return _row(
+                listed[index - (top == null ? 0 : 1)],
+                dark,
+                tracking,
+              );
             },
           ),
         ),
@@ -1475,7 +1545,15 @@ class MusicSearchViewState extends State<MusicSearchView> {
         ),
       ..._biliSlivers(dark, tracking),
       SliverToBoxAdapter(
-        child: SizedBox(height: 120 + MediaQuery.viewPaddingOf(context).bottom),
+        child: SizedBox(
+          height:
+              calculateBottomInset(
+                context,
+                hasActiveTrack: widget.state.hasActiveTrack,
+                measured: widget.state.bottomClusterHeight,
+              ) +
+              24,
+        ),
       ),
     ];
   }
@@ -1491,12 +1569,14 @@ class MusicSearchViewState extends State<MusicSearchView> {
       return <Widget>[
         SliverFillRemaining(
           hasScrollBody: false,
-          child: IosEmpty(
-            icon: AppIcons.library,
-            title: '搜收藏歌曲、自建歌单、本地音乐与收藏夹',
-            message: total > 0
-                ? '搜收藏歌曲、自建歌单、本地音乐与收藏夹 · 库内共 $total 项'
-                : '搜收藏歌曲、自建歌单、本地音乐与收藏夹',
+          child: _aboveDock(
+            IosEmpty(
+              icon: AppIcons.library,
+              title: '搜收藏歌曲、自建歌单、本地音乐与收藏夹',
+              message: total > 0
+                  ? '搜收藏歌曲、自建歌单、本地音乐与收藏夹 · 库内共 $total 项'
+                  : '搜收藏歌曲、自建歌单、本地音乐与收藏夹',
+            ),
           ),
         ),
       ];
@@ -1506,22 +1586,27 @@ class MusicSearchViewState extends State<MusicSearchView> {
       return <Widget>[
         SliverFillRemaining(
           hasScrollBody: false,
-          child: IosEmpty(
-            icon: AppIcons.magnifierOff,
-            title: '音乐库里没有找到「$kw」',
-            message: '试试切回「全网」搜索',
-            action: SurfaceChip(
-              key: const ValueKey('search-switch-online-btn'),
-              label: '切到全网搜索',
-              dark: dark,
-              onTap: () {
-                _controller.text = kw;
-                _pickScope(_SearchScope.online);
-              },
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-              labelStyle: MeiloType.footnote(tracking).copyWith(
-                color: MeiloSkin.text(dark),
-                fontWeight: FontWeight.w600,
+          child: _aboveDock(
+            IosEmpty(
+              icon: AppIcons.magnifierOff,
+              title: '音乐库里没有找到「$kw」',
+              message: '试试切回「全网」搜索',
+              action: SurfaceChip(
+                key: const ValueKey('search-switch-online-btn'),
+                label: '切到全网搜索',
+                dark: dark,
+                onTap: () {
+                  _controller.text = kw;
+                  _pickScope(_SearchScope.online);
+                },
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 8,
+                ),
+                labelStyle: MeiloType.footnote(tracking).copyWith(
+                  color: MeiloSkin.text(dark),
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ),
@@ -1543,7 +1628,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
                   IosListRow(
                     key: ValueKey('library-song-${book.id}'),
                     leading: PlayingCoverOverlay(
-                      isActive: isActiveMusicTrack(widget.state, bookId: book.id),
+                      isActive: isActiveMusicTrack(
+                        widget.state,
+                        bookId: book.id,
+                      ),
                       playing: widget.state.playing,
                       borderRadius: MeiloSkin.radiusRowCover,
                       child: CoverArt(
@@ -1651,7 +1739,9 @@ class MusicSearchViewState extends State<MusicSearchView> {
                     leading: CoverArt(
                       url: entry.cover,
                       size: 44,
-                      radius: entry.kind == LibraryKind.artist ? 22 : MeiloSkin.radiusRowCover,
+                      radius: entry.kind == LibraryKind.artist
+                          ? 22
+                          : MeiloSkin.radiusRowCover,
                     ),
                     title: entry.name.isEmpty
                         ? '未命名${_libraryKindLabel(entry.kind)}'
@@ -1679,7 +1769,15 @@ class MusicSearchViewState extends State<MusicSearchView> {
 
     slivers.add(
       SliverToBoxAdapter(
-        child: SizedBox(height: 120 + MediaQuery.viewPaddingOf(context).bottom),
+        child: SizedBox(
+          height:
+              calculateBottomInset(
+                context,
+                hasActiveTrack: widget.state.hasActiveTrack,
+                measured: widget.state.bottomClusterHeight,
+              ) +
+              24,
+        ),
       ),
     );
     return slivers;
@@ -1753,7 +1851,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
     // 歌手要开 ArtistPage（头像 / 别名 / 专辑 / 全部歌曲），不是 MusicPlaylist
     // 详情；走 onOpenPlaylist(kind: 'artist') 会掉进一个拿不到曲目的破页面。
     if (entry.kind == LibraryKind.artist && widget.onOpenArtist != null) {
-      final src = MusicSearchSource.tryOfId(entry.sourceId) ??
+      final src =
+          MusicSearchSource.tryOfId(entry.sourceId) ??
           MusicSearchSource.netease;
       widget.onOpenArtist!(
         MusicSearchRow(
@@ -1774,7 +1873,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
       name: entry.name,
       cover: entry.cover,
       trackCount: entry.trackCount,
-      source: MusicSearchSource.tryOfId(entry.sourceId)?.platform ??
+      source:
+          MusicSearchSource.tryOfId(entry.sourceId)?.platform ??
           MusicPlatform.netease,
       kind: entry.kind == LibraryKind.album
           ? 'album'
@@ -1838,18 +1938,23 @@ class MusicSearchViewState extends State<MusicSearchView> {
       return <Widget>[
         SliverFillRemaining(
           hasScrollBody: false,
-          child: IosEmpty(
-            icon: AppIcons.cloudOff,
-            title: _biliError!,
-            message: '换个关键词再问一次',
-            action: SurfaceChip(
-              label: '重试',
-              dark: dark,
-              onTap: () => _runBili(_keyword),
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-              labelStyle: MeiloType.footnote(tracking).copyWith(
-                color: MeiloSkin.text(dark),
-                fontWeight: FontWeight.w600,
+          child: _aboveDock(
+            IosEmpty(
+              icon: AppIcons.cloudOff,
+              title: _biliError!,
+              message: '换个关键词再问一次',
+              action: SurfaceChip(
+                label: '重试',
+                dark: dark,
+                onTap: () => _runBili(_keyword),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 8,
+                ),
+                labelStyle: MeiloType.footnote(tracking).copyWith(
+                  color: MeiloSkin.text(dark),
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ),
@@ -1861,10 +1966,12 @@ class MusicSearchViewState extends State<MusicSearchView> {
       return <Widget>[
         SliverFillRemaining(
           hasScrollBody: false,
-          child: IosEmpty(
-            icon: AppIcons.search,
-            title: '没有找到「$_keyword」',
-            message: 'B站只回视频',
+          child: _aboveDock(
+            IosEmpty(
+              icon: AppIcons.search,
+              title: '没有找到「$_keyword」',
+              message: 'B站只回视频',
+            ),
           ),
         ),
       ];
@@ -1889,7 +1996,15 @@ class MusicSearchViewState extends State<MusicSearchView> {
       ),
       ...bili,
       SliverToBoxAdapter(
-        child: SizedBox(height: 120 + MediaQuery.viewPaddingOf(context).bottom),
+        child: SizedBox(
+          height:
+              calculateBottomInset(
+                context,
+                hasActiveTrack: widget.state.hasActiveTrack,
+                measured: widget.state.bottomClusterHeight,
+              ) +
+              24,
+        ),
       ),
     ];
   }
@@ -2009,16 +2124,26 @@ class MusicSearchViewState extends State<MusicSearchView> {
   }
 
   Widget _biliRow(RemoteBook book, bool dark, double tracking) {
+    // 与 _songRow / _topResultRow 同一口径：这一行的「正在播放」指示灯要跟着
+    // 播放状态变，套一层 ListenableBuilder 才能就地刷新，不用整页 setState。
+    return ListenableBuilder(
+      listenable: widget.state,
+      builder: (context, _) => _biliRowContent(book, dark, tracking),
+    );
+  }
+
+  Widget _biliRowContent(RemoteBook book, bool dark, double tracking) {
     final bits = <String>[
-      if (book.trackSeconds > 0)
-        BookMeta.formatDuration(book.trackSeconds),
+      if (book.trackSeconds > 0) BookMeta.formatDuration(book.trackSeconds),
       if (book.artist.trim().isNotEmpty) book.artist,
       if (book.publishedAt > 0) _ymd(book.publishedAt),
       if (book.heat > 0) '${_wan(book.heat)}播放',
     ];
     return IosListRow(
       leading: PlayingCoverOverlay(
-        isActive: isActiveMusicTrack(widget.state, bookId: book.id),
+        // 比的是「本地书 id」（v+aid），不是源站 id：state.bookId 存的是前者，
+        // 拿 book.id 去比永远不会命中，这一行的均衡器条于是从不亮。
+        isActive: isActiveMusicTrack(widget.state, bookId: book.localId),
         playing: widget.state.playing,
         borderRadius: MeiloSkin.radiusRowCover,
         child: CoverArt(
@@ -2032,11 +2157,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
       // 正在拉分 P / 入库的那一行挂转圈，其它行照旧画箭头。
       trailing: _openingBiliId == book.id
           ? const CupertinoActivityIndicator(radius: 8)
-          : Icon(
-              AppIcons.chevronRight,
-              size: 18,
-              color: MeiloSkin.faint(dark),
-            ),
+          : Icon(AppIcons.chevronRight, size: 18, color: MeiloSkin.faint(dark)),
       enabled: !_biliBusy,
       onTap: () => _openBili(book),
     );
@@ -2143,8 +2264,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
                 right: 0,
                 bottom: 0,
                 child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 3,
+                    vertical: 1,
+                  ),
                   decoration: const BoxDecoration(
                     color: Color(0x99000000),
                     borderRadius: BorderRadius.only(
@@ -2172,13 +2295,12 @@ class MusicSearchViewState extends State<MusicSearchView> {
         subtitleWidget: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Flexible(
-              child: Text(
-                '歌曲 · ',
-                overflow: TextOverflow.ellipsis,
-                style: MeiloType.footnote(tracking)
-                    .copyWith(color: MeiloSkin.sub(dark)),
-              ),
+            // 「歌曲 · 」是固定前缀，不参与争空间：套 Flexible 会让它在窄屏上
+            // 被压成「歌…」或者把整段副标题挤成两行，只留歌手那一段可伸缩。
+            Text(
+              '歌曲 · ',
+              style: MeiloType.footnote(tracking)
+                  .copyWith(color: MeiloSkin.sub(dark)),
             ),
             Flexible(
               child: Text(
@@ -2275,56 +2397,55 @@ class MusicSearchViewState extends State<MusicSearchView> {
         : (row.song?.cover.isNotEmpty == true ? row.song!.cover : '');
     final Widget rowWidget = Builder(
       builder: (rowContext) => IosListRow(
-      leading: _songCover(
-        cover,
-        row.source,
-        active: isActiveMusicTrack(
-          widget.state,
-          song: row.song,
-          bookId: row.song == null ? 'music:${row.id}' : null,
+        leading: _songCover(
+          cover,
+          row.source,
+          active: isActiveMusicTrack(
+            widget.state,
+            song: row.song,
+            bookId: row.song == null ? 'music:${row.id}' : null,
+          ),
         ),
-      ),
-      title: row.title,
-      subtitle: subtitle.isEmpty ? null : subtitle,
-      subtitleMaxLines: 1,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          _songTrailing(row, dark, tracking),
-          if (row.song != null)
-            Builder(
-              builder: (ctx) => Pressable(
-                key: ValueKey('search-song-menu-${row.id}'),
-                onTap: () => _showSongContextMenu(ctx, row),
-                builder: (context, pressed) => Padding(
-                  padding: const EdgeInsets.only(left: 8),
-                  child: Icon(
-                    AppIcons.more,
-                    size: 18,
-                    color: MeiloSkin.faint(dark).withValues(
-                      alpha: pressed ? 1 : 0.7,
+        title: row.title,
+        subtitle: subtitle.isEmpty ? null : subtitle,
+        subtitleMaxLines: 1,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            _songTrailing(row, dark, tracking),
+            if (row.song != null)
+              Builder(
+                builder: (ctx) => Pressable(
+                  key: ValueKey('search-song-menu-${row.id}'),
+                  onTap: () => _showSongContextMenu(ctx, row),
+                  builder: (context, pressed) => Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Icon(
+                      AppIcons.more,
+                      size: 18,
+                      color: MeiloSkin.faint(dark)
+                          .withValues(alpha: pressed ? 1 : 0.7),
                     ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
+        enabled: !_busy,
+        onTap: () {
+          if (row.playable) {
+            _play(row);
+            return;
+          }
+          // 咪咕的播放口要 sign，匿名拿不到 —— 点下去只能如实说一句。
+          _notify('这一行没有试听地址');
+        },
+        // 行级 Builder 的 context 才是这一行的 render box；用 State.context
+        // 会以整屏为锚，菜单贴不到被长按的那行。
+        onLongPress: row.song == null
+            ? null
+            : () => _showSongContextMenu(rowContext, row),
       ),
-      enabled: !_busy,
-      onTap: () {
-        if (row.playable) {
-          _play(row);
-          return;
-        }
-        // 咪咕的播放口要 sign，匿名拿不到 —— 点下去只能如实说一句。
-        _notify('这一行没有试听地址');
-      },
-      // 行级 Builder 的 context 才是这一行的 render box；用 State.context
-      // 会以整屏为锚，菜单贴不到被长按的那行。
-      onLongPress: row.song == null
-          ? null
-          : () => _showSongContextMenu(rowContext, row),
-    ),
     );
     return _songWithSwipeActions(row, rowWidget, dark, tracking);
   }
@@ -2619,8 +2740,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
               spacing: 8,
               runSpacing: 8,
               children: <Widget>[
-                for (final q in _history)
-                  _historyChip(q, dark, tracking),
+                for (final q in _history) _historyChip(q, dark, tracking),
               ],
             ),
           ),
@@ -2633,10 +2753,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
             padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
             child: Text(
               '浏览分类',
-              style: MeiloType.footnote(tracking).copyWith(
-                color: MeiloSkin.sub(dark),
-                letterSpacing: 0.4,
-              ),
+              style: MeiloType.footnote(tracking)
+                  .copyWith(color: MeiloSkin.sub(dark), letterSpacing: 0.4),
             ),
           ),
         ),
@@ -2645,7 +2763,17 @@ class MusicSearchViewState extends State<MusicSearchView> {
           onTap: _pickQuery,
         ),
       ],
-      const SliverToBoxAdapter(child: SizedBox(height: 120)),
+      SliverToBoxAdapter(
+        child: SizedBox(
+          height:
+              calculateBottomInset(
+                context,
+                hasActiveTrack: widget.state.hasActiveTrack,
+                measured: widget.state.bottomClusterHeight,
+              ) +
+              24,
+        ),
+      ),
     ];
   }
 
@@ -2658,10 +2786,9 @@ class MusicSearchViewState extends State<MusicSearchView> {
           label: word,
           dark: dark,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-          labelStyle: MeiloType.footnote(tracking).copyWith(
-            color: MeiloSkin.text(dark),
-            fontWeight: FontWeight.w500,
-          ),
+          labelStyle: MeiloType.footnote(
+            tracking,
+          ).copyWith(color: MeiloSkin.text(dark), fontWeight: FontWeight.w500),
           onTap: () => _pickQuery(word),
         ),
         Semantics(
@@ -2733,10 +2860,3 @@ class _SearchBouncingPhysics extends BouncingScrollPhysics {
     return super.applyBoundaryConditions(position, value);
   }
 }
-
-
-
-
-
-
-

@@ -323,6 +323,12 @@ class LibraryPinsStore {
   /// 再多就把下面的「最近添加」挤出首屏。
   static const int maxPins = 6;
 
+  /// 置顶列表的「版本号」：任何一次落盘成功都 +1。
+  ///
+  /// 置顶可以在歌手页 / 专辑页 / 二级页发生，而首页是长驻的一页 ——
+  /// 没有这条通知，从歌手页置顶完切回首页，看到的还是置顶前那一屏。
+  static final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
   static Future<void>? _pending;
 
   static Future<T> _serialized<T>(Future<T> Function() action) {
@@ -414,6 +420,7 @@ class LibraryPinsStore {
   static Future<void> clear() => _serialized(() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(prefsKey);
+    revision.value++;
   });
 
   static Future<void> _save(List<LibraryPin> list) async {
@@ -421,6 +428,7 @@ class LibraryPinsStore {
     final values = <String>[for (final p in list) jsonEncode(p.toJson())];
     final saved = await prefs.setStringList(prefsKey, values);
     if (!saved) throw StateError('置顶保存失败');
+    revision.value++;
   }
 }
 
@@ -543,6 +551,154 @@ class LibraryStore {
   static Future<bool> contains(LibraryEntry entry) async {
     final list = await load();
     return list.any((e) => e.key == entry.key);
+  }
+
+  /// 歌手名的跨平台规范化：去首尾空白、压掉中间的连续空白、统一小写。
+  ///
+  /// 同一位歌手在不同平台/不同批次里带回来的名字并不一致（「周杰伦」/
+  /// 「周杰伦 」/「Jay Chou」），收藏时又在「回忆页 / 专辑页 / 搜索结果」
+  /// 三条路上各存一份 —— 不归一化，音乐库里就会出现好几张同一个人的卡。
+  static String normalizeArtistName(String name) =>
+      name.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+
+  /// 收藏里是否已经有这位歌手（跨平台按名字认，而不只是 [LibraryEntry.key]）。
+  static Future<bool> containsArtist(LibraryEntry entry) async {
+    final list = await load();
+    if (list.any((e) => e.key == entry.key)) return true;
+    if (entry.kind != LibraryKind.artist) return false;
+    final name = normalizeArtistName(entry.name);
+    if (name.isEmpty) return false;
+    return list.any(
+      (e) =>
+          e.kind == LibraryKind.artist &&
+          normalizeArtistName(e.name) == name,
+    );
+  }
+
+  /// 歌手收藏 / 取消收藏，跨平台按「同一个人」算。
+  ///
+  /// 命中（精确 key 或同名歌手）就把他所有平台的记录一起删掉并返回 false；
+  /// 没命中就把 [entry] 当成规范条目插到最前。删除走 key 集合而不是逐个
+  /// remove-at：同名记录可能有好几条，逐个删会错过后面那些。
+  static Future<bool> toggleArtist(LibraryEntry entry) => _serialized(() async {
+    final list = await _load(forMutation: true);
+    final hits = list.where((e) => _artistMatches(e, entry)).toList(
+      growable: false,
+    );
+    if (hits.isNotEmpty) {
+      final keys = <String>{for (final e in hits) e.key};
+      list.removeWhere((e) => keys.contains(e.key));
+      await _save(list);
+      revision.value++;
+      return false;
+    }
+    list.insert(0, entry);
+    await _save(list);
+    revision.value++;
+    return true;
+  });
+
+  /// 把一条「合成 id / 旧平台」的歌手收藏就地升级成规范条目。
+  ///
+  /// 歌手页/回忆页有时只能先拿合成 id 收藏（`replay:<名字>`、`album:<id>`），
+  /// 真实 id 要等源站回话。等真 id 到手，收藏里那条同名记录应当**原地**换掉，
+  /// 而不是并存成两张卡：收藏时间/顺序、封面、别名都以旧记录为底，缺什么补什么。
+  static Future<void> upgradeArtistEntry(LibraryEntry canonical) =>
+      _serialized(() async {
+        if (canonical.kind != LibraryKind.artist) return;
+        if (canonical.id.isEmpty || isSyntheticArtistId(canonical.id)) return;
+        final list = await _load(forMutation: true);
+        final name = normalizeArtistName(canonical.name);
+        final index = list.indexWhere(
+          (e) => e.kind == LibraryKind.artist && _artistMatches(e, canonical),
+        );
+        if (index < 0) return;
+        final old = list[index];
+        // 已经是规范条目本身、元数据也不缺、且收藏里没有同名重复记录：
+        // 什么都不用做（别白白多写一次盘）。以前这里只看 key，于是「老记录
+        // 名字是空的」这种情况会被提前 return 掉，空名/无封面永远补不上。
+        final needsBackfill =
+            old.name.isEmpty ||
+            (canonical.cover.isNotEmpty && old.cover.isEmpty) ||
+            (canonical.artist.isNotEmpty && old.artist.isEmpty) ||
+            (canonical.aliases.isNotEmpty && old.aliases.isEmpty) ||
+            (canonical.quality.isNotEmpty && old.quality.isEmpty) ||
+            (canonical.trackCount > 0 && old.trackCount <= 0);
+        final hasDuplicateName =
+            name.isNotEmpty &&
+            list.any(
+              (e) =>
+                  e.key != old.key &&
+                  e.kind == LibraryKind.artist &&
+                  normalizeArtistName(e.name) == name,
+            );
+        if (old.key == canonical.key &&
+            !isSyntheticArtistId(old.id) &&
+            !needsBackfill &&
+            !hasDuplicateName) {
+          return;
+        }
+        list[index] = LibraryEntry(
+          kind: LibraryKind.artist,
+          sourceId: canonical.sourceId,
+          id: canonical.id,
+          name: canonical.name.isNotEmpty ? canonical.name : old.name,
+          cover: canonical.cover.isNotEmpty ? canonical.cover : old.cover,
+          artist: canonical.artist.isNotEmpty ? canonical.artist : old.artist,
+          // 日期是「什么时候收的」：以旧记录为准，升级不该让它跳到今天。
+          date: old.date.isNotEmpty ? old.date : canonical.date,
+          trackCount: canonical.trackCount > 0
+              ? canonical.trackCount
+              : old.trackCount,
+          aliases: canonical.aliases.isNotEmpty
+              ? canonical.aliases
+              : old.aliases,
+          quality: canonical.quality.isNotEmpty
+              ? canonical.quality
+              : old.quality,
+        );
+        // 升级后同一个人只留一条：其余的合成/旧平台同名记录一起清掉。
+        final keepKey = list[index].key;
+        for (var i = list.length - 1; i >= 0; i--) {
+          if (i == index) continue;
+          final e = list[i];
+          final sameName =
+              e.kind == LibraryKind.artist &&
+              name.isNotEmpty &&
+              normalizeArtistName(e.name) == name;
+          if (e.key != keepKey && !sameName) continue;
+          list.removeAt(i);
+        }
+        await _save(list);
+        revision.value++;
+      });
+
+  /// 合成歌手 id：`replay:<名字>` / `album:<id>` 这类「先占个位」的收藏，
+  /// 不是源站真 id。升级用，也用于判断一条记录还需不需要换。
+  static bool isSyntheticArtistId(String id) {
+    final raw = id.trim();
+    if (raw.isEmpty) return true;
+    final lower = raw.toLowerCase();
+    for (final prefix in const <String>[
+      'replay:',
+      'album:',
+      'song:',
+      'artist:',
+    ]) {
+      if (lower.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  /// 一条已存记录能不能算「同一位歌手」：精确 key，或同为歌手且同名。
+  static bool _artistMatches(LibraryEntry stored, LibraryEntry wanted) {
+    if (stored.key == wanted.key) return true;
+    if (stored.kind != LibraryKind.artist || wanted.kind != LibraryKind.artist) {
+      return false;
+    }
+    final name = normalizeArtistName(wanted.name);
+    if (name.isEmpty) return false;
+    return normalizeArtistName(stored.name) == name;
   }
 
   /// 收藏 / 取消收藏；返回操作后是否处于「已收藏」。

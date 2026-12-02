@@ -92,7 +92,11 @@ class SnapScrollPhysics extends ScrollPhysics {
 /// 横滑卡排：松手后按「卡宽 + 间距」吸附到整卡位（对应源码
 /// `rememberSnapFlingBehavior(SnapPosition.Start)`）。首页的继续聆听/每日推荐/
 /// 热门歌单、发现页的题材行与榜单行、歌手页的专辑条共用这一份。
-class SnapRow extends StatelessWidget {
+///
+/// 做成 [StatefulWidget] 只为一件事：控制器必须跟这张表同生共死。以前每次
+/// build 都新建一个 [ScrollController]，父级一重建（播放进度、主题切换）滚动
+/// 位置就归零，旧的那个还没人释放。
+class SnapRow extends StatefulWidget {
   const SnapRow({
     super.key,
     required this.height,
@@ -123,18 +127,33 @@ class SnapRow extends StatelessWidget {
   final ScrollPhysics physics;
 
   @override
+  State<SnapRow> createState() => _SnapRowState();
+}
+
+class _SnapRowState extends State<SnapRow> {
+  // keepScrollOffset:false —— 换 Tab / 重建后从第一张完整开始。
+  late final ScrollController _controller = ScrollController(
+    keepScrollOffset: false,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: height,
-      // keepScrollOffset:false —— 换 Tab / 重建后从第一张完整开始。
+      height: widget.height,
       child: ListView.separated(
-        controller: ScrollController(keepScrollOffset: false),
+        controller: _controller,
         scrollDirection: Axis.horizontal,
-        padding: padding,
-        physics: SnapScrollPhysics(step: step, parent: physics),
-        itemCount: itemCount,
-        separatorBuilder: (_, _) => SizedBox(width: spacing),
-        itemBuilder: itemBuilder,
+        padding: widget.padding,
+        physics: SnapScrollPhysics(step: widget.step, parent: widget.physics),
+        itemCount: widget.itemCount,
+        separatorBuilder: (_, _) => SizedBox(width: widget.spacing),
+        itemBuilder: widget.itemBuilder,
       ),
     );
   }

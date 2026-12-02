@@ -195,6 +195,7 @@ class ArtistDetailService {
     this.similarFetcher,
     this.sortedSongsFetcher,
     this.artistFinder,
+    this.preferredSources,
   })  : _client =
             client ??
             (HttpClient()..connectionTimeout = const Duration(seconds: 8)),
@@ -247,6 +248,10 @@ class ArtistDetailService {
     MusicSearchSource target,
   )?
   artistFinder;
+
+  /// 按名字兜底找歌手时的用户首选平台顺序（来自首页账号排序）；为空时按
+  /// 「原平台 → [switchableSources]」依次回退，不再写死酷狗。
+  List<MusicSearchSource>? preferredSources;
 
   /// 再取一页这位艺术家的曲目。没有分页口的平台回空表，界面据此收起那行键。
   Future<List<MusicSong>> more(ArtistProfile profile, {required int offset}) {
@@ -480,30 +485,87 @@ class ArtistDetailService {
       id.startsWith('album:') || id.startsWith('replay:');
 
   Future<ArtistDetail> load(MusicSearchRow row) async {
-    // QQ 只有 smartbox 给的 singerMid，没有别的匿名入口 —— 直接问
-    // GetSingerSongList，别绕去酷狗（会撞到同名错人）。mid 缺失时按名字找人。
+    final direct = await _tryLoadDirect(row);
+    if (direct != null) return direct;
+    // 合成 id（album:/replay:）、缺 singerMid 的 QQ 入口或无匿名歌手口的源：
+    // 不再固定写死酷狗，改为按「当前来源 → 用户首选平台顺序 → 其余可切换平台」
+    // 依次按名字查找并加载，任一家失败自动顺延。
+    return _resolveByNameOrThrow(row, preferredSources: preferredSources);
+  }
+
+  Future<ArtistDetail?> _tryLoadDirect(MusicSearchRow row) {
     if (row.source == MusicSearchSource.qq) {
-      return row.mid.isNotEmpty
-          ? _qq(row.mid, row)
-          : _kugouSingerByNameOrThrow(row.title);
+      return row.mid.isNotEmpty ? _qq(row.mid, row) : Future<ArtistDetail?>.value(null);
     }
     final id = row.id.trim();
-    final synthetic = _isSyntheticId(id);
-    if (row.source == MusicSearchSource.netease) {
-      // 合成 id（album:/replay:）或非数字 id 不能当 artist id 用，按名字兜底。
-      if (!synthetic && _isNumericId(id)) return _netease(id, row);
-      return _kugouSingerByNameOrThrow(row.title);
+    if (_isSyntheticId(id) || !_isNumericId(id)) {
+      return Future<ArtistDetail?>.value(null);
     }
-    if (row.source == MusicSearchSource.kugou) {
-      if (!synthetic && _isNumericId(id)) return _kugou(id, row);
-      return _kugouSingerByNameOrThrow(row.title);
+    return switch (row.source) {
+      MusicSearchSource.netease => _netease(id, row),
+      MusicSearchSource.kugou => _kugou(id, row),
+      MusicSearchSource.kuwo => _kuwo(id, row),
+      MusicSearchSource.qq || MusicSearchSource.migu =>
+        Future<ArtistDetail?>.value(null),
+    };
+  }
+
+  /// 计算按名字兜底时的平台尝试顺序：原平台最先，其次用户首选顺序，最后补齐其余平台。
+  static List<MusicSearchSource> fallbackOrderFor(
+    MusicSearchSource origin, {
+    List<MusicSearchSource>? preferredSources,
+  }) {
+    final ordered = <MusicSearchSource>[];
+    void addIfSupported(MusicSearchSource source) {
+      if (switchableSources.contains(source) && !ordered.contains(source)) {
+        ordered.add(source);
+      }
     }
-    if (row.source == MusicSearchSource.kuwo) {
-      if (!synthetic && _isNumericId(id)) return _kuwo(id, row);
-      return _kugouSingerByNameOrThrow(row.title);
+
+    addIfSupported(origin);
+    if (preferredSources != null) {
+      for (final s in preferredSources) {
+        addIfSupported(s);
+      }
     }
-    // 其余源本来就没有匿名口，按名字去酷狗找人。
-    return _kugouSingerByNameOrThrow(row.title);
+    for (final s in switchableSources) {
+      addIfSupported(s);
+    }
+    return ordered;
+  }
+
+  Future<ArtistDetail> _resolveByNameOrThrow(
+    MusicSearchRow row, {
+    List<MusicSearchSource>? preferredSources,
+  }) async {
+    final name = row.title.trim();
+    if (name.isEmpty) throw const ArtistUnavailable();
+    final order = fallbackOrderFor(
+      row.source,
+      preferredSources: preferredSources,
+    );
+    for (final candidate in order) {
+      try {
+        final hit = await findArtistOnSource(name, candidate);
+        if (hit == null) continue;
+        final merged = hit.cover.isEmpty && row.cover.isNotEmpty
+            ? MusicSearchRow(
+                kind: hit.kind,
+                source: hit.source,
+                id: hit.id,
+                mid: hit.mid,
+                title: hit.title.isEmpty ? name : hit.title,
+                subtitle: hit.subtitle,
+                cover: row.cover,
+              )
+            : hit;
+        final detail = await _tryLoadDirect(merged);
+        if (detail != null) return detail;
+      } catch (_) {
+        // 当前候选源查不到或接口异常，顺延尝试下一家。
+      }
+    }
+    throw const ArtistUnavailable();
   }
 
   /// 在 [target] 上按名字找同一个歌手，找不到回 null。
@@ -660,18 +722,9 @@ class ArtistDetailService {
   ) async {
     final hit = await findArtistOnSource(artistName, target);
     if (hit == null) throw const ArtistUnavailable();
-    return load(hit);
-  }
-
-  Future<ArtistDetail> _kugouSingerByNameOrThrow(String name) async {
-    final hit = await _kugouSingerByName(name);
-    if (hit == null) throw const ArtistUnavailable();
-    return _kugou(hit, MusicSearchRow(
-      kind: MusicSearchKind.artist,
-      source: MusicSearchSource.kugou,
-      id: hit,
-      title: name,
-    ));
+    final detail = await _tryLoadDirect(hit);
+    if (detail == null) throw const ArtistUnavailable();
+    return detail;
   }
 
   Future<ArtistDetail> _netease(String id, MusicSearchRow row) async {

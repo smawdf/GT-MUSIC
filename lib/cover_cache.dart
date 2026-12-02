@@ -94,6 +94,15 @@ class CoverCache {
     _misses.clear();
   }
 
+  /// 同步窥视「这个 url 是否已经有本地文件」。
+  ///
+  /// 只读内存表，不碰磁盘、不发起下载：给 `CoverArt` 在 build 里判断能不能
+  /// 先用本地图零延迟铺底。命中表只在 [pathFor] / [_fetch] 真正确认过文件后
+  /// 才写入，所以这里返回的路径基本可信；文件后来被清掉的情况由调用方的
+  /// `errorBuilder` 兜住。
+  static String? peekCachedPath(String url) =>
+      url.isEmpty ? null : _hits[url];
+
   /// Local playback should never wait for a missing notification cover.
   static Future<String?> cachedPathFor(String url) async {
     if (url.isEmpty) return null;
@@ -175,7 +184,11 @@ class CoverCache {
     final dir = file.parent;
     if (!await dir.exists()) await dir.create(recursive: true);
     // 上次播过这本书就直接复用，不再走网络。
-    if (await file.exists() && await file.length() > 1024) return file.path;
+    if (await file.exists() && await file.length() > 1024) {
+      // 让 [peekCachedPath] 立刻就能看到：封面渲染器靠它零延迟铺底。
+      _hits[url] = file.path;
+      return file.path;
+    }
 
     final tmp = File('${file.path}.part');
     try {

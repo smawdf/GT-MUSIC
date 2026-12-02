@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
@@ -103,6 +104,9 @@ class SurfaceActionButton extends StatelessWidget {
     final fill = onPressed == null
         ? MeiloSkin.faint(isDark)
         : (color ?? iosAccent(context));
+    // 前景跟着填充色走：强调色被换成浅色（比如亮黄/浅绿）时白字会糊在底上，
+    // MeiloAccent.content 会按亮度自动选黑或白。
+    final fg = MeiloAccent.content(fill);
     final glyph = icon;
     return Pressable(
       onTap: onPressed,
@@ -126,7 +130,7 @@ class SurfaceActionButton extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (glyph != null) ...[
-              Icon(glyph, size: 18, color: Colors.white),
+              Icon(glyph, size: 18, color: fg),
               const SizedBox(width: 8),
             ],
             // 强调钮的标签：字号走 MeiloType 的副标题档，字间距全局同一把尺子
@@ -134,7 +138,7 @@ class SurfaceActionButton extends StatelessWidget {
             Text(
               label,
               style: MeiloType.subheadline(iosTracking(context))
-                  .copyWith(fontWeight: FontWeight.w700, color: Colors.white),
+                  .copyWith(fontWeight: FontWeight.w700, color: fg),
             ),
           ],
         ),

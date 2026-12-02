@@ -608,4 +608,89 @@ void main() {
       );
     });
   });
+
+  group('动态兜底顺序（不再固定酷狗）', () {
+    test('fallbackOrderFor 优先原平台，再按首选顺序，最后补齐其余平台', () {
+      expect(
+        ArtistDetailService.fallbackOrderFor(
+          MusicSearchSource.netease,
+          preferredSources: const <MusicSearchSource>[
+            MusicSearchSource.qq,
+            MusicSearchSource.kugou,
+          ],
+        ),
+        orderedEquals(const <MusicSearchSource>[
+          MusicSearchSource.netease,
+          MusicSearchSource.qq,
+          MusicSearchSource.kugou,
+          MusicSearchSource.kuwo,
+        ]),
+      );
+      expect(
+        ArtistDetailService.fallbackOrderFor(
+          MusicSearchSource.migu,
+          preferredSources: const <MusicSearchSource>[
+            MusicSearchSource.qq,
+            MusicSearchSource.netease,
+          ],
+        ),
+        orderedEquals(const <MusicSearchSource>[
+          MusicSearchSource.qq,
+          MusicSearchSource.netease,
+          MusicSearchSource.kugou,
+          MusicSearchSource.kuwo,
+        ]),
+      );
+    });
+
+    test('合成 id 从网易云专辑进入时优先在网易云找人，不默认落到酷狗', () async {
+      final tried = <MusicSearchSource>[];
+      final http = _FakeHttp((uri) {
+        if (uri.path.contains('/api/artist/albums/6452')) {
+          return _ok(<String, Object?>{
+            'artist': <String, Object?>{
+              'id': 6452,
+              'name': '周杰伦',
+              'picUrl': 'https://p1.music.126.net/jay.jpg',
+              'musicSize': 100,
+              'albumSize': 15,
+            },
+            'hotAlbums': <Object?>[],
+          });
+        }
+        return _ok(const <String, Object?>{});
+      });
+      final svc = ArtistDetailService(
+        client: http,
+        songFetcher: (_) async => const <MusicSong>[],
+        preferredSources: const <MusicSearchSource>[
+          MusicSearchSource.qq,
+          MusicSearchSource.netease,
+        ],
+        artistFinder: (name, target) async {
+          tried.add(target);
+          if (target == MusicSearchSource.netease) {
+            return const MusicSearchRow(
+              kind: MusicSearchKind.artist,
+              source: MusicSearchSource.netease,
+              id: '6452',
+              title: '周杰伦',
+            );
+          }
+          return null;
+        },
+      );
+      final detail = await svc.load(
+        const MusicSearchRow(
+          kind: MusicSearchKind.artist,
+          source: MusicSearchSource.netease,
+          id: 'album:周杰伦',
+          title: '周杰伦',
+        ),
+      );
+      expect(detail.profile.source, MusicSearchSource.netease);
+      expect(detail.profile.id, '6452');
+      expect(tried, orderedEquals(const <MusicSearchSource>[MusicSearchSource.netease]));
+    });
+  });
 }

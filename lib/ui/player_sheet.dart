@@ -261,15 +261,16 @@ const double kPlayerInteractiveScreenRadius = 36.0;
 const double kPlayerInteractiveFlattenStart = 0.95;
 const double kPlayerInteractiveSettled = 0.995;
 
-double playerInteractiveCornerRadius(
-  double pillRadius,
-  double progress,
-) {
+double playerInteractiveCornerRadius(double pillRadius, double progress) {
   final p = progress.clamp(0.0, 1.0);
   if (p <= 0) return pillRadius;
   if (p >= kPlayerInteractiveSettled) return 0;
   if (p <= 0.5) {
-    return mix(pillRadius, kPlayerInteractiveScreenRadius, easeOutCubic(p / 0.5));
+    return mix(
+      pillRadius,
+      kPlayerInteractiveScreenRadius,
+      easeOutCubic(p / 0.5),
+    );
   }
   if (p < kPlayerInteractiveFlattenStart) {
     return kPlayerInteractiveScreenRadius;
@@ -407,8 +408,63 @@ class PlayerSheetTransition extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final from = source;
-    if (reduced || from == null) {
+    if (reduced) {
       return Stack(fit: StackFit.expand, children: [?background, child]);
+    }
+    // 没有测到迷你条胶囊（例如键盘刚收起、或宿主页面还没画出播放条）时，
+    // 不再「啪」地硬切，而是按 progress 做一段 iOS 纵向滑下 / 升起的退场：
+    // 顶部保留屏幕圆角，整页从屏幕下方推入、收起时滑回屏幕下方。
+    if (from == null) {
+      // 背景与页面**装在同一个滑入容器里**：背景单独留在原地淡入的话，收起
+      // 时会出现「页面已经滑到屏幕外，一块底色还赖在屏幕上」的分离感。
+      return AnimatedBuilder(
+        animation: progress,
+        child: RepaintBoundary(child: child),
+        builder: (context, page) {
+          final p = progress.value.clamp(0.0, 1.0);
+          final slide = (1 - p) * target.height;
+          // 顶角**必须跟着 p 归零**：这条路径没有胶囊可回，落定（p→1）就是
+          // 一整块满屏。早先写死 36dp 圆角，滑到位以后上沿左右两角被永久
+          // 裁掉 36dp —— 顶栏与歌词小标题贴着那两刀圆口，看着像页面缺了一角。
+          final radius = p >= kPlayerInteractiveSettled
+              ? 0.0
+              : kPlayerInteractiveScreenRadius * (1 - p);
+          final bgAlpha = playerBackgroundAlpha(p).clamp(0.0, 1.0);
+          Widget content = page!;
+          if (radius > 0.5) {
+            content = ClipRRect(
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(radius),
+              ),
+              child: content,
+            );
+          }
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned.fill(
+                child: Transform.translate(
+                  offset: Offset(0, slide),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (background != null)
+                        // 直接读同一个 p 做 Opacity：`FadeTransition` 那种写法
+                        // 要在 builder 里每帧新建一条 `_PlayerAlpha(...).animate`
+                        // 曲线，60fps 下每帧一次 Animation 分配 + 订阅。
+                        Opacity(
+                          opacity: bgAlpha,
+                          child: RepaintBoundary(child: background!),
+                        ),
+                      content,
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      );
     }
     return AnimatedBuilder(
       animation: progress,
@@ -452,17 +508,20 @@ class PlayerSheetTransition extends StatelessWidget {
                         if (background != null && childOwnsContentFade)
                           RepaintBoundary(child: background!)
                         else if (background != null)
-                          FadeTransition(
-                            opacity: _PlayerAlpha(playerBackgroundAlpha)
-                                .animate(progress),
+                          // 同一个 p 直接算 alpha，不再每帧新建 Animation
+                          // （旧写法在 builder 里 `_PlayerAlpha(...).animate`
+                          // 一次，等于每帧一次曲线对象 + 一次订阅）。
+                          Opacity(
+                            opacity: playerBackgroundAlpha(
+                              p,
+                            ).clamp(0.0, 1.0),
                             child: RepaintBoundary(child: background!),
                           )
                         else
                           ColoredBox(color: backdrop),
                         if (background != null && !childOwnsContentFade)
-                          FadeTransition(
-                            opacity: _PlayerAlpha(playerContentAlpha)
-                                .animate(progress),
+                          Opacity(
+                            opacity: content.clamp(0.0, 1.0),
                             child: page,
                           )
                         else
@@ -486,13 +545,6 @@ class PlayerSheetTransition extends StatelessWidget {
       },
     );
   }
-}
-
-class _PlayerAlpha extends Animatable<double> {
-  _PlayerAlpha(this.curve);
-  final double Function(double) curve;
-  @override
-  double transform(double t) => curve(t);
 }
 
 class _PlayerViewportClipper extends CustomClipper<Path> {

@@ -15,6 +15,7 @@ import '../account/account_platform.dart';
 import '../account/account_store.dart';
 import '../app_mode.dart';
 import '../core/net_image.dart';
+import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
@@ -121,6 +122,12 @@ const int _kMinBlocks = 3;
 
 /// 「继续聆听」取 5 首：再多，歌单就被挤到第二屏去了。
 const int _kSongRows = 5;
+
+/// 「每日推荐」里首选平台的「先手」曲目数：一屏能横滑到的大约就是 8 张。
+///
+/// 拖动账号顺序后，用户第一眼看到的就是这 8 首换成了哪一家 —— 排序不再只是
+/// 一个设置项，而是首屏可见的内容。
+const int _kPrimaryDailyLead = 8;
 
 /// 用户在「外观」页调的字间距是**绝对值**（默认 0.7），源码字号表里的 tracking
 /// 是相对基准的档位。两者相加才是这一档的最终字距，直接取表格值会把用户的
@@ -461,22 +468,48 @@ class _HomeViewState extends State<HomeView> {
   }
 
   /// 下拉刷新（音乐模式）：清缓存 → 重读账号 → 重取三家。
+  ///
+  /// 全程**不动** [_feeds]：setState 清空会让列表 sliver 卸载，CupertinoSliver
+  /// RefreshControl 跟着重建，下拉动画断在半路，中间还要闪一帧骨架。旧数据留在
+  /// 屏上，谁先回来谁替换（[_reloadMusic]），清缓存保证拿到的不是上一轮那份。
   Future<void> _refreshMusic() async {
     MusicFeed.clearCache();
-    if (mounted) {
-      setState(() {
-        _feeds.clear();
-        _failedOf.clear();
-        _musicFailed = false;
-      });
-    }
     final c = await _readCookies();
     if (!mounted) return;
     _cookies = c;
-    await _loadMissing();
+    await Future.wait(<Future<void>>[
+      for (final platform in _sources.enabled) _reloadMusic(platform),
+    ]);
+    if (!mounted) return;
+    _syncMusicSeed();
+    // 全程都失败且原先也没有内容时才落到错误页；有旧数据就继续显示旧的。
+    setState(() => _musicFailed = _feeds.isEmpty);
+  }
+
+  /// 强制重取一家（[MusicFeed.load] 没有 force 参数，它的强制入口就是「不读
+  /// 缓存直接 load」，缓存已在上面统一清掉）。
+  ///
+  /// 失败/空结果直接返回：刷新失败不该把已经上屏的内容换成错误页。
+  Future<void> _reloadMusic(MusicPlatform platform) async {
+    try {
+      final feed = await MusicFeed.load(
+        platform: platform,
+        cookie: _cookies[platform.id],
+      );
+      if (!mounted || feed.isEmpty) return;
+      setState(() {
+        _feeds[platform] = feed;
+        _failedOf.remove(platform);
+      });
+    } catch (_) {
+      // 保留旧数据，下一次下拉再试。
+    }
   }
 
   /// 下拉刷新（听书模式）：清缓存后重取书目。
+  ///
+  /// [HomeFeed.invalidate] 只清进程内缓存，[_load] 成功后才整份替换 [_feed]，
+  /// 所以刷新期间列表一直挂在屏上，刷新控件不会随骨架一起被卸载。
   Future<void> _refreshBook() async {
     HomeFeed.invalidate();
     await _load();
@@ -595,7 +628,12 @@ class _HomeViewState extends State<HomeView> {
 
   /// 听书 / 推荐卡：立即播放 + 收藏。
   void _toggleBookFav(BookMeta book) {
-    _state.toggleFavOf(book.id);
+    // 这本书可能还没听、也没入库：把卡片上的书目一起存进快照，
+    // 收藏页才画得出这一格（见 [AppState.favMetaFrom]）。
+    _state.toggleFavOf(
+      book.id,
+      meta: AppState.favMetaFrom(book, cover: HomeFeed.coverOf(book.id) ?? ''),
+    );
     showToast(
       _state.isFaved(book.id) ? '已收藏 · ${book.title}' : '已取消收藏 · ${book.title}',
     );
@@ -730,8 +768,11 @@ class _HomeViewState extends State<HomeView> {
     return picked.take(2).toList(growable: false);
   }
 
-  /// 内容区起点 = 大标题盒顶（安全区 + 74）。骨架与失败态也用这个值，
-  /// 三态之间切来切去时标题不会上下跳。
+  /// 内容区起点 = 大标题盒顶（安全区 + 74）。
+  ///
+  /// 骨架与失败态没有下拉刷新控件，状态栏那段只能自己让，于是直接用这个合计值；
+  /// 列表态把它拆成「刷新控件外面的状态栏 padding + [_kTitleInset]」两段（见
+  /// [_feedList] / [_musicList]）。两种拼法结果相同，三态切换时标题不会上下跳。
   double _topInset(BuildContext context) =>
       MediaQuery.paddingOf(context).top + _kTitleInset;
 
@@ -936,6 +977,10 @@ class _HomeViewState extends State<HomeView> {
               key: const ValueKey<String>('home-top-bar'),
               progress: p,
               title: '首页',
+              // 首页内容是自绘滚动视图，顶栏得自己把状态栏那段盖上，否则上滑时
+              // 内容会从状态栏底下透出来。底衬跟页面面色一致，滚动中不露接缝。
+              includeStatusBar: true,
+              backgroundColor: MeiloSkin.pageTop(isDark),
             ),
           ),
         ),
@@ -982,13 +1027,18 @@ class _HomeViewState extends State<HomeView> {
         parent: AlwaysScrollableScrollPhysics(),
       ),
       slivers: <Widget>[
-        // iOS 原生下拉刷新：顶部留白交给 sliver 自己，不叠在状态栏上。
-        CupertinoSliverRefreshControl(
-          onRefresh: _refreshBook,
+        // iOS 原生下拉刷新：先让开状态栏，刷新控件与内容都从安全区下面开始，
+        // 拉下来的转圈不会压在状态栏上。状态栏那段留白因此记在这里，内容
+        // SliverPadding 只补标题那一截（[_kTitleInset]）。
+        SliverPadding(
+          padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
+          sliver: CupertinoSliverRefreshControl(
+            onRefresh: _refreshBook,
+          ),
         ),
         SliverPadding(
           padding: EdgeInsets.only(
-            top: _topInset(context),
+            top: _kTitleInset,
             bottom: _bottomInset(context),
           ),
           sliver: SliverList(
@@ -1314,7 +1364,7 @@ class _HomeViewState extends State<HomeView> {
   }) {
     final accent =
         SkinScope.maybeOf(context)?.accentFor(isDark) ??
-        MeiloSkin.accentDefault;
+        MeiloAccent.defaultSeed(isDark);
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
       padding: EdgeInsets.only(
@@ -1356,7 +1406,9 @@ class _HomeViewState extends State<HomeView> {
                   onPressed: onRetry,
                   style: FilledButton.styleFrom(
                     backgroundColor: accent,
-                    foregroundColor: Colors.white,
+                    // 强调色是随主题走的（深色默认就是纯白），钉死白字会在深色
+                    // 下变成白底白字 —— 按强调色亮度挑墨色/白色。
+                    foregroundColor: MeiloAccent.content(accent),
                     minimumSize: const Size(0, MeiloSkin.controlHeight),
                     padding: const EdgeInsets.symmetric(horizontal: 20),
                     shape: const StadiumBorder(),
@@ -1401,6 +1453,12 @@ class _HomeViewState extends State<HomeView> {
     final cardWidth = (width * 0.38).clamp(120.0, 152.0).toDouble();
     // 只有一家来源时不加后缀：单平台用户看到的仍是「每日推荐」。
     final multi = _sources.enabled.length > 1;
+    // 首选平台 = 顺序表里的第一家（用户在「推荐来源」里拖动账号即改它）。
+    // 首页的排序承诺就落在这一个变量上：首屏「为你精选」用它、它自己的
+    // 个性化板块跟着上移、它的每日推荐排在最前。
+    final primary = _sources.enabled.isEmpty
+        ? MusicPlatform.netease
+        : _sources.enabled.first;
 
     // 继续聆听 = 全部播放记录：网易云 / QQ / 酷狗 / 酷我 / B 站 / 有声书都算
     // （只要播放过就进），与音乐库「最近播放」同源。'wy:'/'qq:'/'kg:' 只是
@@ -1419,8 +1477,47 @@ class _HomeViewState extends State<HomeView> {
       children.add(section);
     }
 
-    // Apple Music「为你精选」提到最前：第一家平台的编辑歌单作为首页第一屏，
+    /// 某个平台自己的推荐货架（QQ 音乐的「每日30首」「猜你想听」等）。
+    ///
+    /// 标题用源站给的，点一首就把整段当待播队列。[skip] 是已经并进上面那条
+    /// 「每日推荐」的同一段（QQ 登录态没有 news()，每日 30 首只有 section
+    /// 这一份），跳过它免得同一批歌在首屏摆两遍。
+    void addSections(MusicPlatform platform, {MusicSection? skip}) {
+      final feed = _feeds[platform];
+      if (feed == null || feed.sections.isEmpty) return;
+      for (final section in feed.sections) {
+        if (section.songs.isEmpty) continue;
+        if (skip != null && identical(section, skip)) continue;
+        add(
+          _songSection(
+            context,
+            isDark,
+            multi ? '${section.title} · ${platform.label}' : section.title,
+            cardWidth,
+            <_SongRowData>[
+              for (final song in section.songs)
+                _SongRowData(
+                  title: song.name,
+                  subtitle: song.subtitleCompact,
+                  metric: song.lengthLabel,
+                  cover: song.cover,
+                  badge: song.source.label,
+                  bookId: musicBook(song).id,
+                  onTap: () => _openSong(song, section.songs),
+                  onLongPress: (ctx) => _showSongMenu(ctx, song),
+                ),
+            ],
+          ),
+        );
+      }
+    }
+
+    // Apple Music「为你精选」提到最前：**首选平台**的编辑歌单作为首页第一屏，
     // 用 SnapRow 一张一张吸附滑，底下带镜像倒影与快捷播放。
+    //
+    // Key 里带上首选平台 id：拖动账号顺序换掉首选之后，这一排会重新挂载，
+    // 横向滚动位置随新内容一起复位（否则会停在上一个平台的第 5 张卡上）。
+    // 单平台时仍沿用旧的 'home-top-picks'（历史 Key，测试与无障碍都在读）。
     var topPicksDone = false;
     for (final platform in _sources.enabled) {
       final feed = _feeds[platform];
@@ -1433,9 +1530,11 @@ class _HomeViewState extends State<HomeView> {
           _musicSection(
             context,
             isDark,
-            '为你精选',
+            multi ? '为你精选 · ${platform.label}' : '为你精选',
             SnapRow(
-              key: const ValueKey<String>('home-top-picks'),
+              key: ValueKey<String>(
+                multi ? 'home-top-picks-${primary.id}' : 'home-top-picks',
+              ),
               height: _kTopPicksHeight,
               step: _kTopPicksWidth + _kCardSpacing,
               itemCount: playlists.length,
@@ -1526,28 +1625,41 @@ class _HomeViewState extends State<HomeView> {
       );
     }
 
-    // 「每日推荐」只在最上面出一条：各平台的 news 交替混排 —— 不然三平台就是
-    // 三段几乎一样的「每日推荐 · X」，首页又长又重复。点一首开播时把整条混排
-    // 列表当作待播队列，下一首就是下一条混排。
-    // 「每日推荐」全拿：各平台 news 全量（网易云/QQ/酷狗各自 30 首）交错混排，
-    // 不再截断；同一首歌（歌名+歌手相同）跨平台去重，避免一眼好几遍同一首。
-    // 横滑是懒加载 ListView，条数多也不会一次性建完。
+    // 首选平台的个性化货架（QQ 音乐的「每日30首」「猜你想听」「大家都在听」）：
+    // 紧跟「继续聆听」进首屏。早先它们跟着平台顺序一律沉到页面最底部，
+    // 于是「把 QQ 拖到第一位」在首屏看不出任何变化 —— 现在第一屏就能看到。
+    final primaryDaily = _dailyPoolOf(primary);
+    addSections(primary, skip: primaryDaily.section);
+
+    // 「每日推荐」只在最上面出一条：各平台的 news 按平台顺序混排，但**首选
+    // 平台的前 N 首排在最前** —— 这是拖动账号顺序后最直观的那一处变化。
+    // 点一首开播时把整条混排列表当作待播队列，下一首就是下一条。
+    // 同一首歌（歌名+歌手相同）跨平台去重，避免一眼好几遍同一首。
     final dailyPools = <List<MusicSong>>[
-      for (final platform in _sources.enabled)
-        if (_feeds[platform] != null) _feeds[platform]!.news,
+      for (final platform in _sources.enabled) _dailyPoolOf(platform).songs,
     ];
     final daily = <MusicSong>[];
     final dailySeen = <String>{};
+    void pushDaily(MusicSong song) {
+      final key = '${song.name}|${song.artist}';
+      if (dailySeen.add(key)) daily.add(song);
+    }
+
+    final lead = dailyPools.isEmpty ? const <MusicSong>[] : dailyPools.first;
+    for (final song in lead.take(_kPrimaryDailyLead)) {
+      pushDaily(song);
+    }
     final int maxLen = dailyPools.fold<int>(
       0,
       (m, pool) => pool.length > m ? pool.length : m,
     );
     for (var i = 0; i < maxLen; i++) {
-      for (final pool in dailyPools) {
+      for (var p = 0; p < dailyPools.length; p++) {
+        // 首选平台的前 N 首已经在上面铺过了，这里接着往后混排。
+        if (p == 0 && i < _kPrimaryDailyLead) continue;
+        final pool = dailyPools[p];
         if (i >= pool.length) continue;
-        final song = pool[i];
-        final key = '${song.name}|${song.artist}';
-        if (dailySeen.add(key)) daily.add(song);
+        pushDaily(pool[i]);
       }
     }
     if (daily.isNotEmpty) {
@@ -1555,7 +1667,7 @@ class _HomeViewState extends State<HomeView> {
         _songSection(
           context,
           isDark,
-          '每日推荐',
+          multi ? '每日推荐 · ${primary.label}优先' : '每日推荐',
           cardWidth,
           <_SongRowData>[
             for (final song in daily)
@@ -1577,36 +1689,10 @@ class _HomeViewState extends State<HomeView> {
       );
     }
 
-    // 各平台自己的推荐货架（QQ 的「猜你想听」「大家都在听」等）：按块摊开，
-    // 标题用源站给的，点一首就把整段当待播队列。每日30首已在上面「每日推荐」
-    // 的混排里，这里只剩这两段，所以不会重复。
+    // 非首选平台的推荐货架：按平台排序依次排在后面。
     for (final platform in _sources.enabled) {
-      final feed = _feeds[platform];
-      if (feed == null || feed.sections.isEmpty) continue;
-      for (final section in feed.sections) {
-        if (section.songs.isEmpty) continue;
-        add(
-          _songSection(
-            context,
-            isDark,
-            multi ? '${section.title} · ${platform.label}' : section.title,
-            cardWidth,
-            <_SongRowData>[
-              for (final song in section.songs)
-                _SongRowData(
-                  title: song.name,
-                  subtitle: song.subtitleCompact,
-                  metric: song.lengthLabel,
-                  cover: song.cover,
-                  badge: song.source.label,
-                  bookId: musicBook(song).id,
-                  onTap: () => _openSong(song, section.songs),
-                  onLongPress: (ctx) => _showSongMenu(ctx, song),
-                ),
-            ],
-          ),
-        );
-      }
+      if (platform == primary) continue;
+      addSections(platform);
     }
 
     if (_musicLoading) {
@@ -1638,12 +1724,16 @@ class _HomeViewState extends State<HomeView> {
       ),
       slivers: <Widget>[
         // iOS 原生下拉刷新：和听书模式同一枚控件，深色主题下不会再出现黑转圈。
-        CupertinoSliverRefreshControl(
-          onRefresh: _refreshMusic,
+        // 状态栏那段同样由这里让开，内容 SliverPadding 只补 [_kTitleInset]。
+        SliverPadding(
+          padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
+          sliver: CupertinoSliverRefreshControl(
+            onRefresh: _refreshMusic,
+          ),
         ),
         SliverPadding(
           padding: EdgeInsets.only(
-            top: _topInset(context),
+            top: _kTitleInset,
             bottom: _bottomInset(context),
           ),
           sliver: SliverList(
@@ -1657,9 +1747,29 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
+  /// 一个平台喂给「每日推荐」的候选曲目，以及它来自哪一段货架（可能没有）。
+  ///
+  /// 优先 [MusicFeed.news]；QQ 音乐**登录态**下 news() 是空的（每日 30 首改由
+  /// sections 单独出，见 music_qq.dart），这时就采纳标题带「每日」的那一段 ——
+  /// 否则把 QQ 拖到第一位之后，「每日推荐」的最前面会空出来，排序看起来没生效。
+  ({List<MusicSong> songs, MusicSection? section}) _dailyPoolOf(
+    MusicPlatform platform,
+  ) {
+    final feed = _feeds[platform];
+    if (feed == null) {
+      return (songs: const <MusicSong>[], section: null);
+    }
+    if (feed.news.isNotEmpty) return (songs: feed.news, section: null);
+    for (final section in feed.sections) {
+      if (section.songs.isEmpty) continue;
+      if (!section.title.contains('每日')) continue;
+      return (songs: section.songs, section: section);
+    }
+    return (songs: const <MusicSong>[], section: null);
+  }
+
   /// 单曲排也是横滑方卡：首页的音乐内容只有卡，没有竖行（规格 §2.5）。
-  Widget _songSection(
-    BuildContext context,
+  Widget _songSection(    BuildContext context,
     bool isDark,
     String title,
     double cardWidth,
@@ -1760,9 +1870,14 @@ class _HomeViewState extends State<HomeView> {
   }
 
   /// 单曲卡高度 = 封面（宽即高）+ 8 + 标题两行 36 + 副标 18 + 计量行 16。
+  /// 最后那截同样要过 textScaler，否则 1.3× 时卡比内容矮，计量行被裁掉半行。
   double _songCardHeight(BuildContext context, double cardWidth) {
     final ts = MediaQuery.textScalerOf(context);
-    return cardWidth + _kSquareTextGap + ts.scale(18) * 2 + ts.scale(18) + 16;
+    return cardWidth +
+        _kSquareTextGap +
+        ts.scale(18) * 2 +
+        ts.scale(18) +
+        ts.scale(16);
   }
 
   /// 音乐模式骨架：沿用听书骨架的灰块色，形状换成「标题 + 横滑卡排」——
@@ -2495,8 +2610,9 @@ class _SongCard extends StatelessWidget {
                 style: subStyle,
               ),
               if (data.metric.isNotEmpty)
+                // 计量行跟字号一起缩放，1.3× 下不再把 16dp 的行高挤出卡底。
                 SizedBox(
-                  height: 16,
+                  height: ts.scale(16),
                   child: Row(
                     children: <Widget>[
                       Icon(
@@ -2546,6 +2662,9 @@ class _TopPicksCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final desc = playlist.subtitle;
+    // 倒影层直接顶到封面下沿：62 = 286 − 224。若按 60 的反射带铺，封面
+    // （224）与倒影（226 起）之间会空出 2dp，底色从那条缝里透出来。
+    const double reflectHeight = _kTopPicksHeight - _kTopPicksWidth;
     return Semantics(
       button: true,
       label: <String>[playlist.name, desc].where((s) => s.isNotEmpty).join('，'),
@@ -2560,7 +2679,9 @@ class _TopPicksCard extends StatelessWidget {
             child: Stack(
               fit: StackFit.expand,
               children: <Widget>[
-                const ColoredBox(color: Color(0xFF2C2C2E)),
+                // 封面还没落位时的底色：跟着皮肤的面色走，不再钉死一个炭灰
+                // （浅色主题下那块 #2C2C2E 会从倒影缝隙里透出来）。
+                ColoredBox(color: MeiloSkin.card(isDark)),
                 // 1:1 封面贴顶。
                 Positioned(
                   top: 0,
@@ -2579,7 +2700,7 @@ class _TopPicksCard extends StatelessWidget {
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    height: _kReflectHeight,
+                    height: reflectHeight,
                     child: ClipRect(
                       child: Transform.scale(
                         scaleY: -1,
@@ -2590,7 +2711,8 @@ class _TopPicksCard extends StatelessWidget {
                             Positioned(
                               left: 0,
                               right: 0,
-                              top: -(_kTopPicksWidth - _kReflectHeight),
+                              // 让封面底边对齐倒影层底边：翻转后正好铺满 62dp。
+                              top: -(_kTopPicksWidth - reflectHeight),
                               height: _kTopPicksWidth,
                               child: ColorFiltered(
                                 colorFilter: _kSaturate15,

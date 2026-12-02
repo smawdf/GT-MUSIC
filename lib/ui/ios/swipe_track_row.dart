@@ -149,6 +149,9 @@ class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
 
     final curved = CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic);
     final animation = Tween<double>(begin: from, end: 0).animate(curved);
+    // 上一轮回弹的监听先摘干净：每次都 new 一个 CurvedAnimation 并加监听，
+    // 不摘就会随滑动次数一路累积（旧动画对象还被 _rebound 引用着）。
+    _rebound?.removeListener(_onRebound);
     _rebound = animation;
     animation.addListener(_onRebound);
     _controller
@@ -159,6 +162,9 @@ class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
 
   @override
   void dispose() {
+    // 无条件摘监听：无论当前在不在动画中，_rebound 都可能还挂着 _onRebound。
+    _rebound?.removeListener(_onRebound);
+    _rebound = null;
     _controller.dispose();
     super.dispose();
   }

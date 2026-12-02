@@ -26,6 +26,10 @@ class DetailLoadingSkeleton extends StatelessWidget {
     this.heroHeight = 320.0,
     this.isArtist = false,
     this.rowCount = 6,
+    this.hasCompactAction = false,
+    this.headerTitleSize = 26,
+    this.headerTitleLineHeight = 32,
+    this.headerHorizontal = MeiloSkin.pagePad,
   });
 
   final String coverUrl;
@@ -37,10 +41,23 @@ class DetailLoadingSkeleton extends StatelessWidget {
   final bool isArtist;
   final int rowCount;
 
+  /// 动作区是否还有一颗紧凑圆钮（自建歌单页的「整理歌曲」）。
+  ///
+  /// 自建歌单的动作区是「双胶囊 + 10 间距 + 46 圆钮」，骨架只画双胶囊时
+  /// 加载完成会把下面整段往上顶 56dp，所以这里也占出那一块。
+  final bool hasCompactAction;
+
+  /// 大标题字号 / 行高 / 水平边距。
+  ///
+  /// 专辑页是 30/36 + 28dp 边距，歌单页是 26/32 + 28dp：骨架必须逐像素
+  /// 跟着真实 `_identity` 走，数据回来时才不会「标题跳一下」。
+  final double headerTitleSize;
+  final double headerTitleLineHeight;
+  final double headerHorizontal;
+
   static const Key listKey = ValueKey('detail-loading-skeleton');
 
-  bool get _hasSubtitle =>
-      subtitle != null && subtitle!.trim().isNotEmpty;
+  bool get _hasSubtitle => subtitle != null && subtitle!.trim().isNotEmpty;
 
   @override
   Widget build(BuildContext context) {
@@ -51,7 +68,10 @@ class DetailLoadingSkeleton extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (isArtist) _artistHero(context, tracking) else _albumHeader(context, tracking),
+          if (isArtist)
+            _artistHero(context, tracking)
+          else
+            _albumHeader(context, tracking),
           const SizedBox(height: 20),
           // 与加载后的 DetailPlayShuffleBar 严丝合缝：同样的 pagePad 内距、
           // 12dp 间距、46dp 高、radiusHero 圆角，数据到了只换内容不跳版式。
@@ -77,18 +97,31 @@ class DetailLoadingSkeleton extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(height: 24),
+          if (hasCompactAction) ...[
+            const SizedBox(height: 10),
+            Center(child: _bar(46, width: 46, radius: 23, alpha: 0.14)),
+          ],
+          // 真实页面在按钮之后隔一个 gapCard 才到歌曲段标题；标题行自身
+          // 上下各留 6 / 10dp。骨架照抄，曲目行不会在加载完成时整体位移。
+          const SizedBox(height: MeiloSkin.gapCard),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
-            child: _bar(13, width: 84, radius: 6, alpha: 0.14),
+            padding: EdgeInsets.fromLTRB(
+              MeiloSkin.pagePad,
+              6,
+              MeiloSkin.pagePad,
+              10,
+            ),
+            // 外层 Column 是 stretch：占位条必须自己靠左，否则会被拉成全宽，
+            // 加载完成时「N 首歌曲」标题看着像整页移位。
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: _bar(25, width: 104, radius: 7, alpha: 0.14),
+            ),
           ),
-          const SizedBox(height: 12),
           KeyedSubtree(
             key: listKey,
             child: Column(
-              children: <Widget>[
-                for (var i = 0; i < rowCount; i++) _row(i),
-              ],
+              children: <Widget>[for (var i = 0; i < rowCount; i++) _row(i)],
             ),
           ),
           const SizedBox(height: 24),
@@ -97,7 +130,7 @@ class DetailLoadingSkeleton extends StatelessWidget {
     );
   }
 
-  /// 歌单 / 专辑：与详情页同形的大封面 + 居中标题。
+  /// 歌单 / 专辑：与详情页同形的大封面 + 居中标题 + 双行元信息占位。
   Widget _albumHeader(BuildContext context, double tracking) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -117,15 +150,112 @@ class DetailLoadingSkeleton extends StatelessWidget {
         ),
         const SizedBox(height: 22),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
+          padding: EdgeInsets.symmetric(horizontal: headerHorizontal),
           child: Text(
             title,
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: MeiloType.style(
-              size: 26,
-              lineHeight: 32,
+              size: headerTitleSize,
+              lineHeight: headerTitleLineHeight,
+              weight: FontWeight.w700,
+              color: Colors.white,
+              tracking: tracking,
+            ),
+          ),
+        ),
+        // 真实专辑页的 _identity 在标题下有两行元信息（艺人·平台 / 日期·N 首），
+        // 歌单页是简介 + 来源行。骨架固定预留两行的高度，数据回来时曲目区
+        // 不会整体上移。第一行有已知副标题时直接写出来，避免文字跳变。
+        const SizedBox(height: 8),
+        if (_hasSubtitle)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: headerHorizontal),
+            child: Text(
+              subtitle!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: MeiloType.footnote(tracking)
+                  .copyWith(color: Colors.white.withValues(alpha: 0.78)),
+            ),
+          )
+        else
+          _bar(13, width: 150, radius: 6, alpha: 0.10),
+        const SizedBox(height: 4),
+        _bar(13, width: 104, radius: 6, alpha: 0.08),
+      ],
+    );
+  }
+
+  /// 歌手：贴屏顶的满宽头图 + 下缘 150dp 渐隐 + 图下方的居中名字块。
+  ///
+  /// 与 [ArtistPage] 的真实布局逐像素对齐（问题 #11）：文字不再压在图上，
+  /// 头图只负责画面；名字在头图下方 8dp，34/40dp 居中，副标题再隔 6dp。
+  Widget _artistHero(BuildContext context, double tracking) {
+    final fadeStart = (1 - 150 / heroHeight).clamp(0.0, 0.98);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SizedBox(
+          height: heroHeight,
+          width: double.infinity,
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              ClipRect(
+                child: ShaderMask(
+                  shaderCallback: (rect) => LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: const <Color>[
+                      Colors.white,
+                      Colors.white,
+                      Color(0x00FFFFFF),
+                    ],
+                    stops: <double>[0.0, fadeStart, 1.0],
+                  ).createShader(rect),
+                  blendMode: BlendMode.dstIn,
+                  child: CoverArt(
+                    url: coverUrl,
+                    size: heroHeight,
+                    radius: 0,
+                    expand: true,
+                  ),
+                ),
+              ),
+              // 顶部压暗：状态栏与返回键压在亮封面上也读得清。
+              IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: <Color>[
+                        Colors.black.withValues(alpha: 0.38),
+                        Colors.black.withValues(alpha: 0.08),
+                        Colors.transparent,
+                      ],
+                      stops: const <double>[0.0, 0.32, 0.60],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
+          child: Text(
+            title,
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: MeiloType.style(
+              size: 34,
+              lineHeight: 40,
               weight: FontWeight.w700,
               color: Colors.white,
               tracking: tracking,
@@ -138,87 +268,17 @@ class DetailLoadingSkeleton extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
             child: Text(
               subtitle!,
-              maxLines: 1,
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
-              style: MeiloType.footnote(tracking).copyWith(
-                color: Colors.white.withValues(alpha: 0.68),
-              ),
+              style: MeiloType.footnote(tracking)
+                  .copyWith(color: Colors.white.withValues(alpha: 0.72)),
             ),
           ),
+        ] else ...<Widget>[
+          const SizedBox(height: 6),
+          Center(child: _bar(13, width: 168, radius: 6, alpha: 0.10)),
         ],
-      ],
-    );
-  }
-
-  /// 歌手：贴屏顶的满宽头图 + 压在图底的大字名字。
-  Widget _artistHero(BuildContext context, double tracking) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        SizedBox(
-          height: heroHeight,
-          width: double.infinity,
-          child: Stack(
-            children: <Widget>[
-              Positioned.fill(
-                child: CoverArt(
-                  url: coverUrl,
-                  size: heroHeight,
-                  radius: 0,
-                  expand: true,
-                ),
-              ),
-              const Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: <Color>[
-                        Colors.transparent,
-                        Color(0x6B000000),
-                      ],
-                      stops: <double>[0.40, 1.0],
-                    ),
-                  ),
-                ),
-              ),
-              Positioned(
-                left: MeiloSkin.pagePad,
-                right: MeiloSkin.pagePad,
-                bottom: 16,
-                child: Text(
-                  title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: MeiloType.style(
-                    size: 32,
-                    lineHeight: 38,
-                    weight: FontWeight.w700,
-                    color: Colors.white,
-                    tracking: tracking,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (_hasSubtitle)
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: MeiloSkin.pagePad,
-              vertical: 10,
-            ),
-            child: Text(
-              subtitle!,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: MeiloType.footnote(tracking).copyWith(
-                color: Colors.white.withValues(alpha: 0.68),
-              ),
-            ),
-          ),
       ],
     );
   }
@@ -233,7 +293,12 @@ class DetailLoadingSkeleton extends StatelessWidget {
             height: 60,
             child: Row(
               children: <Widget>[
-                _bar(44, width: 44, radius: MeiloSkin.radiusRowCover, alpha: 0.12),
+                _bar(
+                  44,
+                  width: 44,
+                  radius: MeiloSkin.radiusRowCover,
+                  alpha: 0.12,
+                ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -261,8 +326,12 @@ class DetailLoadingSkeleton extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.only(left: 56),
-          child: Container(height: 0.5, color: Colors.white.withValues(alpha: 0.08)),
+          // 与真实曲目行一致：封面 44 + 12 间距 + pagePad(16) = 72。
+          padding: const EdgeInsets.only(left: 72),
+          child: Container(
+            height: 0.5,
+            color: Colors.white.withValues(alpha: 0.08),
+          ),
         ),
       ],
     );

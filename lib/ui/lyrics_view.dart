@@ -354,23 +354,33 @@ class _LangPill extends StatelessWidget {
       selected: active,
       child: GestureDetector(
         onTap: onTap,
-        child: AnimatedContainer(
-          duration: MeiloSkin.fast,
-          curve: Curves.easeOut,
-          clipBehavior: Clip.antiAlias,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          decoration: BoxDecoration(
-            color: fill,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: base.withValues(alpha: 0.16), width: 0.5),
-          ),
+        // 顺序：裁剪 → 模糊 → 填充 + 描边。
+        //
+        // 之前是「填充 + 描边」在外面、模糊在里面：BackdropFilter 把**自己的
+        // 底色和发丝描边**也糊了一遍，圆角边缘那 0.5dp 的线就被磨成一圈毛边，
+        // 浅色底上尤其脏。模糊只能作用于背后的内容，必须排在装饰之前。
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
           child: BackdropFilter(
             filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-            child: Text(
-              label,
-              style: MeiloType.footnote(0.7).copyWith(
-                color: ink,
-                fontWeight: FontWeight.w600,
+            child: AnimatedContainer(
+              duration: MeiloSkin.fast,
+              curve: Curves.easeOut,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: fill,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: base.withValues(alpha: 0.16),
+                  width: 0.5,
+                ),
+              ),
+              child: Text(
+                label,
+                style: MeiloType.footnote(0.7).copyWith(
+                  color: ink,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ),
@@ -587,6 +597,34 @@ class _LyricsPaneState extends State<LyricsPane>
 
   bool _deferredLoad = false;
 
+  /// 「正在取歌词…」这行字的显示闸。
+  ///
+  /// 取词确实可能要走网络，但**同一首第二次**是内存命中（[peekCachedLyrics]）、
+  /// 冷启动第一首也只是读一次本地磁盘 —— 那两种都是 1–2 帧的事。早先 loading
+  /// 一出现就把这句话摆上屏，点「歌词」时屏幕上就闪一下这句等待文案，看着像
+  /// 每次都在重新取。延迟 [loadingHintDelay] 再显示：这段时间内就绪的加载一个
+  /// 字都不会闪。
+  static const Duration loadingHintDelay = Duration(milliseconds: 150);
+  bool _showLoadingHint = false;
+  Timer? _loadingHintTimer;
+
+  void _armLoadingHint() {
+    _loadingHintTimer?.cancel();
+    _showLoadingHint = false;
+    _loadingHintTimer = Timer(loadingHintDelay, () {
+      // idle 也要算：播放页正在展开时取词是**推迟**的，这段时间就停在 idle。
+      if (!mounted) return;
+      if (_phase != _Phase.loading && _phase != _Phase.idle) return;
+      setState(() => _showLoadingHint = true);
+    });
+  }
+
+  void _cancelLoadingHint() {
+    _loadingHintTimer?.cancel();
+    _loadingHintTimer = null;
+    _showLoadingHint = false;
+  }
+
   void _onSheetAnimDone() {
     if (!_deferredLoad || playerSheetAnimating.value) return;
     _deferredLoad = false;
@@ -603,6 +641,9 @@ class _LyricsPaneState extends State<LyricsPane>
     if (playerSheetAnimating.value) {
       _deferredLoad = true;
       playerSheetAnimating.addListener(_onSheetAnimDone);
+      // 推迟期间还是 idle：等待文案的 150ms 闸也要一起起表，否则真等久了
+      // 屏上一句话都没有。
+      _armLoadingHint();
     } else {
       _load();
     }
@@ -671,6 +712,8 @@ class _LyricsPaneState extends State<LyricsPane>
     }
     _followResume?.cancel();
     _boundary?.cancel();
+    _loadingHintTimer?.cancel();
+    _loadingHintTimer = null;
     // 时钟可能还在转：Ticker.dispose() 断言 !isActive，必须先停。
     _ticker.stop();
     _ticker.dispose();
@@ -880,6 +923,11 @@ class _LyricsPaneState extends State<LyricsPane>
     _followResume = null;
     _followSuspended = false;
     _lastCentered = -1;
+    _cancelLoadingHint();
+    // 请求号在**进门**就领：这首换了歌之后，上一首还在路上的那份响应必须作废，
+    // 否则它回来时会把新歌的歌词/空态顶掉（同步缓存命中那条路尤其容易踩到 ——
+    // 它根本不 await，旧请求的 seq 还是「最新」）。
+    final seq = ++_requestedSeq;
     // 旧歌的展示时钟就地停住：重取期间歌词区是空态，表还转着只是白烧电。
     _boundary?.cancel();
     _boundary = null;
@@ -917,6 +965,22 @@ class _LyricsPaneState extends State<LyricsPane>
       return;
     }
 
+    final query = LyricQuery(
+      title: queryTitle,
+      artist: queryArtist,
+      album: widget.album,
+      duration: widget.duration,
+      neteaseId: id,
+    );
+    // 内存里已经有这首词：同步落 ready，连一帧「正在取歌词…」都不摆。
+    // 切歌词 / 队列、退出再进、同一首重播都走这条 —— 早先每次都要重跑一次
+    // 异步装载，屏上先闪一下等待文案再出词。
+    final cached = peekCachedLyrics(query);
+    if (cached != null) {
+      _settle(cached, query);
+      return;
+    }
+
     _invalidateMeasure();
     // 换歌时清干净上一条的时间轴：留着会让新歌的头两帧按旧歌词滚动。
     setState(() {
@@ -925,7 +989,8 @@ class _LyricsPaneState extends State<LyricsPane>
       _lrc = Lrc.empty;
       _index = -1;
     });
-    final seq = ++_requestedSeq;
+    // 等待文案要压 150ms 才上屏：读盘命中的这一次加载在第 2–3 帧就好了。
+    _armLoadingHint();
     try {
       // QQ 歌：先直接问 QQ 的歌词口（param trans=1 会带译文，lyric/trans 是
       // base64）。兜底链（酷狗/lrclib）只有原文，这就是「QQ 歌没有翻译」的根因。
@@ -967,66 +1032,58 @@ class _LyricsPaneState extends State<LyricsPane>
         }
       }
       final found = (direct != null && direct.isNotEmpty)
-          ? LyricsFound(direct, 'qq')
-          : await findLyrics(
-              LyricQuery(
-                title: queryTitle,
-                artist: queryArtist,
-                album: widget.album,
-                duration: widget.duration,
-                neteaseId: id,
-              ),
-              chain: widget.chain,
-              netease: widget.loader,
-            );
+          ? rememberDirectLyrics(query, LyricsFound(direct, 'qq'))
+          : await findLyrics(query, chain: widget.chain, netease: widget.loader);
       if (!mounted || seq != _requestedSeq) return;
-      // QQ 的歌词口是直连的（`direct`），不走 findLyrics 的出口过滤；
-      // 那份文件同样带「歌名 - 歌手」抬头和 TME 的版权译文，这里统一再过一遍。
-      final lrc = stripLyricMeta(
-        found.lrc,
-        LyricQuery(
-          title: queryTitle,
-          artist: queryArtist,
-          album: widget.album,
-          duration: widget.duration,
-          neteaseId: id,
-        ),
-      );
-      setState(() {
-        _rawLrc = lrc;
-        _rebuildLrc();
-        _invalidateMeasure();
-        // 连不上与没收录是两句话：前者该叫人重试，后者说了实话就完了。
-        _phase = lrc.isEmpty
-            ? (found.failed ? _Phase.failed : _Phase.empty)
-            : _Phase.ready;
-        _index = lrc.isEmpty ? -1 : lrc.indexAt(widget.position);
-      });
-      _notifyLines();
-      _clockBase = widget.position;
-      _lastElapsed = Duration.zero;
-      _tickBase = Duration.zero;
-      _glow.value = _clockBase;
-      // 换歌 / 重取之后重报锚点：上一首的当前句在这里已经不成立了。
-      widget.onLine?.call(_index >= 0 ? _lrc.lines[_index].at : null);
-      if (_phase == _Phase.ready) {
-        _syncClock();
-        // 首帧还没布局，等一帧再滚 —— 否则 viewportDimension 是 0。
-        // 还没到第一句时没有 current index，也不能把 ListView 留在 offset 0：
-        // 那样首句会停在整屏正中（音乐页就是屏幕下半截），等开唱再突然上跳。
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_index >= 0) {
-            _center(_index, animate: false);
-          } else {
-            _restAtHead();
-          }
-        });
-      }
+      _settle(found, query);
     } catch (_) {
       if (!mounted || seq != _requestedSeq) return;
       _invalidateMeasure();
+      _cancelLoadingHint();
       setState(() => _phase = _Phase.failed);
       _notifyLines();
+    }
+  }
+
+  /// 把一份取词结果落到面板上。
+  ///
+  /// 同步缓存命中与异步取词共用这一个出口：两条路的落点（相位、当前行、时钟
+  /// 基准、锚点、首帧滚动）必须一模一样，否则「第二次进歌词页」和「第一次」
+  /// 会长得不一样。
+  void _settle(LyricsFound found, LyricQuery query) {
+    // QQ 的歌词口是直连的（不走 findLyrics 的出口过滤）；那份文件同样带
+    // 「歌名 - 歌手」抬头和 TME 的版权译文，这里统一再过一遍。
+    final lrc = stripLyricMeta(found.lrc, query);
+    _invalidateMeasure();
+    setState(() {
+      _rawLrc = lrc;
+      _rebuildLrc();
+      // 连不上与没收录是两句话：前者该叫人重试，后者说了实话就完了。
+      _phase = lrc.isEmpty
+          ? (found.failed ? _Phase.failed : _Phase.empty)
+          : _Phase.ready;
+      _index = lrc.isEmpty ? -1 : lrc.indexAt(widget.position);
+    });
+    _cancelLoadingHint();
+    _notifyLines();
+    _clockBase = widget.position;
+    _lastElapsed = Duration.zero;
+    _tickBase = Duration.zero;
+    _glow.value = _clockBase;
+    // 换歌 / 重取之后重报锚点：上一首的当前句在这里已经不成立了。
+    widget.onLine?.call(_index >= 0 ? _lrc.lines[_index].at : null);
+    if (_phase == _Phase.ready) {
+      _syncClock();
+      // 首帧还没布局，等一帧再滚 —— 否则 viewportDimension 是 0。
+      // 还没到第一句时没有 current index，也不能把 ListView 留在 offset 0：
+      // 那样首句会停在整屏正中（音乐页就是屏幕下半截），等开唱再突然上跳。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_index >= 0) {
+          _center(_index, animate: false);
+        } else {
+          _restAtHead();
+        }
+      });
     }
   }
 
@@ -1397,7 +1454,14 @@ class _LyricsPaneState extends State<LyricsPane>
         _Phase.ready => _lines(),
         // idle 与 loading 都是「还没结果」：给同一句等待文案，不能落到
         // 「暂无歌词」—— 那是在没查完的时候就先撒了个谎。
-        _Phase.loading || _Phase.idle => _hint('正在取歌词…', '轻点封面回到专辑图'),
+        //
+        // 但这句要过 [loadingHintDelay] 才摆（[_armLoadingHint] 起表）：内存命中
+        // 在第 1 帧就 ready、读盘命中在第 2–3 帧，先摆字的话点「歌词」时屏上会
+        // 白闪一下这句话，看着像每次都在重新取。
+        _Phase.idle || _Phase.loading =>
+          _showLoadingHint
+              ? _hint('正在取歌词…', '轻点封面回到专辑图')
+              : const SizedBox.expand(),
         _Phase.failed => _hint('歌词没取到', '轻点封面回到专辑图，再进一次重试'),
         _ => _emptyHint(),
       },

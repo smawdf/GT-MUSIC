@@ -60,65 +60,45 @@ void main() {
   );
 
   final pageOneSongs = <MusicSong>[
-    const MusicSong(
-      id: 1,
-      name: '屋顶',
-      artist: '温岚',
-      seconds: 319,
-    ),
-    const MusicSong(
-      id: 2,
-      name: '布拉格广场',
-      artist: '蔡依林',
-      seconds: 294,
-    ),
+    const MusicSong(id: 1, name: '屋顶', artist: '温岚', seconds: 319),
+    const MusicSong(id: 2, name: '布拉格广场', artist: '蔡依林', seconds: 294),
   ];
 
   final pageTwoSongs = <MusicSong>[
-    const MusicSong(
-      id: 3,
-      name: '晴天',
-      artist: '周杰伦',
-      seconds: 269,
-    ),
-    const MusicSong(
-      id: 4,
-      name: '以父之名',
-      artist: '周杰伦',
-      seconds: 342,
-    ),
+    const MusicSong(id: 3, name: '晴天', artist: '周杰伦', seconds: 269),
+    const MusicSong(id: 4, name: '以父之名', artist: '周杰伦', seconds: 342),
   ];
 
   ArtistDetail artistDetail({String desc = ''}) => ArtistDetail(
-        profile: ArtistProfile(
-          id: '6452',
-          source: MusicSearchSource.netease,
-          name: '周杰伦',
-          desc: desc,
-          songCount: 4,
-          albumCount: 3,
-        ),
-        albums: const <ArtistAlbum>[
-          ArtistAlbum(
-            id: 11,
-            name: '最伟大的作品',
-            cover: '',
-            trackCount: 12,
-            date: '2022.07.15',
-          ),
-          ArtistAlbum(
-            id: 12,
-            name: '叶惠美',
-            cover: '',
-            trackCount: 11,
-            date: '2003.07.31',
-          ),
-        ],
-        songs: pageOneSongs,
-        similarArtists: const <SimilarArtist>[
-          SimilarArtist(id: '6452', name: '林俊杰', source: 'wy'),
-        ],
-      );
+    profile: ArtistProfile(
+      id: '6452',
+      source: MusicSearchSource.netease,
+      name: '周杰伦',
+      desc: desc,
+      songCount: 4,
+      albumCount: 3,
+    ),
+    albums: const <ArtistAlbum>[
+      ArtistAlbum(
+        id: 11,
+        name: '最伟大的作品',
+        cover: '',
+        trackCount: 12,
+        date: '2022.07.15',
+      ),
+      ArtistAlbum(
+        id: 12,
+        name: '叶惠美',
+        cover: '',
+        trackCount: 11,
+        date: '2003.07.31',
+      ),
+    ],
+    songs: pageOneSongs,
+    similarArtists: const <SimilarArtist>[
+      SimilarArtist(id: '6452', name: '林俊杰', source: 'wy'),
+    ],
+  );
 
   Widget artistHost(
     AppState state, {
@@ -126,22 +106,21 @@ void main() {
     List<MusicSong> moreSongs = const <MusicSong>[],
     String desc = '',
     EdgeInsets padding = EdgeInsets.zero,
-  }) =>
-      MaterialApp(
-        home: MediaQuery(
-          data: MediaQueryData.fromView(
-            WidgetsBinding.instance.platformDispatcher.views.single,
-          ).copyWith(padding: padding),
-          child: ArtistPage(
-            row: artistRow,
-            state: state,
-            onOpenBook: (id) async => played.add(id),
-            onOpenPlaylist: (_) {},
-            onClose: () {},
-            service: _PagedArtist(artistDetail(desc: desc), moreSongs: moreSongs),
-          ),
-        ),
-      );
+  }) => MaterialApp(
+    home: MediaQuery(
+      data: MediaQueryData.fromView(
+        WidgetsBinding.instance.platformDispatcher.views.single,
+      ).copyWith(padding: padding),
+      child: ArtistPage(
+        row: artistRow,
+        state: state,
+        onOpenBook: (id) async => played.add(id),
+        onOpenPlaylist: (_) {},
+        onClose: () {},
+        service: _PagedArtist(artistDetail(desc: desc), moreSongs: moreSongs),
+      ),
+    ),
+  );
 
   /// 点「加载更多」把第二页曲目接上，并让它们在树上可见。
   Future<void> loadSecondPage(WidgetTester tester) async {
@@ -205,12 +184,9 @@ void main() {
       expect(state.queue.shuffle, isFalse);
       expect(state.queue.current?.bookId, musicBook(target).id);
       // 第一页与第二页的每一首都进了队列。
-      expect(
-        state.queue.items.map((item) => item.bookId).toList(),
-        <String>[
-          for (final s in [...pageOneSongs, ...pageTwoSongs]) musicBook(s).id,
-        ],
-      );
+      expect(state.queue.items.map((item) => item.bookId).toList(), <String>[
+        for (final s in [...pageOneSongs, ...pageTwoSongs]) musicBook(s).id,
+      ]);
     });
 
     testWidgets('点第 2 页最后一首也拿到正确 index（不是 -1）', (tester) async {
@@ -232,8 +208,7 @@ void main() {
       expect(state.queue.current?.bookId, musicBook(target).id);
     });
 
-    testWidgets('artist-shuffle 随机播放打包全部已加载歌曲且 shuffle=true',
-        (tester) async {
+    testWidgets('artist-shuffle 随机播放打包全部已加载歌曲且 shuffle=true', (tester) async {
       final state = AppState();
       final played = <String>[];
       await tester.pumpWidget(
@@ -319,9 +294,7 @@ void main() {
 
     testWidgets('长按曲目行打开同一个 iOS 菜单且锚在行上', (tester) async {
       final state = AppState();
-      await tester.pumpWidget(
-        artistHost(state, played: <String>[]),
-      );
+      await tester.pumpWidget(artistHost(state, played: <String>[]));
       await settle(tester);
 
       await longPressArtistRow(tester, 2);
@@ -330,10 +303,7 @@ void main() {
       expect(state.queue.items, isEmpty);
       await tester.tap(find.text('下一首播放'));
       await tester.pump();
-      expect(
-        state.queue.items.single.bookId,
-        musicBook(pageOneSongs[1]).id,
-      );
+      expect(state.queue.items.single.bookId, musicBook(pageOneSongs[1]).id);
       await drainToast(tester);
       await tester.pump(const Duration(milliseconds: 350));
       expect(
@@ -345,15 +315,16 @@ void main() {
 
   group('ArtistPage：Apple 动效与版式', () {
     testWidgets('卡片用 AppleCardPressable；滚动用 BouncingScrollPhysics；'
-        '底部留白含安全区；简介用 AnimatedSize；收藏圆用 BackdropFilter',
-        (tester) async {
+        '底部留白含安全区；简介用 AnimatedSize；收藏圆用 BackdropFilter', (tester) async {
       const bottomInset = EdgeInsets.only(bottom: 24);
       await tester.pumpWidget(
         artistHost(
           AppState(),
           played: <String>[],
-          desc: '华语流行乐男歌手、音乐人，出生于台湾省新北市，'
-              '是华语乐坛最具影响力的创作歌手之一，代表作数以百计。' * 40,
+          desc:
+              '华语流行乐男歌手、音乐人，出生于台湾省新北市，'
+                  '是华语乐坛最具影响力的创作歌手之一，代表作数以百计。' *
+              40,
           padding: bottomInset,
         ),
       );
@@ -362,10 +333,7 @@ void main() {
       final scrollView = tester.widget<CustomScrollView>(
         find.byType(CustomScrollView),
       );
-      expect(
-        scrollView.physics,
-        isA<BouncingScrollPhysics>(),
-      );
+      expect(scrollView.physics, isA<BouncingScrollPhysics>());
       final bouncing = scrollView.physics as BouncingScrollPhysics;
       expect(bouncing.parent, isA<AlwaysScrollableScrollPhysics>());
 
@@ -381,19 +349,13 @@ void main() {
       final albumStripCards = tester.widgetList<AppleCardPressable>(
         find.byType(AppleCardPressable),
       );
-      expect(
-        albumStripCards.any((card) => card.borderRadius == 12),
-        isTrue,
-      );
+      expect(albumStripCards.any((card) => card.borderRadius == 12), isTrue);
 
       final tintAnimations = tester.widgetList<TweenAnimationBuilder<Color?>>(
         find.byType(TweenAnimationBuilder<Color?>),
       );
       expect(tintAnimations, isNotEmpty);
-      expect(
-        tintAnimations.first.duration,
-        const Duration(milliseconds: 420),
-      );
+      expect(tintAnimations.first.duration, const Duration(milliseconds: 420));
       expect(tintAnimations.first.curve, Curves.easeOutCubic);
       expect(tintAnimations.first.tween, isA<ColorTween>());
       expect((tintAnimations.first.tween as ColorTween).end, TintFace.fallback);
@@ -439,7 +401,7 @@ void main() {
       final spacer = tester.widget<SizedBox>(
         find.descendant(of: spacerFinder, matching: find.byType(SizedBox)),
       );
-      expect(spacer.height, bottomInset.bottom + 36);
+      expect(spacer.height, bottomInset.bottom + 76 + 14 + 24);
 
       // 顶栏收藏圆背后有一层 14 半径的毛玻璃（Positioned 顶栏一直在树上）。
       final favorite = find.byKey(const ValueKey('artist-favorite'));
@@ -456,56 +418,36 @@ void main() {
   // ---------------------------------------------------------------------------
 
   const customSongs = <MusicSong>[
-    MusicSong(
-      id: 1,
-      name: '晴天',
-      artist: '周杰伦',
-      seconds: 269,
-      rid: 'wy:1',
-    ),
-    MusicSong(
-      id: 2,
-      name: '稻香',
-      artist: '周杰伦',
-      seconds: 223,
-      rid: 'wy:2',
-    ),
-    MusicSong(
-      id: 3,
-      name: '夜曲',
-      artist: '周杰伦',
-      seconds: 205,
-      rid: 'wy:3',
-    ),
+    MusicSong(id: 1, name: '晴天', artist: '周杰伦', seconds: 269, rid: 'wy:1'),
+    MusicSong(id: 2, name: '稻香', artist: '周杰伦', seconds: 223, rid: 'wy:2'),
+    MusicSong(id: 3, name: '夜曲', artist: '周杰伦', seconds: 205, rid: 'wy:3'),
   ];
 
-  Future<CustomPlaylist> makePlaylist() => CustomPlaylistStore.create(
-        '测试歌单',
-        initialSongs: customSongs,
-      );
+  Future<CustomPlaylist> makePlaylist() =>
+      CustomPlaylistStore.create('测试歌单', initialSongs: customSongs);
 
   Widget customHost(
     CustomPlaylist pl,
     AppState state, {
     required List<String> opened,
     EdgeInsets padding = EdgeInsets.zero,
-  }) =>
-      MaterialApp(
-        home: MediaQuery(
-          data: MediaQueryData.fromView(
-            WidgetsBinding.instance.platformDispatcher.views.single,
-          ).copyWith(padding: padding),
-          child: CustomPlaylistPage(
-            playlistId: pl.id,
-            state: state,
-            onOpenBook: (id) async => opened.add(id),
-          ),
-        ),
-      );
+  }) => MaterialApp(
+    home: MediaQuery(
+      data: MediaQueryData.fromView(
+        WidgetsBinding.instance.platformDispatcher.views.single,
+      ).copyWith(padding: padding),
+      child: CustomPlaylistPage(
+        playlistId: pl.id,
+        state: state,
+        onOpenBook: (id) async => opened.add(id),
+      ),
+    ),
+  );
 
   group('CustomPlaylistPage：播放与随机', () {
-    testWidgets('custom-playlist-shuffle 真打乱入队，shuffle=true 且队列含全部歌',
-        (tester) async {
+    testWidgets('custom-playlist-shuffle 真打乱入队，shuffle=true 且队列含全部歌', (
+      tester,
+    ) async {
       final pl = await makePlaylist();
       final state = AppState();
       final opened = <String>[];
@@ -521,12 +463,9 @@ void main() {
       expect(state.queue.index, 0);
       expect(state.queue.shuffle, isTrue);
       expect(state.queue.current?.bookId, opened.single);
-      expect(
-        state.queue.items.map((item) => item.bookId).toSet(),
-        <String>{
-          for (final s in customSongs) musicBook(s).id,
-        },
-      );
+      expect(state.queue.items.map((item) => item.bookId).toSet(), <String>{
+        for (final s in customSongs) musicBook(s).id,
+      });
     });
 
     testWidgets('custom-playlist-play 按原顺序入队，shuffle=false', (tester) async {
@@ -545,16 +484,14 @@ void main() {
       expect(state.queue.length, 3);
       expect(state.queue.index, 0);
       expect(state.queue.shuffle, isFalse);
-      expect(
-        state.queue.items.map((item) => item.bookId).toList(),
-        <String>[for (final s in customSongs) musicBook(s).id],
-      );
+      expect(state.queue.items.map((item) => item.bookId).toList(), <String>[
+        for (final s in customSongs) musicBook(s).id,
+      ]);
     });
   });
 
   group('CustomPlaylistPage：重命名对话框与 UI', () {
-    testWidgets('重命名对话框重建后保留输入，提交成功且无 controller 异常',
-        (tester) async {
+    testWidgets('重命名对话框重建后保留输入，提交成功且无 controller 异常', (tester) async {
       final pl = await makePlaylist();
       final state = AppState();
       await tester.pumpWidget(customHost(pl, state, opened: <String>[]));
@@ -618,8 +555,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
     });
 
-    testWidgets('顶栏圆用 BackdropFilter；底部留白含安全区；'
-        '加载态用 CupertinoActivityIndicator', (tester) async {
+    testWidgets('顶栏圆用 BackdropFilter；底部留白含常驻底栏高度；加载态用骨架屏', (tester) async {
       const bottomInset = EdgeInsets.only(bottom: 20);
       final pl = await makePlaylist();
       final state = AppState();
@@ -647,10 +583,7 @@ void main() {
         find.byType(TweenAnimationBuilder<Color?>),
       );
       expect(tintAnimations, isNotEmpty);
-      expect(
-        tintAnimations.first.duration,
-        const Duration(milliseconds: 420),
-      );
+      expect(tintAnimations.first.duration, const Duration(milliseconds: 420));
       expect(tintAnimations.first.curve, Curves.easeOutCubic);
       expect(tintAnimations.first.tween, isA<ColorTween>());
       expect((tintAnimations.first.tween as ColorTween).end, TintFace.fallback);
@@ -663,11 +596,12 @@ void main() {
       final spacer = tester.widget<SizedBox>(
         find.descendant(of: spacerFinder, matching: find.byType(SizedBox)),
       );
-      expect(spacer.height, bottomInset.bottom + 36);
+      expect(spacer.height, bottomInset.bottom + 76 + 14 + 24);
     });
 
-    testWidgets('加载中展示 CupertinoActivityIndicator，没有 Material 转圈',
-        (tester) async {
+    testWidgets('加载中展示 CupertinoActivityIndicator，没有 Material 转圈', (
+      tester,
+    ) async {
       // CustomPlaylistStore.byId 是异步的，pumpWidget 后第一帧仍在 loading。
       await tester.pumpWidget(
         MaterialApp(
@@ -710,6 +644,5 @@ class _PagedArtist extends ArtistDetailService {
   Future<List<ArtistAlbum>> moreAlbums(
     ArtistProfile profile, {
     required int offset,
-  }) async =>
-      const <ArtistAlbum>[];
+  }) async => const <ArtistAlbum>[];
 }

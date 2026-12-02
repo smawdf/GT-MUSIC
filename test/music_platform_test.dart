@@ -144,15 +144,24 @@ void main() {
       expect(s.enabledIds, ['kg', 'wy', 'qq']);
     });
 
-    test('chipLabel：全开说三平台，单开说名字，两个用点隔开', () {
-      expect(MusicSources.defaults.chipLabel, '三平台');
+    test('chipLabel：多平台念首选平台与源数，单平台只说名字', () {
+      // 多平台时把首选平台念出来：拖动账号顺序后这一行会跟着变，
+      // 排序才看得见（旧值「三平台 / 网易云 · 酷狗」看不出谁在前面）。
+      expect(MusicSources.defaults.chipLabel, '网易云优先 · 3源');
       const one = MusicSources(
         enabled: [MusicPlatform.kugou],
         order: [MusicPlatform.netease, MusicPlatform.qq, MusicPlatform.kugou],
       );
       expect(one.chipLabel, '酷狗');
       final two = MusicSources.defaults.toggle(MusicPlatform.qq);
-      expect(two.chipLabel, '网易云 · 酷狗');
+      expect(two.chipLabel, '网易云优先 · 2源');
+      // 把酷狗拖到第一位：标签立刻改口。
+      final reordered = MusicSources.defaults.reorder([
+        MusicPlatform.kugou,
+        MusicPlatform.netease,
+        MusicPlatform.qq,
+      ]);
+      expect(reordered.chipLabel, '酷狗优先 · 3源');
     });
   });
 

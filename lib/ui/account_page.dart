@@ -377,7 +377,9 @@ class AccountPageState extends State<AccountPage> {
                 platformRow(p),
             ],
           ),
-          sectionLabel('听书', top: MeiloSkin.gapCard + MeiloSkin.gapTight),
+          // 「视频与有声」：B 站登录不只给听书用，视频与有声合集在同一档；
+          // 只写「听书」会让「用 B 站账号登进来听歌 / 看视频」的人以为登错地方。
+          sectionLabel('视频与有声', top: MeiloSkin.gapCard + MeiloSkin.gapTight),
           IosPlainList(
             children: <Widget>[
               for (final p in AccountPlatform.forDomain(AccountDomain.book))

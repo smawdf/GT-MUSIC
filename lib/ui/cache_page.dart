@@ -136,6 +136,9 @@ class CacheUsageRow extends StatelessWidget {
     final current = usage;
     final empty = current == null || current.isEmpty;
     final blocked = empty || clearing;
+    // 单位跟着内容模式走：缓存下来的每一个文件在音乐模式里是一首歌（首），
+    // 在听书模式里是一回（集）。全站只有一个量词会让人以为「缓存只属于听书」。
+    final unit = ModeScope.isMusic(context) ? '首' : '集';
 
     return IosPlainList(
       dark: dark,
@@ -145,7 +148,7 @@ class CacheUsageRow extends StatelessWidget {
           title: '已缓存',
           subtitle: current == null
               ? '统计中…'
-              : '${current.count} 集 · ${formatCacheBytes(current.bytes)}',
+              : '${current.count} $unit · ${formatCacheBytes(current.bytes)}',
           trailing: IosRowAction(
             label: clearing ? '正在清空…' : '清空',
             onTap: blocked ? null : onClear,
@@ -193,9 +196,7 @@ class CacheBudgetRow extends StatelessWidget {
         IosListRow(
           leading: const IosGlyph(AppIcons.download),
           title: '音频缓存上限',
-          subtitle: current <= 0
-              ? '不做自动淘汰，占多少留多少'
-              : '超出后按最近最少使用的顺序自动淘汰旧缓存',
+          subtitle: current <= 0 ? '不做自动淘汰，占多少留多少' : '超出后按最近最少使用的顺序自动淘汰旧缓存',
           trailing: IosPopUpButton<int>(
             options: choices,
             selected: current,
@@ -289,47 +290,34 @@ class _CacheBucketRowState extends State<CacheBucketRow> {
   @override
   Widget build(BuildContext context) {
     final dark = iosIsDark(context);
-    final tracking = iosTracking(context);
     final current = _usage;
     final empty = current == null || current.isEmpty;
     final blocked = empty || _clearing;
+    // 占用写进副标（`张 · 大小`），行尾只留那一颗动作键。
+    //
+    // 早先两者挤在 trailing 里：窄屏上 118dp 的数字被截成「23 张 · 1…」，
+    // 「清理」两个字也跟着贴到屏幕边缘。副标本来就是「这一行是什么、占多少」
+    // 的位置，数字放这儿既读得全，也不跟按钮抢宽度。
+    final usageText = current == null
+        ? '正在统计…'
+        : '当前 ${current.count} ${widget.unit} · '
+              '${formatCacheBytes(current.bytes)}';
     return IosPlainList(
       dark: dark,
       children: <Widget>[
         IosListRow(
           leading: IosGlyph(widget.icon),
           title: widget.title,
-          subtitle: widget.subtitle,
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 118),
-                child: Text(
-                  current == null
-                      ? '统计中…'
-                      : '${current.count} ${widget.unit} · '
-                            '${formatCacheBytes(current.bytes)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.right,
-                  style: MeiloType.footnote(
-                    tracking,
-                  ).copyWith(color: MeiloSkin.sub(dark)),
-                ),
-              ),
-              const SizedBox(width: 4),
-              KeyedSubtree(
-                key: widget.clearActionKey,
-                child: IosRowAction(
-                  label: _clearing ? '正在清理…' : '清理',
-                  onTap: blocked ? null : _clear,
-                  color: blocked
-                      ? MeiloSkin.faint(dark)
-                      : MeiloSkin.destructive(dark),
-                ),
-              ),
-            ],
+          subtitle: '${widget.subtitle}$usageText。',
+          trailing: KeyedSubtree(
+            key: widget.clearActionKey,
+            child: IosRowAction(
+              label: _clearing ? '正在清理…' : '清理',
+              onTap: blocked ? null : _clear,
+              color: blocked
+                  ? MeiloSkin.faint(dark)
+                  : MeiloSkin.destructive(dark),
+            ),
           ),
         ),
       ],
@@ -342,11 +330,7 @@ class _CacheBucketRowState extends State<CacheBucketRow> {
 /// 听书整本与「下载全部」共用同一个 [DownloadManager] 队列；这里把它摊开：
 /// 支持单条暂停、全部暂停，以及长按/多选后批量删除（连本地文件一起删）。
 class DownloadTasksCard extends StatefulWidget {
-  const DownloadTasksCard({
-    super.key,
-    required this.downloads,
-    this.onChanged,
-  });
+  const DownloadTasksCard({super.key, required this.downloads, this.onChanged});
 
   final DownloadManager downloads;
 
@@ -362,7 +346,9 @@ class _DownloadTasksCardState extends State<DownloadTasksCard> {
   final Set<String> _selected = <String>{};
 
   Future<void> _deleteSelected(BuildContext context) async {
-    final activeKeys = <String>{for (final t in widget.downloads.tasks) t.bookId};
+    final activeKeys = <String>{
+      for (final t in widget.downloads.tasks) t.bookId,
+    };
     final keys = _selected.intersection(activeKeys).toList(growable: false);
     if (keys.isEmpty) return;
     final ok = await confirmDestructive(
@@ -399,7 +385,15 @@ class _DownloadTasksCardState extends State<DownloadTasksCard> {
   }
 
   Widget _progressBar(DownloadTask task, Color accent, Color track) {
-    final value = task.total > 0 ? task.progress : 0.0;
+    // 单集下载按字节算（progressRatio），整本才按集数；两者都要求「已知总量」。
+    // 还不知道总字节 / 还没清点完时给 null —— 不定进度条，而不是一条永远 0%。
+    // 已经停下 / 下完的任务不给 null：不定进度条会一直转，看起来像还在跑。
+    final known = task.isSingle
+        ? (task.expectedBytes ?? 0) > 0
+        : task.total > 0;
+    final double? value = known
+        ? task.progressRatio
+        : (task.running ? null : task.progress);
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 2),
       child: ClipRRect(

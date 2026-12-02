@@ -6,7 +6,6 @@ import 'package:gt_listen/music_book.dart';
 import 'package:gt_listen/music_search_rows.dart';
 import 'package:gt_listen/music_feed.dart';
 import 'package:gt_listen/state.dart';
-import 'package:gt_listen/ui/ios/app_icons.dart';
 import 'package:gt_listen/ui/music_library_page.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -346,9 +345,11 @@ void main() {
     expect(opened!.kind, 'playlist');
     expect(opened!.id, 3778678);
 
-    await tester.tap(find.byIcon(AppIcons.delete).first);
-    await tester.pump();
-    await tester.pump();
+    // 行尾不再常驻垃圾桶：长按弹 Apple Music 上下文菜单取消收藏（问题 #17/#19）。
+    await tester.longPress(find.text('深夜书房'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消收藏').last);
+    await tester.pumpAndSettle();
 
     expect(find.text('深夜书房'), findsNothing);
     final left = await LibraryStore.load();

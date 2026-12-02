@@ -250,7 +250,14 @@ void main() {
       find.byType(CustomScrollView),
     );
     final hasIosRefresh = scrolls.any(
-      (s) => s.slivers.any((sliver) => sliver is CupertinoSliverRefreshControl),
+      (s) => s.slivers.any(
+        (sliver) =>
+            sliver is CupertinoSliverRefreshControl ||
+            // 首页把刷新控件包进 SliverPadding 让开状态栏（P1-7），
+            // 与发现页同一结构。
+            (sliver is SliverPadding &&
+                sliver.child is CupertinoSliverRefreshControl),
+      ),
     );
     expect(hasIosRefresh, isTrue, reason: '音乐首页必须使用 iOS 原生下拉刷新');
     expect(find.byType(RefreshIndicator), findsNothing);

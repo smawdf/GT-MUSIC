@@ -670,7 +670,60 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
+    /// 同一副蓝牙耳机会同时暴露多个 profile（A2DP 媒体 / BLE / SCO 通话）。
+    /// 面板只该显示一条，取「音质最好、最像用户在听歌」的那个 profile 当代表：
+    /// A2DP (0) > BLE (1) > SCO (2)。数字越小优先级越高。
+    private fun bluetoothProfileRank(type: Int): Int = when (type) {
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> 0
+        AudioDeviceInfo.TYPE_BLE_HEADSET,
+        AudioDeviceInfo.TYPE_BLE_SPEAKER -> 1
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> 2
+        else -> 3
+    }
+
+    /// 蓝牙设备可用的物理地址（API 28+）；没有/是占位零地址时返回 null。
+    ///
+    /// 同一个逻辑设备的 A2DP 与 SCO 两条 AudioDeviceInfo 的 `id` 不同，但地址
+    /// 相同 —— 这是最可靠的去重键。拿不到地址才退回按 productName 归一化去重。
+    private fun bluetoothAddressOf(device: AudioDeviceInfo): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        val address = try {
+            device.address
+        } catch (e: Exception) {
+            null
+        }
+        val trimmed = address?.trim()?.lowercase() ?: return null
+        if (trimmed.isEmpty() || trimmed == "00:00:00:00:00:00") return null
+        return trimmed
+    }
+
+    private fun deviceLabel(type: String, device: AudioDeviceInfo): String = when (type) {
+        "speaker" -> "手机扬声器"
+        "bluetooth" -> device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "蓝牙设备"
+        "wiredHeadset" -> "有线耳机"
+        "usb" -> "USB 音频设备"
+        else -> "音频设备"
+    }
+
+    /// 去重键：扬声器只有一条；蓝牙优先按地址、否则按归一化名称；有线/USB 按名称。
+    private fun logicalDeviceKey(type: String, device: AudioDeviceInfo, label: String): String {
+        val normalized = label.trim().lowercase()
+        return when (type) {
+            "speaker" -> "speaker"
+            "bluetooth" -> bluetoothAddressOf(device)?.let { "bluetooth:addr:$it" }
+                ?: "bluetooth:name:$normalized"
+            else -> "$type:$normalized"
+        }
+    }
+
     /// 列举已连接的输出设备，去重并标记活跃项。
+    ///
+    /// 两条硬约束：
+    ///  1. 同一逻辑设备只留一条 —— 连接 Xiaomi Buds 4 Pro 时 Android 会同时报
+    ///     A2DP / SCO / BLE 三条，以前按 `"$type:${device.id}"` 去重，于是面板里
+    ///     出现两条同名条目；现在按地址（或名称）合并，并让高优先级 profile 胜出。
+    ///  2. 最多一条 `active == true` —— 以前给所有 `type == activeOutputType` 的
+    ///     条目都标了 true，两条蓝牙就都写着「当前输出」并打勾。
     private fun listAudioOutputDevices(): List<Map<String, Any>> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return listOf(
@@ -685,38 +738,50 @@ class MainActivity : AudioServiceActivity() {
         return try {
             val all = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
             val active = activeOutputType(all)
-            val seen = HashSet<String>()
-            val result = mutableListOf<Map<String, Any>>()
+            // key -> (profile 优先级, 条目)。LinkedHashMap 保持首次出现的顺序，
+            // 「当前输出」的挑选因此稳定可预测。
+            val chosen = LinkedHashMap<String, Pair<Int, MutableMap<String, Any>>>()
             for (device in all) {
                 val type = classifyOutputType(device.type)
                 // 只保留认识的类型；其它（如 HDMI / 电话听筒）先不摆进面板。
                 if (type == "other") continue
-                val id = "$type:${device.id}"
-                if (!seen.add(id)) continue
-                val label = when (type) {
-                    "speaker" -> "手机扬声器"
-                    "bluetooth" -> device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "蓝牙设备"
-                    "wiredHeadset" -> "有线耳机"
-                    "usb" -> "USB 音频设备"
-                    else -> "音频设备"
+                val label = deviceLabel(type, device)
+                val key = logicalDeviceKey(type, device, label)
+                val rank = if (type == "bluetooth") bluetoothProfileRank(device.type) else 0
+                val existing = chosen[key]
+                if (existing == null) {
+                    val entry = mutableMapOf<String, Any>(
+                        "id" to "$type:${device.id}",
+                        "name" to label,
+                        "type" to type,
+                    )
+                    chosen[key] = rank to entry
+                } else if (rank < existing.first) {
+                    // 同一副耳机又报了一个更合适的 profile（例如 A2DP 在 SCO 之后
+                    // 才出现）：换掉旧条目，但沿用首次出现的顺序。
+                    existing.second["id"] = "$type:${device.id}"
+                    existing.second["name"] = label
+                    chosen[key] = rank to existing.second
                 }
-                result += mapOf(
-                    "id" to id,
-                    "name" to label,
-                    "type" to type,
-                    "active" to (type == active),
-                )
+            }
+            // 只给第一条命中 activeOutputType 的条目打勾，绝不同时标多条。
+            var activeAssigned = false
+            val result = chosen.values.map { (_, entry) ->
+                val isActive = !activeAssigned && entry["type"] == active
+                if (isActive) activeAssigned = true
+                entry + ("active" to isActive)
             }
             // 某些 ROM 连内置扬声器都不报：补一条，别让面板空着。
             if (result.none { it["active"] == true }) {
-                result += mapOf(
+                result + mapOf(
                     "id" to "speaker",
                     "name" to "手机扬声器",
                     "type" to "speaker",
                     "active" to true,
                 )
+            } else {
+                result
             }
-            result
         } catch (e: Exception) {
             listOf(
                 mapOf(

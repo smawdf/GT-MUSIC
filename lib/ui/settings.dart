@@ -11,6 +11,7 @@ import '../account/account_store.dart';
 import '../audio_crossfade.dart';
 import '../app_info.dart';
 import '../audio_cache.dart';
+import '../audio_output.dart';
 import '../core/lyric_style.dart';
 import '../core/liquid_theme_reveal.dart';
 import '../core/meilo_skin.dart';
@@ -20,7 +21,6 @@ import '../audio_eq.dart';
 import '../core/settings_backup.dart';
 import '../core/skin_controller.dart';
 import '../core/theme_controller.dart';
-import '../core/motion.dart';
 import '../cover_cache.dart';
 import '../custom_playlist_store.dart';
 import '../downloaded_library.dart';
@@ -39,6 +39,7 @@ import '../state.dart';
 import '../subsonic.dart';
 import 'account_page.dart';
 import 'appearance.dart';
+import 'audio_output_sheet.dart';
 import '../downloads.dart';
 import 'cache_page.dart';
 import 'common.dart';
@@ -145,6 +146,32 @@ class SettingsView extends StatefulWidget {
   State<SettingsView> createState() => SettingsViewState();
 }
 
+/// 设置栈里可以再下钻一层的页面。
+///
+/// 早先这里是 6 个各自的布尔量（`_subOpen` / `_srcOpen` / `_lxOpen` /
+/// `_prioOpen` / `_auditOpen` / `_eqOpen`）：每加一个面板要改 declare / 开 /
+/// 关 / 复位 / 判定 / 选页 六处，漏一处就是「点进去退不出来」或「标题写着
+/// 音源链路、页面却是自建库」。现在只存「停在哪一页」，其余全是推导。
+///
+/// 它们都不是 [SettingsGroup]：目录页上不该为「自建库」「音源体检」这类一次性
+/// 配置 / 诊断多出六行入口，它们挂在「音源」与「应用」二级页下面。
+enum _DeepPage {
+  subsonic('自建库', 'sub'),
+  eq('均衡器', 'eq'),
+  sourceRules('音源链路', 'src'),
+  lxScripts('社区音源脚本', 'lx'),
+  sourcePriority('音源优先级', 'prio'),
+  sourceAudit('音源体检', 'audit');
+
+  const _DeepPage(this.title, this.key);
+
+  /// 二级页顶栏标题。
+  final String title;
+
+  /// PageStorageKey 的尾段：每页一个，深层页一律从顶部开始。
+  final String key;
+}
+
 class SettingsViewState extends State<SettingsView> {
   /// 强调色跟随皮肤（accentFor 按深浅解析成系统红 / 其深色版）。
   Color get _accent => iosAccent(context);
@@ -152,42 +179,20 @@ class SettingsViewState extends State<SettingsView> {
   /// 当前展开的板块；null = 停在目录页。
   SettingsGroup? _open;
 
-  /// 「服务与支持」里再下钻一层到自建库设置。
+  /// 当前停在哪个深层页；null = 没下钻。
   ///
-  /// 没有为它往 [SettingsGroup] 里加枚举值：那一层只属于支持板块，
-  /// 加进去会让目录页多出一行没有任何意义的板块入口。一个布尔量更诚实。
-  bool _subOpen = false;
+  /// 一个值就够：这些页彼此互斥（同屏只显示一页），也就不存在「两个都开着」
+  /// 这种要靠布尔量互相兜底的状态。
+  _DeepPage? _deep;
 
-  /// 「服务与支持」里再下钻的第二层：音源链路面板。
+  /// 音频输出设备（蓝牙 / 耳机 / 扬声器）的控制器。
   ///
-  /// 和自建库一样是一个布尔量。它不是配置页，是诊断页 —— 摆的是每条链路此刻
-  /// 的可用性、冷却剩余和最近错误，用户排「这本放不出来」时才会点进来。
-  bool _srcOpen = false;
+  /// 设置页自己持有一份：播放页那份是随播放舞台建的，用户从设置里换输出时
+  /// 播放页可能还没被创建过。`start()` 只订阅一次热插拔，重复调用是空操作。
+  late final AudioOutputController _audioOutput = AudioOutputController();
 
-  /// 一级「扩展」再下钻的第四层：音源优先级（脚本先试还是内置先试）。
-  ///
-  /// 它和「社区音源脚本」是两件事：那一页管「收哪些脚本进来」，这一页管
-  /// 「试的先后」。分成两页是因为一个是一次性动作、一个是随时要回来看的
-  /// 当前状态。
-  bool _prioOpen = false;
-
-  /// 一级「扩展」再下钻的第三层：社区音源脚本管理。
-  ///
-  /// 与自建库、音源链路同样是布尔量：目录页不该为一个「增删脚本」的功能
-  /// 多出一行板块入口。
-  bool _lxOpen = false;
-
-  /// 一级「扩展」再下钻的第五层：音源体检报告。
-  ///
-  /// 它和「音源链路」正好互补：那一页读运行时统计（不联网、即时），这一页
-  /// 真的去每个平台取一遍链（联网、慢、要后台跑）。因为跑一轮要几十秒，
-  /// 它必须能脱离页面继续 —— 状态与报告都在 [SourceAuditService] 单例里，
-  /// 这个布尔量只负责「现在显示的是哪一页」。
-  bool _auditOpen = false;
-
-  /// 均衡器是独立整页，走 Navigator（与「外观」页同一层），返回时由系统返回键
-  /// 自己处理，不占设置栈的布尔面板位。
-  bool _eqOpen = false;
+  /// 自建歌单条数。数据页那行「自建歌单」要报的数，进页面前读一次。
+  int _playlistCount = 0;
 
   /// 音源体检服务（全局单例）。体检比本页活得久：用户退出去它照跑，
   /// 回来时报告已经在这儿了，所以这里拿的是单例而不是自己 new 一个。
@@ -226,26 +231,20 @@ class SettingsViewState extends State<SettingsView> {
   /// 用整页的 `context` 算 anchor 会弹到屏幕外（同播放页的胶囊，见
   /// lib/ui/now_playing.dart 的 `_qualityChipKey`）。
 
-  /// 是否停在二级板块。Shell 的返回键靠它决定「退一层」还是「退出 App」。
+  /// 是否停在二级页面（板块页或深层页）。Shell 的返回键靠它决定「退一层」还是
+  /// 「退出 App」。
   ///
-  /// 自建库与音源链路现在从一级「扩展」直接进，`_open` 仍是 null，所以这两个
-  /// 布尔量也得算「在深层」—— 漏掉它们，系统返回键会当场退出 App。
-  bool get hasDeepPage =>
-      _open != null ||
-      _subOpen ||
-      _srcOpen ||
-      _lxOpen ||
-      _prioOpen ||
-      _auditOpen ||
-      _eqOpen;
+  /// 判据只取这两处状态：板块页看 [_open]，下钻页看 [_deep]。早先那 6 个布尔量
+  /// 各自代表一页，加一页就要在这里补一行 —— 漏掉的结果是系统返回键当场退出
+  /// App，刚填一半的地址也跟着没了。
+  bool get hasDeepPage => _open != null || _deep != null;
 
   /// 把「现在还在深层吗」告诉 Shell。
   ///
   /// 判据统一取 [hasDeepPage]：Shell 侧自带同值短路（lib/main.dart 的
-  /// onDeepChanged），多喊一次不会重绘。早先只有 [_setOpen] 喊这一句，而
-  /// 自建库 / 音源链路 / 社区音源脚本 / 音源优先级这四张页面是从目录页直接
-  /// 进的、`_open` 一直是 null —— 开了却不喊，Shell 仍以为停在目录页，
-  /// 系统返回键当场跳去了首页，刚填一半的地址也跟着没了。
+  /// onDeepChanged），多喊一次不会重绘。所有改变深度的入口（[_openDeep] /
+  /// [_setOpen] / [closeDeepPage]）都必须经过 [_togglePanel] 或 [_setOpen]，
+  /// 漏喊一次 Shell 就以为停在目录页，系统返回键当场退出 App。
   void _syncDeep() => widget.onDeepChanged?.call(hasDeepPage);
 
   /// Home 头像入口：直接跳到账号板块。
@@ -254,40 +253,27 @@ class SettingsViewState extends State<SettingsView> {
   /// 滚动位移只驱动顶栏与大标题的局部重建，不重建整张设置表。
   final ValueNotifier<double> _scrollOffset = ValueNotifier<double>(0);
 
-  /// 内层四张诊断页的开关都从这里走：改完状态立刻同步一次给 Shell。
+  /// 内层深层页的开关都从这里走：改完状态立刻同步一次给 Shell。
   void _togglePanel(VoidCallback change) {
     _scrollOffset.value = 0;
     setState(change);
     _syncDeep();
   }
 
-  /// 系统返回键被 Shell 拦下时调这里：先退板块，再轮到 Shell 退出 App。
+  /// 打开一个深层页。
+  void _openDeep(_DeepPage page) {
+    HapticFeedback.selectionClick();
+    _togglePanel(() => _deep = page);
+  }
+
+  /// 系统返回键被 Shell 拦下时调这里：先退深层页，再退板块，最后才轮到 Shell
+  /// 退出 App。
   ///
-  /// 自建库那一层要先单独收：它在「关于」里又下钻了一层，直接整组退出去会
-  /// 一次跳两级 —— 用户按一下返回却回到了目录，刚填一半的地址也跟着没了。
+  /// 深层页必须先单独收：它们挂在某个板块下面（音源 / 应用），直接整组退出去
+  /// 会一次跳两级 —— 用户按一下返回却回到了目录，刚填一半的地址也跟着没了。
   void closeDeepPage() {
-    if (_auditOpen) {
-      _togglePanel(() => _auditOpen = false);
-      return;
-    }
-    if (_eqOpen) {
-      _togglePanel(() => _eqOpen = false);
-      return;
-    }
-    if (_prioOpen) {
-      _togglePanel(() => _prioOpen = false);
-      return;
-    }
-    if (_lxOpen) {
-      _togglePanel(() => _lxOpen = false);
-      return;
-    }
-    if (_srcOpen) {
-      _togglePanel(() => _srcOpen = false);
-      return;
-    }
-    if (_subOpen) {
-      _togglePanel(() => _subOpen = false);
+    if (_deep != null) {
+      _togglePanel(() => _deep = null);
       return;
     }
     _setOpen(null);
@@ -295,44 +281,27 @@ class SettingsViewState extends State<SettingsView> {
 
   void _setOpen(SettingsGroup? group) {
     if (_open == group) {
-      // 同一个板块再进来也要收掉内层：否则从「关于」退出去再点回来，会直接
-      // 落在自建库那一页上，看起来像「关于」变成了另一个页面。
-      if (group != null &&
-          (_subOpen ||
-              _srcOpen ||
-              _lxOpen ||
-              _prioOpen ||
-              _auditOpen ||
-              _eqOpen)) {
-        _scrollOffset.value = 0;
-        setState(() {
-          _subOpen = false;
-          _srcOpen = false;
-          _lxOpen = false;
-          _prioOpen = false;
-          _auditOpen = false;
-          _eqOpen = false;
-        });
-        _syncDeep();
+      // 同一个板块再进来也要收掉内层：否则从深层页退出去再点回来，会直接
+      // 落在那一页上，看起来像「音源」变成了另一个页面。
+      if (group != null && _deep != null) {
+        _togglePanel(() => _deep = null);
       }
       return;
     }
     _scrollOffset.value = 0;
     setState(() {
       _open = group;
-      _subOpen = false;
-      _srcOpen = false;
-      _lxOpen = false;
-      _prioOpen = false;
-      _auditOpen = false;
-      _eqOpen = false;
+      _deep = null;
     });
     // 进下载板块要重新数一遍：上一次进来之后可能又听了几集。
     if (group == SettingsGroup.download) _reloadUsage();
-    // 听歌统计会在播放时一直长，进数据板块前重新数一遍。
-    if (group == SettingsGroup.data) _reloadListeningEvents();
-    // 数据板块那行「已下载 N 首」读的是磁盘索引，进页面前对齐一次。
-    if (group == SettingsGroup.data) unawaited(_reloadDownloaded());
+    // 听歌统计会在播放时一直长，数据页与「自建歌单」行进页面前各对齐一次。
+    if (group == SettingsGroup.data) {
+      _reloadListeningEvents();
+      unawaited(_reloadPlaylists());
+      // 数据板块那行「已下载 N 首」读的是磁盘索引。
+      unawaited(_reloadDownloaded());
+    }
     _syncDeep();
   }
 
@@ -407,6 +376,13 @@ class SettingsViewState extends State<SettingsView> {
     _reloadAccounts();
     // 听歌统计只读一段本地账本：读了才知道「清空」那一行该不该是灰的。
     _reloadListeningEvents();
+    // 自建歌单条数：数据页的统计要报「有几个歌单」，同样是本地 JSON。
+    unawaited(_reloadPlaylists());
+    // 别处新建 / 删除歌单（或恢复备份后 revision++）时这里要重新数一遍，
+    // 否则数据页的「自建歌单」会一直停在进设置那一刻的数字。
+    CustomPlaylistStore.revision.addListener(_onPlaylistsChanged);
+    // 输出设备列表只列一次并订阅热插拔：拔掉蓝牙后设置页那行要跟着变。
+    unawaited(_audioOutput.start());
     // 音源体检的报告可能已经跑完了：加载出来，目录页那一行才有结论可报。
     _auditService.load();
     _auditService.addListener(_onAuditChanged);
@@ -421,12 +397,14 @@ class SettingsViewState extends State<SettingsView> {
     final running = _auditService.running;
     if (running == _auditRunning) return;
     _auditRunning = running;
-    if (mounted && !_auditOpen) setState(() {});
+    if (mounted && _deep != _DeepPage.sourceAudit) setState(() {});
   }
 
   @override
   void dispose() {
+    CustomPlaylistStore.revision.removeListener(_onPlaylistsChanged);
     _auditService.removeListener(_onAuditChanged);
+    _audioOutput.dispose();
     _scrollOffset.dispose();
     super.dispose();
   }
@@ -436,6 +414,24 @@ class SettingsViewState extends State<SettingsView> {
     final book = await const AccountStore().load();
     if (!mounted) return;
     setState(() => _acctCount = book.count);
+  }
+
+  /// 自建歌单条数变了（新建 / 删除 / 恢复备份）时重新读一遍。
+  void _onPlaylistsChanged() => unawaited(_reloadPlaylists());
+
+  /// 读一次自建歌单条数。
+  ///
+  /// 数据页原来没传 `playlistCount`，那一行「自建歌单」在 `data_page.dart` 里
+  /// 明明写好了却永远是隐藏的：用户备份完想知道自己带走几个歌单，页面上找不到。
+  Future<void> _reloadPlaylists() async {
+    int count;
+    try {
+      count = (await CustomPlaylistStore.load()).length;
+    } catch (_) {
+      count = 0;
+    }
+    if (!mounted || count == _playlistCount) return;
+    setState(() => _playlistCount = count);
   }
 
   /// 读一次自建库配置，只用来给支持板块那一行换副标题。
@@ -538,7 +534,12 @@ class SettingsViewState extends State<SettingsView> {
     setState(() => _restoring = true);
     try {
       final data = await Clipboard.getData(Clipboard.kTextPlain);
-      await _applyBackup(skin: skin, mode: mode, theme: theme, body: data?.text ?? '');
+      await _applyBackup(
+        skin: skin,
+        mode: mode,
+        theme: theme,
+        body: data?.text ?? '',
+      );
     } finally {
       if (mounted) setState(() => _restoring = false);
     }
@@ -634,6 +635,9 @@ class SettingsViewState extends State<SettingsView> {
     await widget.player.restoreMode();
     // 内容段里的自建歌单是新写进 prefs 的，通知列表页重新读一遍。
     CustomPlaylistStore.revision.value++;
+    // 「数据与存储」页那行「自建歌单 N」也要立刻跟着变：revision 的监听方
+    // 会重读，这里再主动补一次，避免页面不在树上时错过通知。
+    unawaited(_reloadPlaylists());
     // 听歌统计账本也可能被内容段整段换掉：入口那行「N 次播放」得重新报数，
     // 否则「恢复完备份，音乐回忆还是 0 条」。
     unawaited(_reloadListeningEvents());
@@ -694,6 +698,21 @@ class SettingsViewState extends State<SettingsView> {
   }
 
   int get _sleepMinutes => widget.state.sleepMinutes;
+
+  /// 有没有任何歌词偏移可清：全局偏移，或正在听的那一首的按曲校正。
+  ///
+  /// 两处都是 0 时「重置」按钮不亮也不可点 —— 挂了颗能点的按钮却什么也不会变，
+  /// 用户会怀疑是不是没生效。按曲那部分只能查当前曲：`AppState` 没有对外暴露
+  /// 按曲偏移表的遍历口（那张表是「哪首偏了就记哪首」的稀疏表）。
+  bool get _lyricOffsetDirty {
+    if (widget.state.lyricOffsetMs != 0) return true;
+    final s = widget.state;
+    // 任何一首有按曲校正都算「有偏移可清」：只看当前曲的话，用户在别的歌上
+    // 调过、现在播着一首干净的，重置键就会误置灰 —— 点下去明明能清掉东西。
+    if (s.hasPerSongLyricOffsets) return true;
+    final rid = s.episode(s.bookId, s.epIndex)?.rid ?? '';
+    return rid.isNotEmpty && s.lyricOffsetForRid(rid) != 0;
+  }
 
   /// 已入库的自建库书数。
   ///
@@ -853,8 +872,7 @@ class SettingsViewState extends State<SettingsView> {
       return IosListRow(
         leading: IosGlyph(AppIcons.musicNote),
         title: '${platform.label}音质',
-        subtitle:
-            '本平台最高 ${MusicQuality.highestOf(platform).label}，取不到自动降级',
+        subtitle: '本平台最高 ${MusicQuality.highestOf(platform).label}，取不到自动降级',
         trailing: IosPopUpButton<MusicQuality>(
           options: MusicQuality.displayOrder,
           selected: current,
@@ -885,11 +903,7 @@ class SettingsViewState extends State<SettingsView> {
       final log = widget.state.eventLog;
       // 只摆一行入口：日志整段内联会把「服务与支持」挤出屏幕，设置页看着更乱。
       if (log.isEmpty) {
-        return infoTile(
-          icon: AppIcons.receipts,
-          title: '播放日志',
-          value: '暂无记录',
-        );
+        return infoTile(icon: AppIcons.receipts, title: '播放日志', value: '暂无记录');
       }
       return actionTile(
         icon: AppIcons.receipts,
@@ -1095,10 +1109,7 @@ class SettingsViewState extends State<SettingsView> {
           ? ''
           : subsonicStatusLabel(configured: true, books: _subBooks),
       valueColor: _subConfig == null ? null : accent,
-      onTap: () {
-        HapticFeedback.selectionClick();
-        _togglePanel(() => _subOpen = true);
-      },
+      onTap: () => _openDeep(_DeepPage.subsonic),
     );
 
     /// 音源链路入口：同样归「扩展」——平时不用看，只在「这本为什么放不出来」
@@ -1112,10 +1123,7 @@ class SettingsViewState extends State<SettingsView> {
           ? '可用性与冷却'
           : '规则 v${widget.rules.version}',
       value: '${widget.player.sources.specs.length} 条',
-      onTap: () {
-        HapticFeedback.selectionClick();
-        _togglePanel(() => _srcOpen = true);
-      },
+      onTap: () => _openDeep(_DeepPage.sourceRules),
     );
 
     /// 社区音源脚本入口：归「扩展」，和自建库、音源链路并列 —— 三者都是
@@ -1129,10 +1137,7 @@ class SettingsViewState extends State<SettingsView> {
         subtitle: '洛雪 LX 格式',
         value: scripts.isEmpty ? '未导入' : '$on/${scripts.length} 个已启用',
         valueColor: scripts.isEmpty ? null : accent,
-        onTap: () {
-          HapticFeedback.selectionClick();
-          _togglePanel(() => _lxOpen = true);
-        },
+        onTap: () => _openDeep(_DeepPage.lxScripts),
       );
     }
 
@@ -1143,10 +1148,7 @@ class SettingsViewState extends State<SettingsView> {
       title: '音源优先级',
       value: widget.state.scriptsFirst ? '脚本优先' : '脚本兜底',
       valueColor: widget.state.scriptsFirst ? accent : null,
-      onTap: () {
-        HapticFeedback.selectionClick();
-        _togglePanel(() => _prioOpen = true);
-      },
+      onTap: () => _openDeep(_DeepPage.sourcePriority),
     );
 
     /// 音源体检入口：排在「音源优先级」之后 —— 前面几行是「接什么、谁先试」，
@@ -1164,10 +1166,7 @@ class SettingsViewState extends State<SettingsView> {
             ? '未体检'
             : '$okCount/${rep.rows.length} 可用',
         valueColor: rep == null ? null : accent,
-        onTap: () {
-          HapticFeedback.selectionClick();
-          _togglePanel(() => _auditOpen = true);
-        },
+        onTap: () => _openDeep(_DeepPage.sourceAudit),
       );
     }
 
@@ -1181,19 +1180,17 @@ class SettingsViewState extends State<SettingsView> {
         list(<Widget>[
           groupRow(SettingsGroup.playback),
           // 均衡器从「播放与歌词」里提一行到目录：它是这一版最常被调的开关，
-          // 藏在 24 行里要点两层才够得着。行尾直接报当前预设，不用进去看。
+          // 藏在二十多行里要点两层才够得着。行尾直接报当前预设，副标同时交代
+          // 「均衡器 + 音量平衡」两件事 —— 这一页管的是全部音效，不只是 EQ。
           KeyedSubtree(
             key: const ValueKey<String>('settings-root-eq-entry'),
             child: actionTile(
               icon: AppIcons.equalizer,
               title: '均衡器与音效',
-              subtitle: '5 段频响 · 预设与主开关',
+              subtitle: '5 段频响 · 音量平衡${widget.state.soundCheck ? '开' : '关'}',
               value: EqPreset.fromId(widget.state.eqPreset).label,
               valueColor: widget.state.eqEnabled ? accent : null,
-              onTap: () {
-                HapticFeedback.selectionClick();
-                _togglePanel(() => _eqOpen = true);
-              },
+              onTap: () => _openDeep(_DeepPage.eq),
             ),
           ),
           groupRow(SettingsGroup.appearance),
@@ -1214,11 +1211,17 @@ class SettingsViewState extends State<SettingsView> {
     /// 自建库（一次性配置）、诊断（体检）。一级页只留一行入口。
     Widget sourcesPage() => Column(
       mainAxisSize: MainAxisSize.min,
+      // 不拉伸的话三个分组小标题会按 Column 的默认（居中）对齐，缩进跟下面的
+      // 列表对不上；`list()` 自己撑满宽度，所以标题看着像贴在了中间。
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        subSection('在线音源与脚本'),
         list(<Widget>[sourcesRow(), lxScriptsRow(), sourcePriorityRow()]),
         const SizedBox(height: MeiloSkin.gapCard),
+        subSection('自建媒体库'),
         list(<Widget>[subsonicRow()]),
         const SizedBox(height: MeiloSkin.gapCard),
+        subSection('健康诊断'),
         list(<Widget>[sourceAuditRow()]),
       ],
     );
@@ -1250,13 +1253,34 @@ class SettingsViewState extends State<SettingsView> {
             child: actionTile(
               icon: AppIcons.equalizer,
               title: '均衡器',
-              subtitle: 'Apple Music 风格 5 段音效预设',
+              subtitle: 'Apple Music 风格 5 段数轴与预设',
               value: EqPreset.fromId(widget.state.eqPreset).label,
               valueColor: widget.state.eqPreset == 'off' ? null : accent,
-              onTap: () {
-                HapticFeedback.selectionClick();
-                _togglePanel(() => _eqOpen = true);
-              },
+              onTap: () => _openDeep(_DeepPage.eq),
+            ),
+          ),
+          // 音频输出：蓝牙 / 耳机 / 本机扬声器就地换，不必回播放页翻那一层弹层。
+          // 行尾报当前设备名 —— 「现在到底从哪儿出声」是这一行唯一的信息。
+          KeyedSubtree(
+            key: const ValueKey<String>('settings-audio-output'),
+            child: ListenableBuilder(
+              listenable: _audioOutput,
+              builder: (context, _) => actionTile(
+                icon: AppIcons.airplay,
+                title: '音频输出',
+                subtitle: _audioOutput.hasExternalActive
+                    ? '正在用外接设备播放'
+                    : '蓝牙 / 耳机 / 本机扬声器',
+                value: _audioOutput.activeDevice.name,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  showAudioOutputSheet(
+                    context: context,
+                    controller: _audioOutput,
+                    dark: isDark,
+                  );
+                },
+              ),
             ),
           ),
         ]),
@@ -1271,11 +1295,13 @@ class SettingsViewState extends State<SettingsView> {
           // 焦点与「同时播放」排在淡化三项之后：先讲这一首怎么起、怎么接，
           // 再讲「别的 App 出声时我怎么反应」。
           switchTile(
-            icon: AppIcons.equalizer,
-            title: '切集淡入',
-            // 「淡入」与下面的「交叉淡化」是两件事：这里只管单曲起播那一下，
-            // 交叉淡化才是两首交叠。副标写清楚，免得用户以为重复了。
-            subtitle: '单曲起播平滑淡入，不改变两首之间的交叠',
+            // 起播淡入用「播放」字形：不要再和均衡器 / 交叉淡化共用同一枚
+            // `equalizer` —— 三个开关顶着同一颗图标，等于告诉用户它们是一件事。
+            icon: AppIcons.play,
+            title: '起播淡入',
+            // 「起播淡入」与下面的「交叉淡化」是两件事：这里只管这一首起播那
+            // 一下，交叉淡化才是两首交叠。副标写清楚，免得用户以为重复了。
+            subtitle: '单曲起播时平滑淡入，不改变两首之间的交叠',
             value: widget.state.crossFade,
             onChanged: widget.state.markCrossFade,
           ),
@@ -1288,22 +1314,49 @@ class SettingsViewState extends State<SettingsView> {
             child: KeyedSubtree(
               key: const ValueKey<String>('settings-crossfade-slider'),
               child: IosListRow(
-                leading: IosGlyph(AppIcons.equalizer),
+                leading: IosGlyph(AppIcons.swapVert),
                 title: '交叉淡化',
                 trailing: Text(
                   widget.state.crossFadeSeconds == 0
                       ? '关'
                       : '${widget.state.crossFadeSeconds} 秒',
-                  style: MeiloType.body(letterSpacing)
-                      .copyWith(color: accent),
+                  style: MeiloType.body(letterSpacing).copyWith(
+                    // 「关」是「没有这一档」，不该亮成强调色 —— 亮着会让人以为
+                    // 当前生效的是某个值（0 秒其实就是没开）。
+                    color: widget.state.crossFadeSeconds == 0
+                        ? MeiloSkin.sub(isDark)
+                        : accent,
+                  ),
                 ),
-                footer: IosSlider(
-                  value: widget.state.crossFadeSeconds.toDouble(),
-                  min: 0,
-                  max: CrossfadeController.maxSeconds.toDouble(),
-                  step: 1,
-                  onChanged: (value) =>
-                      widget.state.markCrossFadeSeconds(value.round()),
+                footer: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    IosSlider(
+                      value: widget.state.crossFadeSeconds.toDouble(),
+                      min: 0,
+                      max: CrossfadeController.maxSeconds.toDouble(),
+                      step: 1,
+                      onChanged: (value) =>
+                          widget.state.markCrossFadeSeconds(value.round()),
+                    ),
+                    // 两端刻度：IosSlider 没有 divisions，光看滑块位置说不出
+                    // 「最多能拖多长」。
+                    Row(
+                      children: [
+                        Text(
+                          '0 秒',
+                          style: MeiloType.caption1(letterSpacing)
+                              .copyWith(color: MeiloSkin.sub(isDark)),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '${CrossfadeController.maxSeconds} 秒',
+                          style: MeiloType.caption1(letterSpacing)
+                              .copyWith(color: MeiloSkin.sub(isDark)),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -1341,11 +1394,20 @@ class SettingsViewState extends State<SettingsView> {
             ),
           ),
           // 模式统一读取队列，包含队列页独立控制的「播完即停」。
+          //
+          // 四段控件下沉到 footer：塞在 `width: 190` 的 trailing 里时，「播完停」
+          // 会被挤成「播完…」，用户看不出第四档到底是什么。
           IosListRow(
             leading: IosGlyph(AppIcons.repeat),
             title: '播放模式',
-            trailing: SizedBox(
-              width: 190,
+            subtitle: switch (_kPlayModes.indexOf(widget.player.mode)) {
+              1 => '反复播放当前这一首',
+              2 => '下一首随机挑，队列顺序不变',
+              3 => '播完队列最后一首就停',
+              _ => '按顺序播完整个队列',
+            },
+            footer: Padding(
+              padding: const EdgeInsets.only(top: 2, bottom: 2),
               child: IosSegmented(
                 // 「单曲」而不是「单回」：那个「回」是听书时代的量词，
                 // 摆在音乐里没人知道它指的是一首歌。
@@ -1407,6 +1469,13 @@ class SettingsViewState extends State<SettingsView> {
             state: widget.state,
             leading: IosGlyph(AppIcons.speed),
           ),
+          // 快捷微调入口：这一根滑杆改的是**全局**偏移，口径与歌词页那张
+          // 「歌词显示」表里的「时间轴校正」完全一致（同一个 state 字段）。
+          // 摆在这里是因为「重置」那一行紧挨着它 —— 先能微调，再谈清零。
+          LyricOffsetRow(
+            state: widget.state,
+            leading: IosGlyph(AppIcons.timer),
+          ),
           KeyedSubtree(
             key: const ValueKey<String>('settings-lyric-trans'),
             child: switchTile(
@@ -1430,20 +1499,25 @@ class SettingsViewState extends State<SettingsView> {
           KeyedSubtree(
             key: const ValueKey<String>('settings-lyric-offset-reset'),
             child: IosListRow(
-              leading: IosGlyph(AppIcons.timer),
+              leading: IosGlyph(AppIcons.restore),
               title: '重置歌词时间偏移',
-              subtitle:
-                  '全局偏移 ${lyricOffsetLabel(widget.state.lyricOffsetMs)}，'
-                  '按曲校正一并清零',
+              subtitle: _lyricOffsetDirty
+                  ? '全局偏移 ${lyricOffsetLabel(widget.state.lyricOffsetMs)}，'
+                        '按曲校正一并清零'
+                  : '现在没有任何偏移，不必重置',
+              // 全局与按曲都是 0 时置灰且点不动：一颗能点却什么都不改变的按钮
+              // 会让人以为「点了没生效」。
               trailing: IosRowAction(
                 label: '重置',
-                color: accent,
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  widget.state.resetAllLyricOffsets();
-                  setState(() {});
-                  showToast('歌词时间偏移已全部重置');
-                },
+                color: _lyricOffsetDirty ? accent : MeiloSkin.faint(isDark),
+                onTap: _lyricOffsetDirty
+                    ? () {
+                        HapticFeedback.selectionClick();
+                        widget.state.resetAllLyricOffsets();
+                        setState(() {});
+                        showToast('歌词时间偏移已全部重置');
+                      }
+                    : null,
               ),
             ),
           ),
@@ -1501,6 +1575,26 @@ class SettingsViewState extends State<SettingsView> {
           for (final platform in MusicQualityPrefs.selectable)
             qualityRow(platform),
         ]),
+        // 片头片尾只对有声内容生效（音乐单曲不剪），所以从「定时与隐私」里
+        // 搬出来单独成段：把它们摆在「暂停记录听歌历史」下面，等于说这两件事
+        // 是一类隐私开关。
+        subSection('有声内容'),
+        list(<Widget>[
+          switchTile(
+            icon: AppIcons.skipNext,
+            title: '跳过片头',
+            subtitle: '每集开头 15 秒 · 仅有声内容生效',
+            value: widget.state.skipIntro,
+            onChanged: widget.state.markSkipIntro,
+          ),
+          switchTile(
+            icon: AppIcons.skipPrevious,
+            title: '跳过片尾',
+            subtitle: '每集结尾 20 秒 · 仅有声内容生效',
+            value: widget.state.skipOutro,
+            onChanged: widget.state.markSkipOutro,
+          ),
+        ]),
         subSection('定时与隐私'),
         list(<Widget>[
           actionTile(
@@ -1520,21 +1614,6 @@ class SettingsViewState extends State<SettingsView> {
               onChanged: widget.state.markPauseListeningHistory,
             ),
           ),
-          // 片头片尾只对有声内容生效（音乐单曲不剪），副标如实写出来。
-          switchTile(
-            icon: AppIcons.skipNext,
-            title: '跳过片头',
-            subtitle: '每集开头 15 秒 · 有声内容生效',
-            value: widget.state.skipIntro,
-            onChanged: widget.state.markSkipIntro,
-          ),
-          switchTile(
-            icon: AppIcons.skipPrevious,
-            title: '跳过片尾',
-            subtitle: '每集结尾 20 秒 · 有声内容生效',
-            value: widget.state.skipOutro,
-            onChanged: widget.state.markSkipOutro,
-          ),
         ]),
       ],
     );
@@ -1548,8 +1627,8 @@ class SettingsViewState extends State<SettingsView> {
       final material = skin?.navBarMaterial ?? kNavBarMaterial;
       // 与外观页同一条口径：总开关关着时 liquid 实际画成纯色面（见
       // `navGlassShell`），分段与副标就该显示纯色，否则勾着一档不存在的材质。
-      final effective = material == NavBarMaterial.liquid &&
-              !widget.state.hiTransGlass
+      final effective =
+          material == NavBarMaterial.liquid && !widget.state.hiTransGlass
           ? NavBarMaterial.solid
           : material;
       final selected = switch (effective) {
@@ -1618,8 +1697,13 @@ class SettingsViewState extends State<SettingsView> {
       ]);
     }
 
-    /// 信息板块：版本、曲库、音源这些「它是什么」的事实，外加一份能直接
-    /// 粘给开发者的诊断摘要。播放日志在目录页「诊断」那一节，排障时才看。
+    /// 信息板块：版本与曲库这些「它是什么」的事实，外加一份能直接粘给开发者的
+    /// 诊断摘要。
+    ///
+    /// 这里不再重复「音源 N 条链路」：那一行已经在「音源」板块入口上写着，同一个
+    /// 数字在同一页出现两次，用户会以为其中一个是别的什么东西。播放日志留在
+    /// 目录页的「诊断与信息」一段里（它是「出事了才看」的实时内容，不是版本号
+    /// 这类静态事实）。
     Widget supportPage() => list([
       infoTile(icon: AppIcons.version, title: '版本', value: kAppVersionLabel),
       infoTile(
@@ -1627,17 +1711,12 @@ class SettingsViewState extends State<SettingsView> {
         title: '曲库',
         value: '${widget.state.db.length} 项 · ${widget.state.totalEpisodes} 首',
       ),
-      infoTile(
-        icon: AppIcons.cloud,
-        title: '音源',
-        value: '${widget.player.sources.specs.length} 条链路 · 自动换源',
-      ),
-      // 诊断摘要：把上面几行散落的机器事实拼成一段纯文本。用户报「它就是
+      // 诊断摘要：把界面上散落的机器事实拼成一段纯文本。用户报「它就是
       // 不响」时，来回问三轮才凑齐的也就是这些。
       IosListRow(
         leading: IosGlyph(AppIcons.copyAll),
         title: '复制诊断信息',
-        subtitle: '版本、机型与最近日志。',
+        subtitle: '版本、机型、音源条数与最近日志。',
         trailing: IosRowAction(
           label: '复制',
           onTap: _copyDiagnostics,
@@ -1694,6 +1773,7 @@ class SettingsViewState extends State<SettingsView> {
           ),
         if (widget.downloads != null && widget.downloads!.tasks.isNotEmpty)
           const SizedBox(height: MeiloSkin.gapCard),
+        subSection('预加载策略'),
         PreloadSlider(
           ahead: widget.state.preloadAhead,
           onChanged: (ahead) {
@@ -1717,6 +1797,7 @@ class SettingsViewState extends State<SettingsView> {
           ),
         ]),
         const SizedBox(height: MeiloSkin.gapCard),
+        subSection('缓存管理'),
         CacheBudgetRow(
           key: const ValueKey<String>('settings-cache-budget'),
           value: widget.state.audioCacheBudgetMb,
@@ -1728,9 +1809,7 @@ class SettingsViewState extends State<SettingsView> {
             // 占用行必须等那一轮删完再统计：立刻扫盘只会读到旧占用，
             // 用户看到「刚设成 256MB，占用还是 1.8GB」，以为没生效。
             unawaited(_reloadUsageAfterTrim());
-            showToast(
-              mb <= 0 ? '音频缓存已设为不限' : '音频缓存上限：${cacheBudgetLabel(mb)}',
-            );
+            showToast(mb <= 0 ? '音频缓存已设为不限' : '音频缓存上限：${cacheBudgetLabel(mb)}');
           },
         ),
         const SizedBox(height: MeiloSkin.gapCard),
@@ -1761,6 +1840,11 @@ class SettingsViewState extends State<SettingsView> {
           load: widget.loadLyricUsage ?? LyricDiskCache.usage,
           clear: LyricDiskCache.clear,
         ),
+        const IosFooterText(
+          '三块缓存都是「删了还能再下载」的临时文件：清空不影响账号、收藏与歌单，'
+          '只会在下次播放时重新取一遍。音频缓存受上面那条上限约束，'
+          '封面与歌词各自独立、不受上限管。',
+        ),
       ],
     );
 
@@ -1772,17 +1856,22 @@ class SettingsViewState extends State<SettingsView> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        subSection('数据概览'),
         DataSummaryCard(
           historyCount: widget.state.history.length,
           favCount: widget.state.favs.length,
           libraryCount: widget.state.db.length,
           episodeCount: widget.state.totalEpisodes,
+          // 自建歌单条数：原来这一项没传，`data_page.dart` 里写好的「自建歌单」
+          // 统计行从来没有露过面（null = 不渲染）。
+          playlistCount: _playlistCount,
           // 已下载的曲目数：磁盘索引（DownloadedLibraryStore）+ 本会话队列。
           downloadCount: _downloadTotal,
           // 本机扫描 / 导入的曲目数：这一行老调用点没有数据源，只有这里给。
           localCount: LocalMusicStore.shared.tracks.length,
         ),
         const SizedBox(height: MeiloSkin.gapCard),
+        subSection('备份与恢复'),
         BackupCard(
           exporting: _exporting,
           importing: _restoring,
@@ -1792,6 +1881,7 @@ class SettingsViewState extends State<SettingsView> {
           onImportFile: _importSettingsFromFile,
         ),
         const SizedBox(height: MeiloSkin.gapCard),
+        subSection('隐私与清理'),
         // 隐私开关的镜像：用户找「我的听歌记录怎么不记了」时会翻数据页，
         // 而不是播放页。写的是同一个 state.pauseListeningHistory。
         PauseHistoryRow(
@@ -1822,29 +1912,19 @@ class SettingsViewState extends State<SettingsView> {
     );
 
     final open = _open;
-    // 自建库与音源链路是从一级「扩展」直接进的诊断页，不再挂在「信息」下面：
-    // 判定只看这两个布尔量，`_open` 保持 null，返回时回到目录页。
-    final subsonic = _subOpen;
-    final srcPanel = _srcOpen;
-    final lxPanel = _lxOpen;
-    final prioPanel = _prioOpen;
-    final auditPanel = _auditOpen;
-    final eqPanel = _eqOpen;
+    final deepPage = _deep;
     final Widget body;
-    // 先判两个下钻页：它们现在从目录页直接进，`_open` 一直是 null ——
-    // 若先判 `open == null`，点「自建库」会永远停在目录页，看着像没反应。
-    if (subsonic) {
-      body = subsonicPage();
-    } else if (eqPanel) {
-      body = EqPage(state: widget.state);
-    } else if (srcPanel) {
-      body = sourceRulesPage();
-    } else if (lxPanel) {
-      body = lxScriptsPage();
-    } else if (prioPanel) {
-      body = sourcePriorityPage();
-    } else if (auditPanel) {
-      body = sourceAuditPage();
+    // 先判深层页：它们挂在某个板块下面，`_open` 仍停在板块上 —— 若先按板块
+    // 取页面，点「自建库」会永远停在音源页，看着像没反应。
+    if (deepPage != null) {
+      body = switch (deepPage) {
+        _DeepPage.subsonic => subsonicPage(),
+        _DeepPage.eq => EqPage(state: widget.state),
+        _DeepPage.sourceRules => sourceRulesPage(),
+        _DeepPage.lxScripts => lxScriptsPage(),
+        _DeepPage.sourcePriority => sourcePriorityPage(),
+        _DeepPage.sourceAudit => sourceAuditPage(),
+      };
     } else if (open == null) {
       body = catalogue();
     } else {
@@ -1877,108 +1957,106 @@ class SettingsViewState extends State<SettingsView> {
           // 目录页点进深层页，会直接落在那页的第 500px 处（PageStorage 按 key
           // 还了目录页的偏移）。分开之后深层页一律从顶部开始，回目录页仍记得
           // 原来的位置。
-          final String pageKey = auditPanel
-              ? 'audit'
-              : (eqPanel
-                    ? 'eq'
-                    : (prioPanel
-                          ? 'prio'
-                          : (lxPanel
-                                ? 'lx'
-                                : (srcPanel
-                                      ? 'src'
-                                      : (subsonic
-                                            ? 'sub'
-                                            : (open?.name ?? 'home'))))));
-          final groupTitle = auditPanel
-              ? '音源体检'
-              : (eqPanel
-                    ? '均衡器'
-                    : (prioPanel
-                          ? '音源优先级'
-                          : (lxPanel
-                                ? '社区音源脚本'
-                                : (srcPanel
-                                      ? '音源链路'
-                                      : (subsonic
-                                            ? '自建库'
-                                            : (open?.title ?? '设置'))))));
+          final String pageKey = deepPage?.key ?? (open?.name ?? 'home');
+          // 顶栏标题：深层页报自己的名字，板块页报板块名，目录页报「设置」。
+          final String groupTitle = deepPage?.title ?? (open?.title ?? '设置');
           final String currentPageKey = 'view-settings-$pageKey';
-          final Widget scopedView = NotificationListener<ScrollNotification>(
-            onNotification: (notification) {
-              if (notification.metrics.axis == Axis.vertical) {
-                _scrollOffset.value = notification.metrics.pixels;
-              }
-              return false;
-            },
-            child: CustomScrollView(
-              key: PageStorageKey<String>(currentPageKey),
-              physics: const BouncingScrollPhysics(
-                parent: AlwaysScrollableScrollPhysics(),
-              ),
-              slivers: [
-                if (deep)
-                  SliverPersistentHeader(
-                    pinned: true,
-                    delegate: _SettingsHeaderDelegate(
-                      topPad: top,
-                      notifier: _scrollOffset,
-                      title: groupTitle,
-                      onBack: () {
-                        HapticFeedback.selectionClick();
-                        closeDeepPage();
-                      },
+          final Widget scopedView =
+              NotificationListener<ScrollMetricsNotification>(
+                // 返回上一页时 CustomScrollView 会被重建，PageStorage 把旧偏移还回去
+                // 之后**不会**再发 ScrollNotification（用户没有滚动），`_scrollOffset`
+                // 就停在切页时归的 0 上：吸顶栏保持全透明、大标题也不淡出，正文却
+                // 已经滚到一半，看着像两层内容叠在一起。
+                // ScrollMetricsNotification 在内容尺寸 / 偏移稳定后补发一次，正好用来
+                // 把归零后的值同步回真实偏移。只认 depth 0 的竖直滚动：子页里的多行
+                // 输入框、横向色板也会冒泡同类通知，不能让它们劫持顶栏。
+                onNotification: (notification) {
+                  if (notification.depth == 0 &&
+                      notification.metrics.axis == Axis.vertical) {
+                    _scrollOffset.value = notification.metrics.pixels;
+                  }
+                  return false;
+                },
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    if (notification.depth == 0 &&
+                        notification.metrics.axis == Axis.vertical) {
+                      _scrollOffset.value = notification.metrics.pixels;
+                    }
+                    return false;
+                  },
+                  child: CustomScrollView(
+                    key: PageStorageKey<String>(currentPageKey),
+                    physics: const BouncingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
                     ),
-                  )
-                else
-                  SliverPadding(
-                    padding: EdgeInsets.fromLTRB(16, top, 16, 8),
-                    sliver: SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(0, 0, 0, 8),
-                        child: ValueListenableBuilder<double>(
-                          valueListenable: _scrollOffset,
-                          builder: (context, offset, _) {
-                            final opacity = (1 - offset / 36).clamp(0.0, 1.0);
-                            return Opacity(
-                              opacity: opacity,
-                              child: const KeyedSubtree(
-                                key: Key('settings-large-title'),
-                                child: _SettingsLargeTitle(),
+                    slivers: [
+                      if (deep)
+                        SliverPersistentHeader(
+                          pinned: true,
+                          delegate: _SettingsHeaderDelegate(
+                            topPad: top,
+                            notifier: _scrollOffset,
+                            title: groupTitle,
+                            onBack: () {
+                              HapticFeedback.selectionClick();
+                              closeDeepPage();
+                            },
+                          ),
+                        )
+                      else
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(16, top, 16, 8),
+                          sliver: SliverToBoxAdapter(
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(0, 0, 0, 8),
+                              child: ValueListenableBuilder<double>(
+                                valueListenable: _scrollOffset,
+                                builder: (context, offset, _) {
+                                  final opacity = (1 - offset / 36).clamp(
+                                    0.0,
+                                    1.0,
+                                  );
+                                  return Opacity(
+                                    opacity: opacity,
+                                    child: const KeyedSubtree(
+                                      key: Key('settings-large-title'),
+                                      child: _SettingsLargeTitle(),
+                                    ),
+                                  );
+                                },
                               ),
-                            );
-                          },
+                            ),
+                          ),
+                        ),
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          0,
+                          16,
+                          calculateBottomInset(
+                                context,
+                                hasActiveTrack: widget.state.hasActiveTrack,
+                                measured: widget.state.bottomClusterHeight,
+                              ) +
+                              24,
+                        ),
+                        sliver: SliverToBoxAdapter(
+                          // 这里原本套着一层 AnimatedSwitcher：切页时整棵 CustomScrollView
+                          // 会因 PageStorageKey 变化而整棵重建（旧树直接销毁），
+                          // AnimatedSwitcher 从来等不到「同一祖先下换 child」的时机，
+                          // 交叉淡入一次都没发生过。删掉这层死代码，免得后来者以为
+                          // 切页有过渡而去调它的时长。
+                          child: KeyedSubtree(
+                            key: ValueKey<String>(pageKey),
+                            child: body,
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    0,
-                    16,
-                    calculateBottomInset(
-                          context,
-                          hasActiveTrack: widget.state.hasActiveTrack,
-                          measured: widget.state.bottomClusterHeight,
-                        ) +
-                        24,
-                  ),
-                  sliver: SliverToBoxAdapter(
-                    child: AnimatedSwitcher(
-                      duration: Motion.fast,
-                      switchInCurve: Curves.easeOut,
-                      switchOutCurve: Curves.easeIn,
-                      child: KeyedSubtree(
-                        key: ValueKey<String>(pageKey),
-                        child: body,
-                      ),
-                    ),
+                    ],
                   ),
                 ),
-              ],
-            ),
-          );
+              );
           if (deep) return scopedView;
           return Stack(
             children: [
@@ -1994,12 +2072,14 @@ class SettingsViewState extends State<SettingsView> {
                     if (progress <= 0.01) return const SizedBox.shrink();
                     return ClipRect(
                       child: BackdropFilter(
-                        filter:
-                            ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                         child: Container(
                           height: 44,
                           decoration: BoxDecoration(
-                            color: MeiloSkin.page(isDark)
+                            // 用渐变的第一站而不是中性的 page 色：顶栏浮在页面
+                            // 渐变之上，取 page 会在两者之间留一条比上边更深的
+                            // 接缝（主题越彩越明显）。
+                            color: MeiloSkin.pageTop(isDark)
                                 .withValues(alpha: 0.82 * progress),
                             border: Border(
                               bottom: BorderSide(
@@ -2012,8 +2092,7 @@ class SettingsViewState extends State<SettingsView> {
                           alignment: Alignment.center,
                           child: Text(
                             '设置',
-                            style: MeiloType.headline(letterSpacing)
-                                .copyWith(
+                            style: MeiloType.headline(letterSpacing).copyWith(
                               color: MeiloSkin.text(isDark)
                                   .withValues(alpha: progress),
                             ),
@@ -2147,51 +2226,51 @@ class _GroupHeaderContent extends StatelessWidget {
     final header = Padding(
       padding: EdgeInsets.fromLTRB(16, topPad, 16, 16),
       child: Row(
-          children: [
-            Semantics(
-              button: true,
-              label: '返回设置',
-              child: Pressable(
-                onTap: onBack,
-                builder: (context, pressed) => Container(
-                  width: MeiloSkin.iconButton,
-                  height: MeiloSkin.iconButton,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: (dark
-                            ? MeiloSkin.elevated(true)
-                            : MeiloSkin.card(false))
-                        .withValues(alpha: pressed ? 0.8 : 1),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    AppIcons.chevronLeft,
-                    size: 24,
-                    color: MeiloSkin.text(dark),
-                  ),
+        children: [
+          Semantics(
+            button: true,
+            label: '返回设置',
+            child: Pressable(
+              onTap: onBack,
+              builder: (context, pressed) => Container(
+                width: MeiloSkin.iconButton,
+                height: MeiloSkin.iconButton,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color:
+                      (dark ? MeiloSkin.elevated(true) : MeiloSkin.card(false))
+                          .withValues(alpha: pressed ? 0.8 : 1),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  AppIcons.chevronLeft,
+                  size: 24,
+                  color: MeiloSkin.text(dark),
                 ),
               ),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: MeiloType.title1(tracking)
-                    .copyWith(color: MeiloSkin.text(dark)),
-              ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: MeiloType.title1(tracking)
+                  .copyWith(color: MeiloSkin.text(dark)),
             ),
-          ],
-        ),
-      );
+          ),
+        ],
+      ),
+    );
     if (!frosted) return header;
     return ClipRect(
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 18 * progress, sigmaY: 18 * progress),
         child: Container(
           decoration: BoxDecoration(
-            color: MeiloSkin.page(dark).withValues(alpha: 0.82 * progress),
+            // 同目录页顶栏：吸顶栏取页面渐变的第一站，接缝才消失。
+            color: MeiloSkin.pageTop(dark).withValues(alpha: 0.82 * progress),
             border: Border(
               bottom: BorderSide(
                 color: MeiloSkin.hairline(dark).withValues(alpha: progress),

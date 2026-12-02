@@ -38,6 +38,9 @@ void main() {
     final row = find.text('允许与其他应用同时播放');
     expect(row, findsOneWidget);
     expect(state.allowAudioMixing, isFalse);
+    // 播放页现在分六段，「同时播放」落在默认 600dp 视口之下：先滚进视野再点。
+    await tester.ensureVisible(row);
+    await tester.pumpAndSettle();
     await tester.tap(row);
     await tester.pumpAndSettle();
     expect(state.allowAudioMixing, isTrue);

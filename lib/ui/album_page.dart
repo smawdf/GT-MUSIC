@@ -219,7 +219,13 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
       final detail = await _service.load(widget.playlist, force: force);
       if (!mounted) return;
       setState(() => _detail = detail);
-      _enter.forward(from: 0);
+      // 封面/标题在骨架屏里已经显示：数据回来时保持稳定，不再重置到
+      // opacity 0 再淡入（问题 #11）。只有首屏没有封面时才播入场。
+      if (widget.playlist.cover.isEmpty) {
+        _enter.forward(from: 0);
+      } else {
+        _enter.value = 1;
+      }
       if (!Motion.reduced(context) &&
           (SkinScope.maybeOf(context)?.animatedArt ?? true)) {
         _pan.repeat(reverse: true);
@@ -232,7 +238,12 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
       }
     } catch (_) {
       if (!mounted) return;
-      setState(() => _error = '取专辑资料失败，稍后再试');
+      // 刷新失败时页面上还有旧详情：不能整页换成错误占位，只弹一句说明。
+      if (_detail != null) {
+        showToast('取专辑资料失败，稍后再试');
+      } else {
+        setState(() => _error = '取专辑资料失败，稍后再试');
+      }
     }
   }
 
@@ -299,6 +310,8 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
       }
     } catch (_) {
       if (mounted) setState(() => _favorite = !next);
+      // 写盘失败不能接着报「已收藏」：把文案改成实情。
+      msg = '收藏没写成，稍后再试';
     } finally {
       if (mounted) setState(() => _accountBusy = false);
       showToast(msg);
@@ -366,7 +379,8 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
           builder: (context, animatedTint, child) => AnimatedBuilder(
             animation: _breathe,
             builder: (context, innerChild) {
-              final reduced = Motion.reduced(context) ||
+              final reduced =
+                  Motion.reduced(context) ||
                   (SkinScope.maybeOf(context)?.animatedArt ?? true) == false;
               final b = reduced ? 0.0 : math.sin(_breathe.value * math.pi * 2);
               final lift = b * 0.016;
@@ -392,19 +406,22 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
               Positioned.fill(
                 child: detail == null
                     ? _error != null
-                        ? Padding(
-                            padding: EdgeInsets.only(top: topInset),
-                            child: _placeholder(true, _error),
-                          )
-                        : DetailLoadingSkeleton(
-                            coverUrl: albumArtworkUrl(widget.playlist.cover),
-                            title: widget.playlist.name,
-                            subtitle: widget.playlist.trackCount > 0
-                                ? '${widget.playlist.source.label} · ${widget.playlist.trackCount} 首'
-                                : widget.playlist.source.label,
-                            coverSize: cardSide,
-                            topInset: topInset,
-                          )
+                          ? Padding(
+                              padding: EdgeInsets.only(top: topInset),
+                              child: _placeholder(true, _error),
+                            )
+                          : DetailLoadingSkeleton(
+                              coverUrl: albumArtworkUrl(widget.playlist.cover),
+                              title: widget.playlist.name,
+                              subtitle: widget.playlist.trackCount > 0
+                                  ? '${widget.playlist.source.label} · ${widget.playlist.trackCount} 首'
+                                  : widget.playlist.source.label,
+                              coverSize: cardSide,
+                              topInset: topInset,
+                              headerTitleSize: 30,
+                              headerTitleLineHeight: 36,
+                              headerHorizontal: 28,
+                            )
                     : CustomScrollView(
                         controller: _scroll,
                         physics: const BouncingScrollPhysics(
@@ -452,14 +469,27 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
                               itemBuilder: (context, index) =>
                                   _songRow(detail.songs[index], index),
                             ),
-                          SliverToBoxAdapter(
-                            child: _albumFooter(detail),
-                          ),
-                          SliverToBoxAdapter(
-                            key: const ValueKey<String>('album-bottom-spacer'),
-                            child: SizedBox(
-                              height:
-                                  MediaQuery.paddingOf(context).bottom + 36,
+                          SliverToBoxAdapter(child: _albumFooter(detail)),
+                          // 底栏高度运行时实测：订阅后迷你条出现/消失时
+                          // 留白立刻跟上，最后一首不会被玻璃压住。
+                          ListenableBuilder(
+                            listenable: widget.state.structuralChanges,
+                            builder: (context, _) => SliverToBoxAdapter(
+                              key: const ValueKey<String>(
+                                'album-bottom-spacer',
+                              ),
+                              child: SizedBox(
+                                // 常驻底栏（问题 #7）：按实测栏高让出最后一行的位置。
+                                height:
+                                    calculateBottomInset(
+                                      context,
+                                      hasActiveTrack:
+                                          widget.state.hasActiveTrack,
+                                      measured:
+                                          widget.state.bottomClusterHeight,
+                                    ) +
+                                    24,
+                              ),
                             ),
                           ),
                         ],
@@ -642,7 +672,8 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
             child: AnimatedBuilder(
               animation: Listenable.merge([_enter, _pan]),
               builder: (context, child) {
-                final artReduced = Motion.reduced(context) ||
+                final artReduced =
+                    Motion.reduced(context) ||
                     (SkinScope.maybeOf(context)?.animatedArt ?? true) == false;
                 final t = artReduced
                     ? 1.0
@@ -652,7 +683,10 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
                   opacity: t.clamp(0.0, 1.0),
                   child: Transform.translate(
                     offset: Offset(pan * side, 0),
-                    child: Transform.scale(scale: 1.06 - 0.06 * t, child: child),
+                    child: Transform.scale(
+                      scale: 1.06 - 0.06 * t,
+                      child: child,
+                    ),
                   ),
                 );
               },
@@ -866,10 +900,7 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               AnimatedSize(
-                duration: Motion.of(
-                  context,
-                  const Duration(milliseconds: 220),
-                ),
+                duration: Motion.of(context, const Duration(milliseconds: 220)),
                 curve: Curves.easeOutCubic,
                 alignment: Alignment.topLeft,
                 child: Text(
@@ -919,66 +950,66 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
     final active = isActiveMusicTrack(widget.state, song: song);
     return Builder(
       builder: (rowContext) => AppleSwipeTrackRow(
-      key: ValueKey<String>('album-swipe-row-${song.id}'),
-      onPlayNext: () => _queueSong(song, next: true),
-      onPlayLast: () => _queueSong(song, next: false),
-      isFavorite: widget.state.isFaved(book.id),
-      onToggleFavorite: () => _toggleSongFavorite(song, book),
-      child: IosListRow(
-        key: ValueKey<String>('album-song-row-${song.id}'),
-        // 28dp 宽槽位：等宽数字右对齐，与 Apple Music 的曲目列同一视觉轴。
-        leading: SizedBox(
-          key: active
-              ? const ValueKey<String>('album-track-index-eq')
-              : const ValueKey<String>('album-track-index-number'),
-          width: 28,
-          child: active
-              ? Center(
-                  child: EqualizerBars(
-                    key: const ValueKey<String>('active-equalizer-bars'),
-                    width: 15,
-                    height: 15,
-                    color: Colors.white,
-                    active: widget.state.playing,
+        key: ValueKey<String>('album-swipe-row-${song.id}'),
+        onPlayNext: () => _queueSong(song, next: true),
+        onPlayLast: () => _queueSong(song, next: false),
+        isFavorite: widget.state.isFaved(book.id),
+        onToggleFavorite: () => _toggleSongFavorite(song, book),
+        child: IosListRow(
+          key: ValueKey<String>('album-song-row-${song.id}'),
+          // 28dp 宽槽位：等宽数字右对齐，与 Apple Music 的曲目列同一视觉轴。
+          leading: SizedBox(
+            key: active
+                ? const ValueKey<String>('album-track-index-eq')
+                : const ValueKey<String>('album-track-index-number'),
+            width: 28,
+            child: active
+                ? Center(
+                    child: EqualizerBars(
+                      key: const ValueKey<String>('active-equalizer-bars'),
+                      width: 15,
+                      height: 15,
+                      color: Colors.white,
+                      active: widget.state.playing,
+                    ),
+                  )
+                : Text(
+                    '${index + 1}',
+                    textAlign: TextAlign.right,
+                    style: MeiloType.style(
+                      size: 14,
+                      weight: FontWeight.w500,
+                      color: Colors.white.withValues(alpha: 0.50),
+                      tabular: true,
+                    ),
                   ),
-                )
-              : Text(
-                  '${index + 1}',
-                  textAlign: TextAlign.right,
-                  style: MeiloType.style(
-                    size: 14,
-                    weight: FontWeight.w500,
-                    color: Colors.white.withValues(alpha: 0.50),
-                    tabular: true,
-                  ),
+          ),
+          title: song.name,
+          titleColor: active ? Colors.white : null,
+          titleWeight: active ? FontWeight.w700 : null,
+          subtitle: song.subtitleCompact.isEmpty ? null : song.subtitleCompact,
+          subtitleMaxLines: 1,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (song.quality.isNotEmpty) ...[
+                _qualityBadge(song.quality),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                song.lengthLabel,
+                style: MeiloType.withTabular(
+                  MeiloType.caption1(tracking)
+                      .copyWith(color: Colors.white.withValues(alpha: 0.55)),
                 ),
-        ),
-        title: song.name,
-        titleColor: active ? Colors.white : null,
-        titleWeight: active ? FontWeight.w700 : null,
-        subtitle: song.subtitleCompact.isEmpty ? null : song.subtitleCompact,
-        subtitleMaxLines: 1,
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (song.quality.isNotEmpty) ...[
-              _qualityBadge(song.quality),
-              const SizedBox(width: 6),
-            ],
-            Text(
-              song.lengthLabel,
-              style: MeiloType.withTabular(
-                MeiloType.caption1(tracking)
-                    .copyWith(color: Colors.white.withValues(alpha: 0.55)),
               ),
-            ),
-            const SizedBox(width: 6),
-            Builder(builder: (ctx) => _songMenuButton(ctx, song)),
-          ],
+              const SizedBox(width: 6),
+              Builder(builder: (ctx) => _songMenuButton(ctx, song)),
+            ],
+          ),
+          onTap: () => _play(song),
+          onLongPress: () => _showSongContextMenu(rowContext, song),
         ),
-        onTap: () => _play(song),
-        onLongPress: () => _showSongContextMenu(rowContext, song),
-      ),
       ),
     );
   }

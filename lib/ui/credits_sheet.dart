@@ -105,18 +105,23 @@ class SongCreditsSheet extends StatelessWidget {
                     ),
                   ),
                 ],
-                const SizedBox(height: 18),
-                _sectionTitle(context, '音频与来源'),
-                _card([
-                  if (credits.qualityLabel.isNotEmpty)
-                    _infoRow('音质', credits.qualityLabel),
-                  if (credits.durationSec > 0)
-                    _infoRow('时长', _duration),
-                  if (credits.sourceLabel.isNotEmpty)
-                    _infoRow('音源平台', credits.sourceLabel),
-                  if (credits.album.isNotEmpty)
-                    _infoRow('专辑', credits.album),
-                ]),
+                // 四个字段全空时（本地文件 / 试听源解析不到音质、时长、平台、
+                // 专辑）不要摆一条只有标题的「音频与来源」加一张 0 高的空卡：
+                // 用户看到的是一个小标题下面什么都没有，像加载失败。
+                if (_hasAudioInfo) ...[
+                  const SizedBox(height: 18),
+                  _sectionTitle(context, '音频与来源'),
+                  _card([
+                    if (credits.qualityLabel.isNotEmpty)
+                      _infoRow('音质', credits.qualityLabel),
+                    if (credits.durationSec > 0)
+                      _infoRow('时长', _duration),
+                    if (credits.sourceLabel.isNotEmpty)
+                      _infoRow('音源平台', credits.sourceLabel),
+                    if (credits.album.isNotEmpty)
+                      _infoRow('专辑', credits.album),
+                  ]),
+                ],
               ],
             ),
           ),
@@ -124,6 +129,13 @@ class SongCreditsSheet extends StatelessWidget {
       ],
     );
   }
+
+  /// 「音频与来源」这一组有没有内容可摆。全空时整组（标题 + 卡片）都不渲染。
+  bool get _hasAudioInfo =>
+      credits.qualityLabel.isNotEmpty ||
+      credits.durationSec > 0 ||
+      credits.sourceLabel.isNotEmpty ||
+      credits.album.isNotEmpty;
 
   String get _duration {
     final total = credits.durationSec;

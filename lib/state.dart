@@ -335,6 +335,11 @@ class AppState extends ChangeNotifier {
   /// 这一首自己的校正量（没调过就是 0）。
   int lyricOffsetForRid(String rid) => _lyricOffsetByRid[rid] ?? 0;
 
+  /// 盘上是否存在任何「按曲」校正（供设置页判断重置键是否该置灰）。
+  ///
+  /// 只读 `_lyricOffsetByRid`：归零时会整条删掉，所以「非空」就等于「调过」。
+  bool get hasPerSongLyricOffsets => _lyricOffsetByRid.isNotEmpty;
+
   /// 这一首最终生效的校正量 = 全局 + 本曲。
   int effectiveLyricOffsetMs(String rid) =>
       lyricOffsetMs + lyricOffsetForRid(rid);
@@ -420,17 +425,35 @@ class AppState extends ChangeNotifier {
     final b = db[id];
     if (b != null) return b;
     final meta = favMetas[id];
-    if (meta == null) return null;
-    return BookAudio(
-      id: meta.id,
-      albumId: int.tryParse(meta.remoteId) ?? 0,
-      title: meta.title,
-      artist: meta.artist,
-      total: meta.total,
-      cover: meta.cover,
-      palette: null,
-      episodes: const <Episode>[],
-    );
+    if (meta != null) {
+      return BookAudio(
+        id: meta.id,
+        albumId: int.tryParse(meta.remoteId) ?? 0,
+        title: meta.title,
+        artist: meta.artist,
+        total: meta.total,
+        cover: meta.cover,
+        palette: null,
+        episodes: const <Episode>[],
+      );
+    }
+    // 第三条兜底：快照也没有（升级前的老收藏、备份里只有 id 的那些），
+    // 但历史里还留着这本书 —— 历史条目自带书名/封面/回数，够画一张卡。
+    // 少这一支，用户看到的就是「收藏数 +1，格子里却是空白」。
+    for (final h in history) {
+      if (h.id != id) continue;
+      return BookAudio(
+        id: h.id,
+        albumId: int.tryParse(h.remoteId) ?? 0,
+        title: h.title,
+        artist: h.artist,
+        total: h.total,
+        cover: h.cover,
+        palette: null,
+        episodes: const <Episode>[],
+      );
+    }
+    return null;
   }
 
   /// 收藏的 id 顺序：新收藏在前（快照里记着收藏时间）；没有快照的老收藏
@@ -493,6 +516,8 @@ class AppState extends ChangeNotifier {
     // 手动换到的那一条只记在本地（[_ridOverrides]），不套上去等于每次重新
     // 开书都被静默打回那条已经挂掉的链路。
     db[book.id] = _withRidOverrides(book);
+    final backfilled = _backfillFavMeta(book);
+    if (backfilled) unawaited(saveFavs());
     notifyListeners();
   }
 
@@ -501,10 +526,47 @@ class AppState extends ChangeNotifier {
   void adoptMany(Iterable<BookAudio> books) {
     final list = books.toList(growable: false);
     if (list.isEmpty) return;
+    var backfilled = false;
     for (final b in list) {
       db[b.id] = _withRidOverrides(b);
+      if (_backfillFavMeta(b)) backfilled = true;
     }
+    if (backfilled) unawaited(saveFavs());
     notifyListeners();
+  }
+
+  /// 从「书目元信息」拍一张收藏快照。
+  ///
+  /// 首页 / 发现页的长按菜单手里只有 [BookMeta]（那本书还没进 [db]，只是推荐
+  /// 卡上的一行数据），封面也不在 meta 里（它在首页缓存，由调用方传进来）。
+  /// 收藏时顺手把书名/封面/回数存进快照，否则收藏页只拿到一个 id，画不出
+  /// 卡片 —— 这正是「收藏了但收藏页是空的」的一半来源。
+  static FavMeta favMetaFrom(BookMeta meta, {String cover = ''}) => FavMeta(
+    id: meta.id,
+    sourceId: RemoteBook.sourceOfLocalId(meta.id) ?? RemoteBook.echo,
+    remoteId: meta.id.length > 1 ? meta.id.substring(1) : meta.id,
+    title: meta.title,
+    artist: meta.artist,
+    cover: cover,
+    total: meta.episodesCount,
+  );
+
+  /// 收编一本书时，顺手把「已在收藏里但快照缺失/缺字段」的那条补上。
+  ///
+  /// 为什么必须在收编时补：收藏页只读 [favMetas]。老收藏（本版本之前只存了 id）、
+  /// 或从备份恢复时缺标题/封面的那些，即使这次会话把集表拉回来了，也没有任何
+  /// 代码会把书目写回快照 —— 用户看到的就是「收藏过，但收藏页里没有」。
+  ///
+  /// 只补缺、不覆盖：已有标题与封面的快照保持原样（收藏那一刻的书名才是用户
+  /// 记忆里的那条）。[FavMeta.atMillis] 沿用旧值，收藏顺序不会因此重排。
+  bool _backfillFavMeta(BookAudio book) {
+    if (!favs.contains(book.id)) return false;
+    final meta = favMetas[book.id];
+    if (meta != null && meta.title.isNotEmpty && meta.cover.isNotEmpty) {
+      return false;
+    }
+    favMetas[book.id] = FavMeta.ofBook(book, atMillis: meta?.atMillis);
+    return true;
   }
 
   void setBook(String id, {int ep = 1}) {
@@ -817,6 +879,36 @@ class AppState extends ChangeNotifier {
   /// 非 `off` 的预设同时记进 [eqLastPreset]：主开关关掉再打开要能回到它。
   void markEqPreset(String id) {
     final preset = EqPreset.fromId(id);
+    // 「自定义」不是一支写死的曲线：它的真值在用户手上，而
+    // `EqPreset.custom.bandsDb` 是全 0 的占位。照着预设表套上去，等于把用户
+    // 拖了半天的 5 段清零 —— 切走再切回 custom、或从 EQ 页点一下「自定义」，
+    // 曲线就没了。这里只换 id，曲线沿用现有/最近一次的自定义。
+    if (preset.id == EqPreset.custom.id) {
+      final current = List<double>.of(eqBands, growable: false);
+      final List<double> keep;
+      if (eqPreset == EqPreset.custom.id && !_isFlatBands(current)) {
+        // 已经停在 custom 且曲线不是全 0：用户看到的就是他要的，原样保留。
+        keep = current;
+      } else if (_eqLastCustomBands != null) {
+        // 关过主开关 / 换过预设：把上一次那条自定义曲线找回来。
+        keep = List<double>.of(_eqLastCustomBands!, growable: false);
+      } else {
+        // 从没调过：从当前听到的这条开始调，比从全 0 起手更接近用户预期。
+        keep = current;
+      }
+      if (eqPreset == preset.id &&
+          _sameBands(eqBands, keep) &&
+          eqLastPreset == preset.id) {
+        return;
+      }
+      eqPreset = preset.id;
+      eqBands = keep;
+      eqLastPreset = preset.id;
+      _audioFxModifiedByUser = true;
+      notifyListeners();
+      unawaited(savePreferences());
+      return;
+    }
     final bands = List<double>.of(preset.bandsDb, growable: false);
     final remember = preset.id != EqPreset.off.id;
     if (eqPreset == preset.id &&
@@ -907,6 +999,14 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
+  /// 5 段是不是「全 0」（= 没有自定义内容，可以放心用最近一次的自定义曲线覆盖）。
+  static bool _isFlatBands(List<double> bands) {
+    for (final v in bands) {
+      if (v.abs() >= 0.001) return false;
+    }
+    return true;
+  }
+
   /// 片头跳过的**目标值**写入。设置页的开关给的是目标值，播放页菜单给的是
   /// 「切一下」，两个入口对同一个字段，所以只留这一个 setter，toggle 转调它。
   void markSkipIntro(bool v) {
@@ -944,7 +1044,7 @@ class AppState extends ChangeNotifier {
     toggleFavOf(bookId);
   }
 
-  void toggleFavOf(String id) {
+  void toggleFavOf(String id, {FavMeta? meta}) {
     _favsModifiedByUser = true;
     if (favs.remove(id)) {
       // 取消收藏：快照一起删，别让一个已经不存在的收藏继续占着盘。
@@ -954,7 +1054,13 @@ class AppState extends ChangeNotifier {
       // 收藏只发生在播放页，此刻书必然在库里；万一不在（通知栏按的），
       // saveFavs 会用库里的书补一次快照。
       final book = db[id];
-      if (book != null) favMetas[id] = FavMeta.ofBook(book);
+      if (book != null) {
+        favMetas[id] = FavMeta.ofBook(book);
+      } else if (meta != null) {
+        // 未入库的书（长按首页/发现页的卡片）：调用方手里有 BookMeta，
+        // 直接把它拍成快照，别让这条收藏停在「有 id 没封面」上。
+        favMetas[id] = meta;
+      }
     }
     notifyListeners();
     unawaited(saveFavs());
@@ -1862,13 +1968,28 @@ class AppState extends ChangeNotifier {
           ..clear()
           ..addAll(savedFavs);
       }
-      // 快照跟 [savedFavs] 同一道守卫：本次已经点过 ❤️ 就别拿盘上的旧快照
-      // 盖掉刚写进内存的那一条。
+      // 快照**永远**要读盘：`fav.books` 与 `fav.books.meta` 是两份数据，
+      // 用户本次只点过一条收藏，不代表盘上那几十条老快照不存在。早先这里跟
+      // [savedFavs] 共用同一道 `_favsModifiedByUser` 守卫，于是「本次点过一次
+      // ❤️」= 所有老收藏的 favMetas 全部丢失（收藏页只剩刚点的那一条）。
+      final savedMetas = await FavStore.load();
       if (!_favsModifiedByUser) {
-        final savedMetas = await FavStore.load();
         favMetas
           ..clear()
           ..addAll(savedMetas);
+      } else {
+        // 读盘这段 await 期间用户可能已经点过 ❤️：只补缺，绝不覆盖刚写进
+        // 内存的那几条，也不把已经不收藏的旧快照塞回来。
+        for (final entry in savedMetas.entries) {
+          if (!favs.contains(entry.key)) continue;
+          final current = favMetas[entry.key];
+          if (current != null &&
+              current.title.isNotEmpty &&
+              current.cover.isNotEmpty) {
+            continue;
+          }
+          favMetas[entry.key] = entry.value;
+        }
       }
 
       final savedHistory = p.getString(_kHistory);

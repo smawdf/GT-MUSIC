@@ -368,9 +368,13 @@ void main() {
             isTrue,
             reason: '不能把合成 id 拼进歌手路径',
           );
-          // 酷我/网易云的数字 artist 端点不该被调到（它们的 host 不同）。
+          // 合成 id 不会送进任何数字 artist 详情端点（但允许先按名字在原平台检索再顺延兜底）。
           expect(
-            calls.every((u) => u.host != 'music.163.com' && u.host != 'search.kuwo.cn'),
+            calls.every(
+              (u) =>
+                  !u.path.startsWith('/api/artist/albums/') &&
+                  u.queryParameters['stype'] != 'artistinfo',
+            ),
             isTrue,
           );
         }

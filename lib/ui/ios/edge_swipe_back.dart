@@ -82,6 +82,14 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
 
   @override
   void dispose() {
+    // P2-7：收口必须**无条件**做。原来的写法只有在 `_commitStatusListener`
+    // 非空时才摘监听器，别的一概不管；而 `_settleAnimation` 的 tick 监听更是
+    // 只在 `_stopSettle()` 里、且只有「正在动画」时才摘 —— 于是「松手让动画
+    // 自然播完再销毁」这条最常见的路径上，CurvedAnimation 上还挂着一个指向
+    // 已销毁 State 的 listener，controller 也带着 status 监听进 dispose。
+    // 这里改成判空即摘/即放，和走到了哪条分支无关。
+    _settleAnimation?.removeListener(_onSettleTick);
+    _settleAnimation = null;
     if (_commitStatusListener != null) {
       _controller.removeStatusListener(_commitStatusListener!);
       _commitStatusListener = null;
@@ -95,8 +103,14 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
   }
 
   void _stopSettle() {
-    if (!_controller.isAnimating) return;
-    _controller.stop();
+    // P2-7：只有「停止播放」这一句需要判在动画中（controller 已经落定时再
+    // stop() 会打断/回写无关状态）；摘监听与置空必须无条件执行。
+    // 否则松手时 controller 已自然播完（isAnimating == false）的分支会直接
+    // return，`_settleAnimation` 与 status 监听留在原地，下一次 _finish 再叠加
+    // 一层 —— 监听器泄漏，最终 tick 回调越积越多。
+    if (_controller.isAnimating) {
+      _controller.stop();
+    }
     _settleAnimation?.removeListener(_onSettleTick);
     _settleAnimation = null;
     if (_commitStatusListener != null) {

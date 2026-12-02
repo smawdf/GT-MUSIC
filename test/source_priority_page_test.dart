@@ -74,7 +74,8 @@ void main() {
     expect(find.text('还没有导入脚本'), findsOneWidget);
     // spec.label = 平台·名字
     expect(find.text('test·builtin'), findsOneWidget);
-    expect(find.textContaining('种子 90'), findsOneWidget);
+    // 内部术语换成用户能读懂的「默认顺序」。
+    expect(find.textContaining('默认顺序 90'), findsOneWidget);
   });
 
   testWidgets('上移下移改的是脚本表顺序，也就是试链顺序', (tester) async {

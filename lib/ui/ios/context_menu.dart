@@ -16,6 +16,7 @@ import '../../core/meilo_skin.dart';
 import '../../core/meilo_type.dart';
 import '../../library_store.dart';
 import '../../music_feed.dart';
+import '../common.dart' show CoverArt;
 import '../pressable.dart';
 import '../toast.dart';
 import 'app_icons.dart';
@@ -78,21 +79,14 @@ class IosContextPreviewCard extends StatelessWidget {
       ),
       child: Row(
         children: <Widget>[
-          ClipRRect(
-            borderRadius: BorderRadius.circular(9),
-            child: SizedBox(
-              width: coverSize,
-              height: coverSize,
-              child: coverUrl.isEmpty
-                  ? ColoredBox(color: MeiloSkin.placeholder(dark))
-                  : Image.network(
-                      coverUrl,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => ColoredBox(
-                        color: MeiloSkin.placeholder(dark),
-                      ),
-                    ),
-            ),
+          // 封面统一走 [CoverArt]：它带 `imageHeadersFor`（网易云图床认 UA 不认
+          // Referer），裸 `Image.network` 对网易云的封面一律 403，长按菜单里
+          // 就只剩一块灰占位。
+          CoverArt(
+            url: coverUrl,
+            size: coverSize,
+            radius: 9,
+            placeholderColor: MeiloSkin.placeholder(dark),
           ),
           const SizedBox(width: gap),
           Expanded(
@@ -372,10 +366,6 @@ class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
   @override
   Widget build(BuildContext context) {
     final bool reduced = widget.media.disableAnimations;
-    final double progress = widget.animation.value.clamp(0.0, 1.0);
-    final double scale = reduced
-        ? 1.0
-        : 0.92 + 0.08 * Curves.easeOutCubic.transform(progress);
 
     final Widget stack = Column(
       key: _stackKey,
@@ -439,18 +429,33 @@ class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
           Positioned(
             left: _offset.dx,
             top: _offset.dy,
-            child: FadeTransition(
-              opacity: reduced
-                  ? const AlwaysStoppedAnimation<double>(1)
-                  : widget.animation,
-              child: Transform.scale(
-                scale: scale,
-                alignment: Alignment.topCenter,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {}, // 吞掉落在卡片空白处的点击，避免误关。
-                  child: stack,
-                ),
+            // 缩放必须跟着路由动画逐帧算：早先 `scale` 只在 build 里读了一次
+            // `animation.value`，而这个 State 只在测量后 setState 一次 ——
+            // 入场动画跑完也没有第二次重建，卡片就永久停在 0.92× 的缩小态。
+            child: AnimatedBuilder(
+              animation: widget.animation,
+              builder: (context, child) {
+                final double scale = reduced
+                    ? 1.0
+                    : 0.92 +
+                          0.08 * Curves.easeOutCubic.transform(
+                            widget.animation.value.clamp(0.0, 1.0),
+                          );
+                return FadeTransition(
+                  opacity: reduced
+                      ? const AlwaysStoppedAnimation<double>(1)
+                      : widget.animation,
+                  child: Transform.scale(
+                    scale: scale,
+                    alignment: Alignment.topCenter,
+                    child: child,
+                  ),
+                );
+              },
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {}, // 吞掉落在卡片空白处的点击，避免误关。
+                child: stack,
               ),
             ),
           ),

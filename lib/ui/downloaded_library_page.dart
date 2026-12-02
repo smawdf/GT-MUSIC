@@ -130,8 +130,8 @@ class _DownloadedLibraryPageState extends State<DownloadedLibraryPage> {
   }
 
   Future<void> _reload() async {
-    final scan = widget.onScan ??
-        () => widget.store.loadVerified(state: widget.state);
+    final scan =
+        widget.onScan ?? () => widget.store.loadVerified(state: widget.state);
     try {
       final result = await scan();
       if (!mounted) return;
@@ -203,233 +203,254 @@ class _DownloadedLibraryPageState extends State<DownloadedLibraryPage> {
     // 「这一段没有匹配」，并且必须留着搜索框让用户能退出死胡同。
     final filterEmpty = hasAny && rows.isEmpty && _filter.isNotEmpty;
     final segmentEmpty = hasAny && rows.isEmpty && _filter.isEmpty;
-    return Scaffold(
-      backgroundColor: MeiloSkin.page(dark),
-      body: SafeArea(
-        bottom: false,
-        child: ListenableBuilder(
-          listenable: widget.state.structuralChanges,
-          builder: (context, _) => CustomScrollView(
-            controller: _scroll,
-            physics: const BouncingScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(),
-            ),
-            slivers: <Widget>[
-              SliverPersistentHeader(
-                pinned: true,
-                delegate: IosTopBarDelegate(
-                  progress: _progress,
-                  title: '已下载',
-                  dark: dark,
-                  leading: IconButton(
-                    onPressed: widget.onClose,
-                    tooltip: '返回',
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: MeiloSkin.iconButton,
-                      minHeight: MeiloSkin.iconButton,
-                    ),
-                    icon: const Icon(AppIcons.backIos, size: 18),
-                    color: MeiloSkin.text(dark),
-                  ),
-                ),
+    return DecoratedBox(
+      // 与主 Tab 同一块纸面（问题 #19）：二级页不再只铺平色。
+      decoration: MeiloSkin.pageDecoration(dark),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          bottom: false,
+          child: ListenableBuilder(
+            listenable: widget.state.structuralChanges,
+            builder: (context, _) => CustomScrollView(
+              controller: _scroll,
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
               ),
-              const SliverToBoxAdapter(child: IosLargeTitle('已下载')),
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
-                sliver: SliverToBoxAdapter(
-                  child: _SummaryCard(
-                    count: _verified.entries.length,
-                    musicCount:
-                        _verified.entries.where((e) => e.isMusic).length,
-                    bytes: _verified.totalBytes,
+              slivers: <Widget>[
+                SliverPersistentHeader(
+                  pinned: true,
+                  delegate: IosTopBarDelegate(
+                    progress: _progress,
+                    title: '已下载',
                     dark: dark,
-                    onPlayAll: rows.isEmpty
-                        ? null
-                        : () {
-                            HapticFeedback.selectionClick();
-                            unawaited(_play(rows.first, rows));
-                          },
-                    onShuffle: rows.isEmpty
-                        ? null
-                        : () {
-                            HapticFeedback.selectionClick();
-                            final shuffled = shuffledEntries(
-                              rows,
-                              random: widget.shuffleRandom,
-                            );
-                            // 真随机：打乱后的整份列表从 0 起播，不是固定最后一首。
-                            unawaited(_play(shuffled.first, shuffled));
-                          },
-                  ),
-                ),
-              ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(
-                  IosKit.rowInset,
-                  12,
-                  IosKit.rowInset,
-                  8,
-                ),
-                sliver: SliverToBoxAdapter(
-                  child: SurfaceSegmented(
-                    labels: const <String>['全部', '歌曲', '有声书'],
-                    selectedIndex: _segment,
-                    onSelected: (i) {
-                      HapticFeedback.selectionClick();
-                      setState(() => _segment = i);
-                    },
-                    dark: dark,
-                    selectedTextStyle: MeiloType.caption1(tracking).copyWith(
-                      fontWeight: FontWeight.w600,
+                    leading: IconButton(
+                      onPressed: widget.onClose,
+                      tooltip: '返回',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: MeiloSkin.iconButton,
+                        minHeight: MeiloSkin.iconButton,
+                      ),
+                      icon: const Icon(AppIcons.backIos, size: 18),
                       color: MeiloSkin.text(dark),
                     ),
-                    unselectedTextStyle: MeiloType.caption1(tracking)
-                        .copyWith(color: MeiloSkin.sub(dark)),
                   ),
                 ),
-              ),
-              // 搜索框只在「确实有下载」时显示；筛选 0 命中 / 切段 0 命中时
-              // 依然在，用户永远能改或清掉查询，不再被空态困死。
-              if (hasAny)
+                // Apple Music 下拉刷新：重扫下载索引与缓存。
+                // 放在固定顶栏之后：放到前面时刷新箭头被顶栏盖住，下拉没有反馈。
+                CupertinoSliverRefreshControl(onRefresh: _reload),
+                SliverToBoxAdapter(
+                  child: IosFadingLargeTitle('已下载', collapse: _progress),
+                ),
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: IosKit.rowInset,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: _SummaryCard(
+                      count: _verified.entries.length,
+                      musicCount: _verified.entries
+                          .where((e) => e.isMusic)
+                          .length,
+                      bytes: _verified.totalBytes,
+                      dark: dark,
+                      onPlayAll: rows.isEmpty
+                          ? null
+                          : () {
+                              HapticFeedback.selectionClick();
+                              unawaited(_play(rows.first, rows));
+                            },
+                      onShuffle: rows.isEmpty
+                          ? null
+                          : () {
+                              HapticFeedback.selectionClick();
+                              final shuffled = shuffledEntries(
+                                rows,
+                                random: widget.shuffleRandom,
+                              );
+                              // 真随机：打乱后的整份列表从 0 起播，不是固定最后一首。
+                              unawaited(_play(shuffled.first, shuffled));
+                            },
+                    ),
+                  ),
+                ),
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(
                     IosKit.rowInset,
-                    4,
+                    12,
                     IosKit.rowInset,
                     8,
                   ),
                   sliver: SliverToBoxAdapter(
-                    child: TextField(
-                      key: const ValueKey<String>('downloaded-search'),
-                      controller: _query,
-                      style: MeiloType.body(tracking)
-                          .copyWith(color: MeiloSkin.text(dark)),
-                      decoration: InputDecoration(
-                        hintText: '搜索已下载的音频',
-                        hintStyle: MeiloType.body(tracking)
-                            .copyWith(color: MeiloSkin.faint(dark)),
-                        prefixIcon: Icon(
-                          AppIcons.search,
-                          size: 18,
-                          color: MeiloSkin.faint(dark),
-                        ),
-                        suffixIcon: _filter.isEmpty
-                            ? null
-                            : IconButton(
-                                key: const ValueKey<String>(
-                                  'downloaded-search-clear',
-                                ),
-                                onPressed: _clearFilter,
-                                tooltip: '清空搜索',
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(
-                                  minWidth: 32,
-                                  minHeight: 44,
-                                ),
-                                icon: Icon(
-                                  AppIcons.close,
-                                  size: 18,
-                                  color: MeiloSkin.sub(dark),
-                                ),
-                              ),
-                        filled: true,
-                        fillColor: MeiloSkin.card(dark),
-                        border: InputBorder.none,
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(
-                            MeiloSkin.radiusPill,
-                          ),
-                          borderSide: BorderSide.none,
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(
-                            MeiloSkin.radiusPill,
-                          ),
-                          borderSide: BorderSide.none,
-                        ),
-                        contentPadding:
-                            const EdgeInsets.symmetric(vertical: 8),
+                    child: SurfaceSegmented(
+                      labels: const <String>['全部', '歌曲', '有声书'],
+                      selectedIndex: _segment,
+                      onSelected: (i) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _segment = i);
+                      },
+                      dark: dark,
+                      selectedTextStyle: MeiloType.caption1(tracking).copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: MeiloSkin.text(dark),
                       ),
+                      unselectedTextStyle: MeiloType.caption1(tracking)
+                          .copyWith(color: MeiloSkin.sub(dark)),
                     ),
                   ),
                 ),
-              if (!_loaded)
-                SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: Center(
-                    child: CupertinoActivityIndicator(
-                      radius: 12,
-                      color: MeiloSkin.sub(dark),
+                // 搜索框只在「确实有下载」时显示；筛选 0 命中 / 切段 0 命中时
+                // 依然在，用户永远能改或清掉查询，不再被空态困死。
+                if (hasAny)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(
+                      IosKit.rowInset,
+                      4,
+                      IosKit.rowInset,
+                      8,
                     ),
-                  ),
-                )
-              else if (filterEmpty)
-                SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: _FilterEmpty(
-                    dark: dark,
-                    tracking: tracking,
-                    filter: _filter,
-                    onClear: _clearFilter,
-                  ),
-                )
-              else if (segmentEmpty)
-                SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: _SegmentEmpty(dark: dark, tracking: tracking),
-                )
-              else if (!hasAny)
-                SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: _Empty(dark: dark, tracking: tracking),
-                )
-              else
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(
-                    IosKit.rowInset,
-                    0,
-                    IosKit.rowInset,
-                    MediaQuery.paddingOf(context).bottom + 24,
-                  ),
-                  sliver: SliverList.separated(
-                    itemCount: rows.length,
-                    itemBuilder: (context, i) {
-                      final e = rows[i];
-                      return _EntryRow(
-                        entry: e,
-                        // 离线直播的单曲在播放器里是 `local:<bookId>|<rid>`
-                        // （见 LocalTrack.toBookAudio），bookId 不再是原书 id：
-                        // 只比 bookId 会让刚点过的那一行不亮。两条都在就算命中。
-                        isActive:
-                            isActiveMusicTrack(
-                              widget.state,
-                              bookId: e.bookId,
-                            ) ||
-                            widget.state.bookId ==
-                                LocalTrack.localRidFor('${e.bookId}|${e.rid}'),
-                        playing: widget.state.playing,
-                        dark: dark,
-                        tracking: tracking,
-                        onTap: () => unawaited(_play(e, rows)),
-                        onDelete: () async {
-                          await widget.store.deleteEntry(e);
-                          HapticFeedback.mediumImpact();
-                          _notifyDeleted();
-                          await _reload();
-                        },
-                      );
-                    },
-                    separatorBuilder: (_, _) => Padding(
-                      padding: const EdgeInsets.only(left: 58),
-                      child: SizedBox(
-                        height: IosKit.hairline,
-                        child: ColoredBox(color: MeiloSkin.hairline(dark)),
+                    sliver: SliverToBoxAdapter(
+                      child: TextField(
+                        key: const ValueKey<String>('downloaded-search'),
+                        controller: _query,
+                        style: MeiloType.body(tracking)
+                            .copyWith(color: MeiloSkin.text(dark)),
+                        decoration: InputDecoration(
+                          hintText: '搜索已下载的音频',
+                          hintStyle: MeiloType.body(tracking)
+                              .copyWith(color: MeiloSkin.faint(dark)),
+                          prefixIcon: Icon(
+                            AppIcons.search,
+                            size: 18,
+                            color: MeiloSkin.faint(dark),
+                          ),
+                          suffixIcon: _filter.isEmpty
+                              ? null
+                              : IconButton(
+                                  key: const ValueKey<String>(
+                                    'downloaded-search-clear',
+                                  ),
+                                  onPressed: _clearFilter,
+                                  tooltip: '清空搜索',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 32,
+                                    minHeight: 44,
+                                  ),
+                                  icon: Icon(
+                                    AppIcons.close,
+                                    size: 18,
+                                    color: MeiloSkin.sub(dark),
+                                  ),
+                                ),
+                          filled: true,
+                          fillColor: MeiloSkin.card(dark),
+                          border: InputBorder.none,
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(
+                              MeiloSkin.radiusPill,
+                            ),
+                            borderSide: BorderSide.none,
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(
+                              MeiloSkin.radiusPill,
+                            ),
+                            borderSide: BorderSide.none,
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 8,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-            ],
+                if (!_loaded)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: CupertinoActivityIndicator(
+                        radius: 12,
+                        color: MeiloSkin.sub(dark),
+                      ),
+                    ),
+                  )
+                else if (filterEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: _FilterEmpty(
+                      dark: dark,
+                      tracking: tracking,
+                      filter: _filter,
+                      onClear: _clearFilter,
+                    ),
+                  )
+                else if (segmentEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: _SegmentEmpty(dark: dark, tracking: tracking),
+                  )
+                else if (!hasAny)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: _Empty(dark: dark, tracking: tracking),
+                  )
+                else
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      IosKit.rowInset,
+                      0,
+                      IosKit.rowInset,
+                      calculateBottomInset(
+                            context,
+                            hasActiveTrack: widget.state.hasActiveTrack,
+                            measured: widget.state.bottomClusterHeight,
+                          ) +
+                          24,
+                    ),
+                    sliver: SliverList.separated(
+                      itemCount: rows.length,
+                      itemBuilder: (context, i) {
+                        final e = rows[i];
+                        return _EntryRow(
+                          entry: e,
+                          // 离线直播的单曲在播放器里是 `local:<bookId>|<rid>`
+                          // （见 LocalTrack.toBookAudio），bookId 不再是原书 id：
+                          // 只比 bookId 会让刚点过的那一行不亮。两条都在就算命中。
+                          isActive:
+                              isActiveMusicTrack(
+                                widget.state,
+                                bookId: e.bookId,
+                                epIndex: e.epIndex > 0 ? e.epIndex : null,
+                              ) ||
+                              widget.state.bookId ==
+                                  LocalTrack.localRidFor(
+                                    '${e.bookId}|${e.rid}',
+                                  ),
+                          playing: widget.state.playing,
+                          dark: dark,
+                          tracking: tracking,
+                          onTap: () => unawaited(_play(e, rows)),
+                          onDelete: () async {
+                            await widget.store.deleteEntry(e);
+                            HapticFeedback.mediumImpact();
+                            _notifyDeleted();
+                            await _reload();
+                          },
+                        );
+                      },
+                      separatorBuilder: (_, _) => Padding(
+                        padding: const EdgeInsets.only(left: 58),
+                        child: SizedBox(
+                          height: IosKit.hairline,
+                          child: ColoredBox(color: MeiloSkin.hairline(dark)),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -456,7 +477,7 @@ class _SummaryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = MeiloSkin.accent(context, null);
+    final accent = iosAccent(context);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -483,9 +504,7 @@ class _SummaryCard extends StatelessWidget {
                     backgroundColor: accent,
                     foregroundColor: MeiloAccent.content(accent),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(
-                        MeiloSkin.radiusPill,
-                      ),
+                      borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
                     ),
                   ),
                   icon: const Icon(AppIcons.play, size: 17),
@@ -501,9 +520,7 @@ class _SummaryCard extends StatelessWidget {
                     foregroundColor: MeiloSkin.text(dark),
                     side: BorderSide(color: MeiloSkin.hairline(dark)),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(
-                        MeiloSkin.radiusPill,
-                      ),
+                      borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
                     ),
                   ),
                   icon: const Icon(AppIcons.shuffle, size: 17),
@@ -541,26 +558,32 @@ class _EntryRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: <Widget>[
-        SizedBox(
-          width: 46,
-          height: 54,
-          child: PlayingCoverOverlay(
-            isActive: isActive,
-            playing: playing,
-            borderRadius: MeiloSkin.radiusRowCover,
-            child: entry.cover.isEmpty
-                ? Center(
-                    child: Icon(
-                      AppIcons.musicNote,
-                      size: 22,
-                      color: MeiloSkin.accent(context, null),
+        // 封面也是播放热区：Apple Music 里点封面和点文字一样起播，
+        // 只把文字包进 InkWell 时用户点封面会「没反应」。
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: SizedBox(
+            width: 46,
+            height: 54,
+            child: PlayingCoverOverlay(
+              isActive: isActive,
+              playing: playing,
+              borderRadius: MeiloSkin.radiusRowCover,
+              child: entry.cover.isEmpty
+                  ? Center(
+                      child: Icon(
+                        AppIcons.musicNote,
+                        size: 22,
+                        color: iosAccent(context),
+                      ),
+                    )
+                  : CoverArt(
+                      url: entry.cover,
+                      size: 44,
+                      radius: MeiloSkin.radiusRowCover,
                     ),
-                  )
-                : CoverArt(
-                    url: entry.cover,
-                    size: 44,
-                    radius: MeiloSkin.radiusRowCover,
-                  ),
+            ),
           ),
         ),
         const SizedBox(width: IosKit.iconGap),
@@ -604,11 +627,7 @@ class _EntryRow extends StatelessWidget {
           tooltip: '删除缓存',
           padding: EdgeInsets.zero,
           constraints: const BoxConstraints(minWidth: 32, minHeight: 44),
-          icon: Icon(
-            AppIcons.delete,
-            size: 18,
-            color: MeiloSkin.faint(dark),
-          ),
+          icon: Icon(AppIcons.delete, size: 18, color: MeiloSkin.faint(dark)),
         ),
       ],
     );
@@ -679,11 +698,7 @@ class _SegmentEmpty extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Icon(
-              AppIcons.downloadDone,
-              size: 52,
-              color: MeiloSkin.faint(dark),
-            ),
+            Icon(AppIcons.downloadDone, size: 52, color: MeiloSkin.faint(dark)),
             const SizedBox(height: 16),
             Text(
               '当前分类暂无已下载内容',

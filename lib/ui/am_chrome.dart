@@ -3,7 +3,6 @@ import 'ios/app_icons.dart';
 import 'package:flutter/material.dart';
 
 import '../core/am_layout.dart';
-import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
 import 'am_lossless_badge.dart';
@@ -139,7 +138,13 @@ class AmTitleRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final on = accent ?? MeiloSkin.accent(context, null);
+    // 星标与旁边那颗 `•••` 同属一套**单色体系**：未收藏是半透明的描边星，
+    // 收藏后是同色的实心星（深色底纯白、浅色底纯黑）。早先未收藏态被染成
+    // `on`（= 调用方的强调色，播放页是封面提取色）压到 0.8 —— 深色舞台上一颗
+    // 半透明的彩色星，跟 ••• 既不同色也不同调，看着像另一个控件的残影。
+    final baseInk = dark ? Colors.white : Colors.black;
+    final offColor = baseInk.withValues(alpha: AmLayout.actionIconAlpha);
+    final onColor = accent ?? baseInk;
     // 这一行的版式高度被控制区的 46dp 槽位钉死（标题行 24 + 2 + 歌手行 19）。
     // 系统大字号的放大会把副标推过线、压到进度条上（2026-11-09 实测 2.0×），
     // 所以这一行锁设计字号；设置页等可滚动界面另有 1.3× 上限。
@@ -213,14 +218,14 @@ class AmTitleRow extends StatelessWidget {
           favoriteBuilder?.call(
                 context,
                 liked ? AppIcons.favoriteFilled : AppIcons.favorite,
-                liked ? on : on.withValues(alpha: AmLayout.actionIconAlpha),
+                liked ? onColor : offColor,
                 liked,
                 onLike,
               ) ??
               AmRoundAction(
                 icon: liked ? AppIcons.favoriteFilled : AppIcons.favorite,
                 dark: dark,
-                color: liked ? on : null,
+                color: liked ? onColor : null,
                 glyph: AmLayout.actionGlyphStar,
                 semanticLabel: liked ? '取消收藏' : '收藏',
                 onTap: onLike,

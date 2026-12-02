@@ -250,7 +250,7 @@ void main() {
 
       final blur = tester.widget<BackdropFilter>(find.byType(BackdropFilter));
       expect(blur.filter, isNotNull);
-      expect(FrostedNavSurface.blurSigma, 14);
+      expect(FrostedNavSurface.blurSigma, 22);
     });
 
     testWidgets('solid：纯色面（零模糊、零离屏层）', (tester) async {

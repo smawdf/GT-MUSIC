@@ -24,6 +24,10 @@ import 'ios/kit.dart';
 import 'pressable.dart';
 import 'toast.dart';
 
+/// 分组小标题：左内距归零（外层已有 16dp 页边距）。
+Widget _sectionHeader(String text) =>
+    IosSectionHeader(text, padding: const EdgeInsets.fromLTRB(0, 24, 0, 8));
+
 /// 设置 → 扩展 →「社区音源脚本」（洛雪 LX 格式）。
 ///
 /// 这一页只管一件事：把用户手上的脚本收进来、显示出来、允许关掉或删掉。
@@ -149,7 +153,8 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is List) {
-          final ids = <String>{for (final e in decoded) '$e'}..remove(script.id);
+          final ids = <String>{for (final e in decoded) '$e'}
+            ..remove(script.id);
           await prefs.setString(
             'lx.catalog.managed.v1',
             jsonEncode(ids.toList()),
@@ -380,6 +385,17 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
         final fresh = LxScript.parse(raw);
         if (fresh != null && fresh.id == script.id) {
           _updates.remove(script.id);
+          if (!mounted) {
+            // 下载这段时间里用户可能已经退出这一页。结果照样落盘（下次进来
+            // 就是新版本），但绝不能再走 `_apply` —— 它末尾的 setState 会在
+            // 已卸载的 State 上抛 setState() called after dispose()。
+            widget.state.markLxScripts(
+              LxScriptStore.upsert(widget.state.lxScripts, fresh),
+            );
+            touched.add(fresh);
+            okCount++;
+            continue;
+          }
           _apply(LxScriptStore.upsert(_scripts, fresh));
           touched.add(fresh);
           okCount++;
@@ -522,8 +538,8 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
             color: filled
                 ? color
                 : (pressed
-                    ? color.withValues(alpha: 0.12)
-                    : Colors.transparent),
+                      ? color.withValues(alpha: 0.12)
+                      : Colors.transparent),
             borderRadius: BorderRadius.circular(MeiloSkin.radiusHero),
             border: filled
                 ? null
@@ -696,12 +712,17 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
       );
     }
 
+    final enabledCount = _scripts.where((s) => s.enabled).length;
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const IosSectionHeader('脚本'),
-        IosGroupedCard(
+        // 七个动作原来摊成一段：用户想「把脚本收进来」和想「看看这些脚本还
+        // 能不能用」是两件事，混在一起读起来像七件等价的事。分成两组之后，
+        // 第一组只管进来，第二组只管验货与升级。
+        _sectionHeader('导入脚本'),
+        IosPlainList(
           children: [
             importRow(
               icon: AppIcons.data,
@@ -731,6 +752,18 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
             if (_pasting) pasteBox(),
             importRow(
               icon: AppIcons.hub,
+              title: _syncingCatalog ? '同步中…' : '同步公益音源',
+              subtitle: '拉取内置公益目录，只导免费源；同名手动源不会被动。',
+              onTap: _syncCatalog,
+            ),
+          ],
+        ),
+        const SizedBox(height: MeiloSkin.gapTight),
+        _sectionHeader('测试与维护'),
+        IosPlainList(
+          children: [
+            importRow(
+              icon: AppIcons.hub,
               title: '测试音源',
               subtitle: '拿一首歌逐条试，看哪条现在真能给链。',
               onTap: _openTest,
@@ -751,18 +784,12 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
                 onTap: _applyingAll ? () {} : _applyAllUpdates,
                 color: accent,
               ),
-            importRow(
-              icon: AppIcons.hub,
-              title: _syncingCatalog ? '同步中…' : '同步公益音源',
-              subtitle: '拉取内置公益目录，只导免费源；同名手动源不会被动。',
-              onTap: _syncCatalog,
-            ),
           ],
         ),
         if (_report != null && _report!.skipped.isNotEmpty) ...[
           const SizedBox(height: MeiloSkin.gapTight),
-          const IosSectionHeader('没导入的'),
-          IosGroupedCard(
+          _sectionHeader('没导入的'),
+          IosPlainList(
             children: [
               for (final skip in _report!.skipped)
                 IosListRow(
@@ -774,10 +801,13 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
           ),
         ],
         const SizedBox(height: MeiloSkin.gapTight),
+        // 已导入清单也要有个标题：紧挨着上面两组动作，没有它的话第一行脚本
+        // 看起来像是「测试与维护」里的又一项操作。
+        _sectionHeader('已导入脚本（$enabledCount/${_scripts.length}）'),
         if (_scripts.isEmpty)
           IosEmpty(icon: AppIcons.hub, title: '还没有脚本', message: '脚本来自洛雪社区仓库。')
         else
-          IosGroupedCard(
+          IosPlainList(
             children: [for (final script in _scripts) scriptRow(script)],
           ),
       ],

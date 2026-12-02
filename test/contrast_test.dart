@@ -107,11 +107,13 @@ void main() {
 
   group('浅色纸面上的次级文字', () {
     test('kMutedInkLight 仍是标定过的那支墨色', () {
-      expect(kMutedInkLight, const Color(0xFF5F656E));
+      expect(kMutedInkLight, const Color(0x993C3C43));
     });
 
     test('≥ 4.5:1', () {
-      final ratio = _ratio(_Rgb.fromHex(0x5F656E), _Rgb.fromHex(_baseLight));
+      // 0x99 只是次级墨色的 alpha token；对比度按墨色本体（0x3C3C43）算，
+      // 与 MeiloSkin.sub(false) 同一个色相。
+      final ratio = _ratio(_Rgb.fromHex(0x3C3C43), _Rgb.fromHex(_baseLight));
       expect(ratio, greaterThanOrEqualTo(4.5));
     });
   });

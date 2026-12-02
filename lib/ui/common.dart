@@ -1,3 +1,4 @@
+import 'dart:io' show File;
 import 'dart:math' as math;
 
 import 'ios/app_icons.dart';
@@ -11,6 +12,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../app_mode.dart';
+import '../cover_cache.dart';
 import '../core/dock_compact.dart';
 import '../core/liquid_glass.dart';
 import '../core/meilo_skin.dart';
@@ -534,7 +536,7 @@ String humanDur(int seconds) {
 }
 
 /// 封面图片渲染器（支持平滑超椭圆、高光刃边与优雅投影）
-class CoverArt extends StatelessWidget {
+class CoverArt extends StatefulWidget {
   final String url;
   final double size;
   final double radius;
@@ -562,6 +564,14 @@ class CoverArt extends StatelessWidget {
   /// 只有需要在浅色页面上界定卡片边界时才显式打开。
   final bool showBorder;
 
+  /// 这一张封面**真的画出来了**（本地缓存命中的底图，或网络图解码完成）时
+  /// 回调一次。播放页用它把「收藏星标的封面强调色」和「封面出现」锁在同一帧，
+  /// 避免出现「星标先变成新歌的颜色、封面还在淡入」的半拍。
+  ///
+  /// 回调可能在 build 的同一帧之后触发（post-frame），因此调用方在回调里
+  /// `setState` 是安全的；同一个 url 只触发一次，换 url 后重新计。
+  final VoidCallback? onImageReady;
+
   const CoverArt({
     super.key,
     required this.url,
@@ -572,35 +582,69 @@ class CoverArt extends StatelessWidget {
     this.placeholderColor,
     this.decodeSize,
     this.showBorder = false,
+    this.onImageReady,
   });
+
+  @override
+  State<CoverArt> createState() => _CoverArtState();
+}
+
+class _CoverArtState extends State<CoverArt> {
+  /// 本张图是否已经通知过 [CoverArt.onImageReady]。换 url 时清零。
+  bool _readyNotified = false;
+
+  @override
+  void didUpdateWidget(CoverArt oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) _readyNotified = false;
+  }
+
+  /// 只通知一次，且永远放在当前帧之后：`build` 里同步回调外部 `setState`
+  /// 会撞「setState() called during build」。
+  void _notifyReady() {
+    if (_readyNotified || widget.onImageReady == null) return;
+    _readyNotified = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      widget.onImageReady?.call();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final fallbackBg = placeholderColor ?? MeiloSkin.placeholder(isDark);
+    final fallbackBg = widget.placeholderColor ?? MeiloSkin.placeholder(isDark);
     final double dpr = MediaQuery.devicePixelRatioOf(context);
-    final int decodePx = ((decodeSize ?? size) * dpr).round();
+    final double displaySize = widget.decodeSize ?? widget.size;
+    final int decodePx = (displaySize * dpr).round();
     // 统一升到 https 并按显示尺寸向图床要合适大小（coverRequestUrl 内部已含
     // secureImageUrl）。缩略图不再拉原图，解码宽度与下载尺寸对齐。
-    final String src = coverRequestUrl(url, px: decodePx);
+    final String src = coverRequestUrl(widget.url, px: decodePx);
+
+    // 取色（CoverSampler.fromUrl）与通知大图都会把封面落到 CoverCache；那里
+    // 已经有同一张图时，先用本地文件零延迟铺一层底，网络高清图到了再盖上去。
+    // 以前这里只认网络地址：色已经取完、星标已经变色，封面方框却还在下载 /
+    // 500ms 淡入里空着 —— 真机上就是「封面慢半拍」。
+    final String? localPath = CoverCache.peekCachedPath(widget.url);
+    if (localPath != null) _notifyReady();
 
     return Container(
-      width: expand ? null : size,
-      height: expand ? null : size,
+      width: widget.expand ? null : widget.size,
+      height: widget.expand ? null : widget.size,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
-        boxShadow: expand
+        borderRadius: BorderRadius.circular(widget.radius),
+        boxShadow: widget.expand
             ? const []
             : [
                 BoxShadow(
                   color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.12),
-                  blurRadius: size * 0.22,
-                  offset: Offset(0, size * 0.08),
+                  blurRadius: widget.size * 0.22,
+                  offset: Offset(0, widget.size * 0.08),
                 ),
               ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
+        borderRadius: BorderRadius.circular(widget.radius),
         child: Stack(
           alignment: Alignment.center,
           children: [
@@ -621,6 +665,17 @@ class CoverArt extends StatelessWidget {
                 ),
               ),
             ),
+            // 本地缓存底图：与网络图同一个解码宽度，避免先按原图解码再缩。
+            if (localPath != null)
+              Positioned.fill(
+                child: Image.file(
+                  File(localPath),
+                  fit: BoxFit.cover,
+                  cacheWidth: decodePx,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                ),
+              ),
             if (src.isNotEmpty)
               Positioned.fill(
                 child: CachedNetworkImage(
@@ -632,35 +687,58 @@ class CoverArt extends StatelessWidget {
                   // 按显示尺寸解码：不设的话按原始像素解码，滚动时新卡片
                   // 的解码开销会直接顶到光栅线程上。
                   memCacheWidth: decodePx,
+                  // 140ms 已足够遮住网络图替换本地底图时的那一下跳变；原来是
+                  // 默认 500ms，把「封面迟半拍」直接拖成肉眼可见的空白窗。
+                  fadeInDuration: const Duration(milliseconds: 140),
+                  fadeOutDuration: Duration.zero,
                   // 加载中**不放转圈**：CircularProgressIndicator 是无限动画，
                   // 会让所在列表每帧都重绘 —— 列表里每个玻璃卡片于是每帧重新
                   // 采一次背景，滚动直接塌到 10fps 级。占位只用下面的底色块。
                   placeholder: (context, urlStr) => const SizedBox.shrink(),
-                  errorWidget: (context, urlStr, error) => Center(
-                    child: Icon(
-                      AppIcons.musicNote,
-                      color: Colors.white.withValues(
-                        alpha: isDark ? 0.35 : 0.45,
+                  imageBuilder: (context, imageProvider) {
+                    _notifyReady();
+                    return Image(
+                      image: imageProvider,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                    );
+                  },
+                  errorWidget: (context, urlStr, error) {
+                    // 网络图挂了（网易云图床 403 / 超时）不代表这张封面不存在：
+                    // 下面那层本地缓存图已经画好了，再在它上面盖一颗大号报错
+                    // 音符，等于把一张完好的离线封面涂花。有本地底图就闭嘴。
+                    //
+                    // 但仍然要 `_notifyReady()`：播放页的收藏星标强调色在等
+                    // 「封面出现」这个信号，一张永远失败的网图若不回调，星标就
+                    // 一直卡在上一首歌的颜色上。
+                    _notifyReady();
+                    if (localPath != null) return const SizedBox.shrink();
+                    return Center(
+                      child: Icon(
+                        AppIcons.musicNote,
+                        color: Colors.white.withValues(
+                          alpha: isDark ? 0.35 : 0.45,
+                        ),
+                        size: (widget.size * 0.42).clamp(14.0, 48.0),
                       ),
-                      size: (size * 0.42).clamp(14.0, 48.0),
-                    ),
-                  ),
+                    );
+                  },
                 ),
               )
-            else if (!expand)
+            else if (!widget.expand)
               Center(
                 child: Icon(
                   AppIcons.musicNote,
                   color: Colors.white.withValues(alpha: isDark ? 0.35 : 0.45),
-                  size: (size * 0.42).clamp(14.0, 48.0),
+                  size: (widget.size * 0.42).clamp(14.0, 48.0),
                 ),
               ),
             // 按需发丝描边：默认不画，避免方形封面/全出血封面那圈硬白框。
-            if (showBorder)
+            if (widget.showBorder)
               Positioned.fill(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(radius),
+                    borderRadius: BorderRadius.circular(widget.radius),
                     border: Border.all(
                       color: isDark
                           ? Colors.white.withValues(alpha: 0.10)
@@ -754,7 +832,9 @@ class PingshuBackdrop extends StatelessWidget {
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 400),
-      color: isDark ? CozyPalette.background : const Color(0xFFF2F3F7),
+      // 底色跟随皮肤语义色：以前深色写死 CozyPalette.background、浅色写死
+      // #F2F3F7，换主题后环境光层与页面纸面差一档，页脚会露出一条色带。
+      color: MeiloSkin.page(isDark),
       child: Stack(
         children: [
           if (isDark) ...[
@@ -944,7 +1024,18 @@ class MiniPlayerCapsule extends StatelessWidget {
     // 所以配 navGlass（压白雾、把颜色让给叠色层），不用 tabGlass —— 后者
     // 自己带 5% 白雾，配上叠色层就是「白上叠白」，实机量出播放条 (2,2,2)
     // 对底栏 (34,34,35)，两条玻璃差 17 倍。
-    final settings = navGlass(context, dark: isDark);
+    final baseSettings = navGlass(context, dark: isDark);
+    // 「折射与色散」子项跟底栏同一口径（`MeiloDock` 的 `refract`）：关掉时并不是
+    // 换成纯色，只是把透镜厚度 / 折射率 / 色散压平。播放条与底栏并排贴着，
+    // 这里不跟随的话两条玻璃就会一条有棱一条没有。
+    final refract = SkinScope.maybeOf(context)?.glass ?? true;
+    final settings = refract
+        ? baseSettings
+        : baseSettings.copyWith(
+            thickness: 0,
+            refractiveIndex: 1.0,
+            chromaticAberration: 0,
+          );
 
     // 音乐模式的迷你条与听书模式只差一处（下面用到）：右下那颗键是「下一首」
     // 而不是「下一集」—— 歌没有回目的概念。
@@ -1970,8 +2061,10 @@ class _EqualizerBarsState extends State<EqualizerBars>
 const double kAuroraPeakDark = 0.46;
 const double kMutedOnDark = 0.75;
 
-/// 浅色模式次级文字：页底 #F2F2F7 上 5.0:1（#5F656E 是中性灰，不带暖纸色偏）。
-const Color kMutedInkLight = Color(0xFF5F656E);
+/// 浅色模式次级文字：**直接用皮肤语义色**（[MeiloSkin.sub]），不再本地写死
+/// 一支 `#5F656E`。全站二级文字的透明度只在 MeiloSkin 一处标定，改主题 /
+/// 改深浅档时不会留下一个不跟队的孤立灰。
+final Color kMutedInkLight = MeiloSkin.sub(false);
 
 /// 次级文字的取色（全站唯一入口，便于对比度按主题分别标定）。
 Color mutedTextColor(bool isDark) =>

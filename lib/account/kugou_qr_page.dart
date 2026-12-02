@@ -77,7 +77,9 @@ class _KugouLoginPageState extends State<KugouLoginPage> {
   @override
   void initState() {
     super.initState();
-    _startQr();
+    // 刻意不在这里 `_startQr()`：默认页签是手机号登录，多数人根本不会切过去；
+    // 一进页面就先打一次 `/v2/qrcode` 是白花的请求 + 白跑的轮询流（还会在
+    // 用户已经关掉页面之后继续回包）。切换页签时才启动（见 IosSegmented）。
   }
 
   @override
@@ -134,7 +136,10 @@ class _KugouLoginPageState extends State<KugouLoginPage> {
             }
           },
           onError: (Object e) {
-            if (mounted) setState(() => _error = '取二维码失败：$e');
+            // 已经切回手机号页签时，扫码流的失败不该在验证码那一屏弹红条。
+            if (mounted && _tab == 1) {
+              setState(() => _error = '取二维码失败：$e');
+            }
           },
         );
   }
@@ -273,133 +278,148 @@ class _KugouLoginPageState extends State<KugouLoginPage> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final tracking = iosTracking(context);
     final accent = iosAccent(context);
-    return Scaffold(
-      backgroundColor: MeiloSkin.page(dark),
-      body: SafeArea(
-        child: Column(
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 4, 10, 2),
-              child: Row(
-                children: <Widget>[
-                  IconButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(AppIcons.close),
-                    tooltip: '关闭',
-                  ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          '登录 酷狗音乐',
-                          style: MeiloType.headline(tracking)
-                              .copyWith(color: MeiloSkin.text(dark)),
-                        ),
-                        Text(
-                          _tab == 0 ? '手机号收验证码登录' : '手机酷狗扫二维码，不用输密码',
-                          style: MeiloType.footnote(tracking)
-                              .copyWith(color: MeiloSkin.sub(dark)),
-                        ),
-                      ],
+    // 画布与全站同源：纯色 / 渐变 / 封面取色统一走 pageDecoration，
+    // Scaffold 透明 —— 登录页不再是一块孤立的平色。
+    return DecoratedBox(
+      decoration: MeiloSkin.pageDecoration(dark),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          child: Column(
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 4, 10, 2),
+                child: Row(
+                  children: <Widget>[
+                    IconButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(AppIcons.close),
+                      tooltip: '关闭',
                     ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '登录 酷狗音乐',
+                            style: MeiloType.headline(tracking)
+                                .copyWith(color: MeiloSkin.text(dark)),
+                          ),
+                          Text(
+                            _tab == 0 ? '手机号收验证码登录' : '手机酷狗扫二维码，不用输密码',
+                            style: MeiloType.footnote(tracking)
+                                .copyWith(color: MeiloSkin.sub(dark)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+                child: IosSegmented(
+                  labels: const <String>['手机号登录', '扫码登录'],
+                  selected: _tab,
+                  onChanged: (i) {
+                    if (i == _tab) return;
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _tab = i;
+                      _error = null;
+                    });
+                    // 只在扫码页签里轮询：切到手机号就把流停掉，免得后台
+                    // 一直打登录接口，回来时再重新取一张新码。
+                    if (i == 1) {
+                      _startQr();
+                    } else {
+                      unawaited(_qrSub?.cancel());
+                    }
+                  },
+                ),
+              ),
+              if (_error != null)
+                Container(
+                  width: double.infinity,
+                  color: accent.withValues(alpha: 0.10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 8,
                   ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-              child: IosSegmented(
-                labels: const <String>['手机号登录', '扫码登录'],
-                selected: _tab,
-                onChanged: (i) {
-                  if (i == _tab) return;
-                  HapticFeedback.selectionClick();
-                  setState(() {
-                    _tab = i;
-                    _error = null;
-                  });
-                  // 只在扫码页签里轮询：切到手机号就把流停掉，免得后台
-                  // 一直打登录接口，回来时再重新取一张新码。
-                  if (i == 1) {
-                    _startQr();
-                  } else {
-                    unawaited(_qrSub?.cancel());
-                  }
-                },
-              ),
-            ),
-            if (_error != null)
-              Container(
-                width: double.infinity,
-                color: accent.withValues(alpha: 0.10),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 8,
+                  child: Text(
+                    _error!,
+                    style: MeiloType.footnote(tracking).copyWith(color: accent),
+                  ),
                 ),
-                child: Text(
-                  _error!,
-                  style: MeiloType.footnote(tracking).copyWith(color: accent),
-                ),
+              Expanded(
+                child: _tab == 0
+                    ? _phonePane(dark, tracking, accent)
+                    : _qrPane(dark, tracking, accent),
               ),
-            Expanded(
-              child: _tab == 0
-                  ? _phonePane(dark, tracking, accent)
-                  : _qrPane(dark, tracking, accent),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _qrPane(bool dark, double tracking, Color accent) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Container(
-            width: 260,
-            height: 260,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(IosKit.cardRadius),
+    // 二维码是固定的 260dp 方块 + 两行说明：横屏 / 分屏时纵向空间常常不到
+    // 340dp，不给滚动容器就会直接溢出（黄黑条）。这里中心对齐只在够高时生效，
+    // 不够高就从上往下滚。
+    return SingleChildScrollView(
+      physics: const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 260,
+              height: 260,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(IosKit.cardRadius),
+              ),
+              child: _png == null
+                  ? const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CupertinoActivityIndicator(
+                        radius: 11,
+                        color: Color(0xFF3C3C43),
+                      ),
+                    )
+                  : Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Image.memory(
+                        _png!,
+                        filterQuality: FilterQuality.none,
+                      ),
+                    ),
             ),
-            child: _png == null
-                ? const SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CupertinoActivityIndicator(
-                      radius: 11,
-                      color: Color(0xFF3C3C43),
-                    ),
-                  )
-                : Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Image.memory(
-                      _png!,
-                      filterQuality: FilterQuality.none,
-                    ),
-                  ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            _qrHint,
-            style: MeiloType.body(tracking)
-                .copyWith(color: _qrDone ? accent : MeiloSkin.sub(dark)),
-          ),
-          const SizedBox(height: 20),
-          _pillButton(
-            label: '刷新二维码',
-            icon: AppIcons.refresh,
-            color: accent,
-            filled: false,
-            onTap: () {
-              if (!_qrDone) _startQr();
-            },
-          ),
-        ],
+            const SizedBox(height: 16),
+            Text(
+              _qrHint,
+              textAlign: TextAlign.center,
+              style: MeiloType.body(tracking)
+                  .copyWith(color: _qrDone ? accent : MeiloSkin.sub(dark)),
+            ),
+            const SizedBox(height: 20),
+            _pillButton(
+              label: '刷新二维码',
+              icon: AppIcons.refresh,
+              color: accent,
+              filled: false,
+              onTap: () {
+                if (!_qrDone) _startQr();
+              },
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -539,6 +559,26 @@ class _KugouLoginPageState extends State<KugouLoginPage> {
     VoidCallback? onTap,
   }) {
     final fg = filled ? MeiloAccent.content(color) : color;
+    // 紧凑档（验证码行）旁边还挤着输入框，正文字号在 320dp 上会把
+    // 「120s 后重发」顶到行外：降到 footnote，并给一个最小宽度，倒计时
+    // 位数变化时按钮也不会左右跳。
+    final labelText = Text(
+      label,
+      textAlign: TextAlign.center,
+      maxLines: 1,
+      softWrap: false,
+      style:
+          (compact
+                  ? MeiloType.footnote(iosTracking(context))
+                  : MeiloType.body(iosTracking(context)))
+              .copyWith(color: fg, fontWeight: FontWeight.w600),
+    );
+    final labelWidget = compact
+        ? ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 64),
+            child: labelText,
+          )
+        : labelText;
     return Pressable(
       onTap: onTap,
       builder: (context, pressed) => AnimatedOpacity(
@@ -572,11 +612,7 @@ class _KugouLoginPageState extends State<KugouLoginPage> {
               else if (icon != null)
                 Icon(icon, size: 16, color: fg),
               if (busy || icon != null) const SizedBox(width: 6),
-              Text(
-                label,
-                style: MeiloType.body(iosTracking(context))
-                    .copyWith(color: fg, fontWeight: FontWeight.w600),
-              ),
+              labelWidget,
             ],
           ),
         ),

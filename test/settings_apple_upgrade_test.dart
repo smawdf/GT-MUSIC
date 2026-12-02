@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/audio_eq.dart';
 import 'package:gt_listen/core/meilo_accent.dart';
+import 'package:gt_listen/core/meilo_skin.dart';
 import 'package:gt_listen/core/skin_controller.dart';
 import 'package:gt_listen/core/theme_controller.dart';
 import 'package:gt_listen/downloads.dart';
@@ -57,9 +58,7 @@ void main() {
     return skin == null ? app : SkinScope(controller: skin, child: app);
   }
 
-  testWidgets('设置页使用 BouncingScrollPhysics，大标题随滚动淡出且静止时不重复渲染', (
-    tester,
-  ) async {
+  testWidgets('设置页使用 BouncingScrollPhysics，大标题随滚动淡出且静止时不重复渲染', (tester) async {
     final state = AppState();
     final player = PlayerService(state);
 
@@ -154,10 +153,12 @@ void main() {
     await tester.pumpAndSettle();
 
     final listBuilder = tester.widget<ListenableBuilder>(
-      find.descendant(
-        of: find.byType(SettingsView),
-        matching: find.byType(ListenableBuilder),
-      ).first,
+      find
+          .descendant(
+            of: find.byType(SettingsView),
+            matching: find.byType(ListenableBuilder),
+          )
+          .first,
     );
     expect(listBuilder.listenable, same(state.structuralChanges));
 
@@ -210,9 +211,7 @@ void main() {
     expect(find.textContaining('起播 晴天'), findsOneWidget);
   });
 
-  testWidgets('平台音质改用 IosPopUpButton，且移动网络最高音质随限流开关联动启用/禁用', (
-    tester,
-  ) async {
+  testWidgets('平台音质改用 IosPopUpButton，且移动网络最高音质随限流开关联动启用/禁用', (tester) async {
     final state = AppState();
     final player = PlayerService(state);
     final key = GlobalKey<SettingsViewState>();
@@ -271,24 +270,31 @@ void main() {
 
     expect(state.eqPreset, EqPreset.off.id);
     final band0 = find.byKey(const ValueKey<String>('eq-band-0'));
-    final slider = tester.widget<IosSlider>(
-      find.descendant(of: band0, matching: find.byType(IosSlider)),
-    );
-    expect(slider.enabled, isTrue);
+    final fader = tester.widget<EqBandFader>(band0);
+    // 关闭状态下 5 段是全 0，但推子仍然可拖（拖一下就自动打开 EQ）。
+    expect(fader.value, 0);
 
     final dbText = tester.widget<Text>(
       find.descendant(of: band0, matching: find.text('0.0 dB')),
     );
-    expect(dbText.style?.color, MeiloAccent.forSeed(customSeed, isDark: false));
+    // 关闭态的读数退成灰阶（不再用强调色假装这一段正在生效）。
+    expect(dbText.style?.color, MeiloSkin.sub(false));
 
-    final center = tester.getCenter(
-      find.descendant(of: band0, matching: find.byType(IosSlider)),
-    );
-    await tester.dragFrom(center, const Offset(80, 0));
+    // 竖向数轴推子：往上拖 = 正增益。轨道自带 key，避免和外层滚动抢手势。
+    final track = find.byKey(const ValueKey<String>('eq-band-track-0'));
+    await tester.dragFrom(tester.getCenter(track), const Offset(0, -50));
     await tester.pumpAndSettle();
 
     expect(state.eqPreset, EqPreset.custom.id);
     expect(state.eqBands[0], greaterThan(0));
+    // 拖过之后 EQ 已经打开：读数重新用强调色。
+    final enabledText = tester.widget<Text>(
+      find.descendant(of: band0, matching: find.byType(Text)).first,
+    );
+    expect(
+      enabledText.style?.color,
+      MeiloAccent.forSeed(customSeed, isDark: false),
+    );
   });
 
   testWidgets('DownloadTasksCard 批量删除后回调 onChanged 通知重算缓存', (tester) async {

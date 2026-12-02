@@ -21,6 +21,12 @@ const List<String> kEqBandLabels = <String>[
   '14 kHz',
 ];
 
+/// 每段的**通俗频段名**，与 [kEqBandLabels] 同序。
+///
+/// 数轴推子下方那行小字：`60 Hz` 这种精确写法是给「我知道自己在调什么」的人看
+/// 的，`超低` 是给「我只想让鼓更沉」的人看的。两行都留着，谁都不用猜。
+const List<String> kEqBandNicknames = <String>['超低', '低频', '中频', '高频', '极高'];
+
 /// 每段 dB 增益的合法范围。原生侧会再按设备能力夹一次。
 const double kEqBandMinDb = -12.0;
 const double kEqBandMaxDb = 12.0;

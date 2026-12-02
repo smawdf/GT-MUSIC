@@ -177,51 +177,56 @@ class _FailoverSheetContentState extends State<FailoverSheetContent> {
     // Theme 取色，只把文字染白的话，墨底上会亮起一条浅灰的按压底。
     return Theme(
       data: sheetTheme(dark),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          IosSheetGrip(dark: dark),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '换源试试',
-                        style: MeiloType.title3(tracking)
-                            .copyWith(color: MeiloSkin.text(dark)),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '选一家换过去',
-                        style: MeiloType.footnote(tracking)
-                            .copyWith(color: MeiloSkin.sub(dark)),
-                      ),
-                    ],
+      // 底部安全区：候选列表一直排到屏幕底，不套 SafeArea 的话最后一条会压在
+      // 手势条下面点不到。
+      child: SafeArea(
+        top: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            IosSheetGrip(dark: dark),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '换源试试',
+                          style: MeiloType.title3(tracking)
+                              .copyWith(color: MeiloSkin.text(dark)),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '选一家换过去',
+                          style: MeiloType.footnote(tracking)
+                              .copyWith(color: MeiloSkin.sub(dark)),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                _PlatformCount(dark: dark, count: _items.length),
-              ],
+                  _PlatformCount(dark: dark, count: _items.length),
+                ],
+              ),
             ),
-          ),
-          Expanded(
-            child: AnimatedSwitcher(
-              duration: Motion.of(context, Motion.base),
-              switchInCurve: Motion.standard,
-              switchOutCurve: Motion.exit,
-              child: _loading
-                  ? _loadingView(dark, tracking)
-                  : _items.isEmpty
-                  ? _emptyView(dark, tracking)
-                  : _listView(dark, tracking),
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: Motion.of(context, Motion.base),
+                switchInCurve: Motion.standard,
+                switchOutCurve: Motion.exit,
+                child: _loading
+                    ? _loadingView(dark, tracking)
+                    : _items.isEmpty
+                    ? _emptyView(dark, tracking)
+                    : _listView(dark, tracking),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -234,7 +239,7 @@ class _FailoverSheetContentState extends State<FailoverSheetContent> {
         children: [
           CupertinoActivityIndicator(
             radius: 10,
-            color: iosAccent(context),
+            color: sheetAccent(context, dark),
           ),
           const SizedBox(height: MeiloSkin.gapCard),
           Text(

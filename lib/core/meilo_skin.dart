@@ -17,6 +17,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:material_color_utilities/hct/hct.dart';
 
+import 'dock_tint.dart';
 import 'meilo_accent.dart';
 import 'theme_preset.dart';
 
@@ -199,9 +200,13 @@ class MeiloSkin {
 
   static Color page(bool dark) => _surfaces(dark).page;
 
-  /// 首页与发现页的页底。中性主题下这两页浅色是**纯白**（不是分组背景的
-  /// #F2F2F7）；带色主题下是比页底更亮一档的同色相纸面。
-  static Color plainPage(bool dark) => _surfaces(dark).plain;
+  /// 首页与发现页的页底。
+  ///
+  /// 2026-11 起与 [page] **同源**：以前中性主题给的是纯白 `#FFFFFF`，而音乐库 /
+  /// 设置页走的是 `#F2F2F7`，四个主 Tab 之间切换会看到一条明显的底色跳变；
+  /// 带色主题下 plain 又是另一档 tone（深色 tone 4 vs page tone 6），跳变更脏。
+  /// 统一取 [page] 之后，画布只有一个来源，首页 / 发现 / 书库 / 设置完全一致。
+  static Color plainPage(bool dark) => page(dark);
   static Color card(bool dark) => _surfaces(dark).card;
   static Color elevated(bool dark) => _surfaces(dark).elevated;
 
@@ -234,22 +239,19 @@ class MeiloSkin {
     return preset.seed.withValues(alpha: dark ? 0.22 : 0.14);
   }
 
-  /// 底栏「选中块」的底色。中性主题是原来的黑/白 10%；带色主题下给一层很淡的
-  /// 主题色（0.14），只在选中格看得见，不染整条玻璃。
-  static Color dockIndicator(bool dark) {
-    final preset = activePreset;
-    if (preset.neutral) {
-      return dark ? const Color(0x1AFFFFFF) : const Color(0x1A000000);
-    }
-    return preset.seed.withValues(alpha: dark ? 0.20 : 0.14);
-  }
+  /// 底栏「选中块」的底色：**恒为中性透镜**（深色白 10% / 浅色黑 10%）。
+  ///
+  /// 见 `core/dock_tint.dart` 顶注释：MeiloX 的 `indicatorBaseColor` 就是
+  /// `Color.White/Black.copy(alpha = 0.10f)`，歌曲色只落在图标的 tint 与 label
+  /// 的 colorFilter 上。这里曾经跟着主题种子/封面色染色，结果「选中的是整个
+  /// 块」而不是「选中的图标与文字」—— 这一层颜色不该存在。
+  static Color dockIndicator(bool dark) => dockIndicatorColor(dark);
 
-  /// 封面色参与时的底栏选中块：彩色封面给玻璃透镜一层很低透明度的封面光，
-  /// 灰度封面退回普通的 [dockIndicator]，避免把中性底栏染出脏色。
-  static Color dockIndicatorTinted(Color accent, {required bool dark}) {
-    if (MeiloAccent.isAchromatic(accent)) return dockIndicator(dark);
-    return accent.withValues(alpha: dark ? 0.22 : 0.14);
-  }
+  /// 封面色参与时的底栏选中块。**保持中性**，[accent] 只作签名兼容保留 ——
+  /// 选中态的颜色由调用方给图标 / 文字（`selectedIconColor` /
+  /// `selectedLabelStyle`），不再回流到指示块。
+  static Color dockIndicatorTinted(Color accent, {required bool dark}) =>
+      dockIndicator(dark);
 
   /// 分段控件里那块选中底色。
   ///
@@ -272,11 +274,13 @@ class MeiloSkin {
   /// dark 用 elevated 一档（surfaceBright）。带色主题下随主题同色相。
   static Color placeholder(bool dark) => _surfaces(dark).placeholder;
 
-  /// 底部抽屉底衬的渐变（MeiloX sheet container = elevatedBackground，
-  /// 顶浅底深压出体积）。light 白 → #F2F2F7；dark #1C1C1E → #0A0A0A。
-  static List<Color> sheetGradient(bool dark) => dark
-      ? const <Color>[Color(0xFF1C1C1E), Color(0xFF0A0A0A)]
-      : const <Color>[Color(0xFFFFFFFF), _pageLight];
+  /// 底部抽屉底衬的渐变。顶浅底深压出体积，**色值从当前主题派生**：
+  /// 以前写死 `#1C1C1E → #0A0A0A` / `白 → #F2F2F7`，换成带色主题后弹窗
+  /// 底部还是那块中性灰，与页面纸面不是同一套色板。
+  static List<Color> sheetGradient(bool dark) {
+    final s = _surfaces(dark);
+    return <Color>[s.card, s.page];
+  }
 
   /// 不透明 Toast 的底色/字色：浅色用墨卡反白，深色用 elevated 卡留白字。
   static Color toastFill(bool dark) =>
@@ -515,8 +519,15 @@ class MeiloSkin {
       ? BoxDecoration(gradient: pageGradient(dark))
       : BoxDecoration(color: page(dark));
 
-  /// 首页 / 发现页的背景：纯色风格保持这两页的「纯白（深色纯黑）」，
-  /// 渐变风格统一走主题渐变。行为与 [plainPage] 一致，只是多了渐变分支。
+  /// 画布**最顶端**那一帧的颜色：渐变风格取渐变起点，纯色风格就是 [page]。
+  ///
+  /// 顶栏的渐进遮罩落在页面最上沿，必须与画布那一处同色，否则滚起来会看到
+  /// 一条比背景深/浅一档的横带（纯色风格下恒等于 [page]，行为不变）。
+  static Color pageTop(bool dark) => pageGradient(dark).colors.first;
+
+  /// 首页 / 发现页的背景：纯色风格与 [page] 同色（[plainPage] 已对齐），
+  /// 渐变风格统一走主题渐变 —— 四个主 Tab 的画布现在完全同源，
+  /// 切换时不会再出现首页白、书库灰的跳色。
   static BoxDecoration plainDecoration(bool dark) =>
       activeStyle == ThemeStyle.gradient
       ? BoxDecoration(gradient: pageGradient(dark))

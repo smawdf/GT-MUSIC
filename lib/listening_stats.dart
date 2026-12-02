@@ -2,7 +2,7 @@ library;
 
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show immutable;
+import 'package:flutter/foundation.dart' show ValueNotifier, immutable;
 
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -200,6 +200,41 @@ class ListeningStatsStore {
 
   static final ListeningStatsStore shared = ListeningStatsStore();
 
+  /// 账本「版本号」：每落盘一条事件（或清空一次）就 +1。
+  ///
+  /// 音乐回忆页是长驻的一层（Shell 压在主壳之上），账本变了它自己不知道 ——
+  /// 没有这条通知，用户刚听完一首歌点进来，看到的还是进门那一刻的旧数字。
+  static final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  /// 读写的串行化闸门。
+  ///
+  /// `recordPlay` 是「读全量 → 追加 → 写回」，两次并发的记一次就会互相盖掉
+  /// （切歌与暂停常常同一帧里连着 flush）。所有写操作排在这一条链上；
+  /// 一次失败不让后面的读写一直等它（错误在链上就地吞掉）。
+  ///
+  /// 链空了就把闸门复位成一只**当前 zone** 里已经完成的 future：留着上一轮
+  /// （例如上一个 widget 测试的 FakeAsync zone）的未完成 future，后来者 await
+  /// 它会永远挂在那里 —— LibraryStore 那边踩过同一个坑。
+  static Future<void> _writeChain = Future<void>.value();
+
+  static Future<T> _serialized<T>(Future<T> Function() action) {
+    final previous = _writeChain;
+    final result = previous.then((_) => action());
+    late final Future<void> settled;
+    void release() {
+      if (identical(_writeChain, settled)) {
+        _writeChain = Future<void>.value();
+      }
+    }
+
+    settled = result.then<void>(
+      (_) => release(),
+      onError: (Object _, StackTrace _) => release(),
+    );
+    _writeChain = settled;
+    return result;
+  }
+
   static const String prefsKey = 'listening.stats.v1';
 
   /// 本地最多留 1000 条。超过就砍掉最旧的 —— 老用户不会因为账本无限膨胀而
@@ -214,7 +249,16 @@ class ListeningStatsStore {
   Future<SharedPreferences> get _prefs async =>
       _preferences ?? await SharedPreferences.getInstance();
 
-  Future<List<ListeningEvent>> load() async {
+  /// 读全量事件。
+  ///
+  /// 刻意**不**排在 [_writeChain] 后面：调用方要「先 flush 再读」时是自己
+  /// `await recordPlay(...)` 的（播放器那条 flush 已经 await 到写盘完成），
+  /// 这里再等一次链只会在跨 zone（widget 测试）时把读卡死 ——
+  /// 上一个测试遗留在死 zone 里的链尾 future 永远不会完成。
+  Future<List<ListeningEvent>> load() => _read();
+
+  /// 不排队的读本体：写链内部也用它（否则自己等自己会死锁）。
+  Future<List<ListeningEvent>> _read() async {
     try {
       final prefs = await _prefs;
       final rows = prefs.getStringList(prefsKey) ?? const <String>[];
@@ -240,10 +284,10 @@ class ListeningStatsStore {
     required int seconds,
     int? atMs,
     bool force = false,
-  }) async {
+  }) => _serialized(() async {
+    if (seconds < minRecordSeconds && !force) return;
     try {
-      if (seconds < minRecordSeconds && !force) return;
-      final events = await load();
+      final events = await _read();
       events.add(
         ListeningEvent(
           bookId: bookId,
@@ -258,21 +302,24 @@ class ListeningStatsStore {
         events.removeRange(0, events.length - maxEvents);
       }
       final prefs = await _prefs;
-      await prefs.setStringList(
+      final saved = await prefs.setStringList(
         prefsKey,
         events.map((e) => jsonEncode(e.toJson())).toList(growable: false),
       );
+      if (saved) revision.value++;
     } catch (_) {
       // 统计写盘失败：播放继续，绝不往上抛。
     }
-  }
+  });
 
-  Future<void> clear() async {
+  Future<void> clear() => _serialized(() async {
     try {
       final prefs = await _prefs;
       await prefs.remove(prefsKey);
+      // 本来就没有这个键也算「现在是空的」：回忆页照样该重画一次。
+      revision.value++;
     } catch (_) {}
-  }
+  });
 
   /// 纯函数聚合。UI 每次进页面现算，不需要缓存。
   static ReplaySummary summarize(
@@ -291,18 +338,37 @@ class ListeningStatsStore {
       }).toList(growable: false);
     }
 
-    if (source.isEmpty && fallbackHistory.isNotEmpty) {
+    if (events.isEmpty && fallbackHistory.isNotEmpty) {
       // 老用户兜底历史里混着有声书 / B 站，只挑音乐条目进「音乐回忆」。
-      final fallback = fallbackHistory.where((h) => isReplayMusicItem(bookId: h.id)).map((h) {
-        return ListeningEvent(
-          bookId: h.id,
-          title: h.title,
-          artist: h.artist,
-          cover: h.cover,
-          seconds: 180,
-          atMs: h.atMillis > 0 ? h.atMillis : effectiveNow.millisecondsSinceEpoch,
-        );
-      }).toList();
+      //
+      // 兜底只在**一条本月记录都没有**时才启用（events 为空）：以前看的是
+      // 「按月过滤后的 source 为空」，于是每月 1 号只要还没听歌，就会把上个月
+      // 的历史当成这个月的战报端出去。月度口径下兜底条目也要按当前年月过滤，
+      // 拿不到时间的条目宁可不要，也不能凭空算进本月。
+      final fallback = fallbackHistory
+          .where(
+            (h) =>
+                isReplayMusicItem(bookId: h.id) &&
+                (period != ReplayPeriod.month ||
+                    (h.atMillis > 0 &&
+                        DateTime.fromMillisecondsSinceEpoch(h.atMillis).year ==
+                            effectiveNow.year &&
+                        DateTime.fromMillisecondsSinceEpoch(h.atMillis).month ==
+                            effectiveNow.month)),
+          )
+          .map((h) {
+            return ListeningEvent(
+              bookId: h.id,
+              title: h.title,
+              artist: h.artist,
+              cover: h.cover,
+              seconds: 180,
+              atMs: h.atMillis > 0
+                  ? h.atMillis
+                  : effectiveNow.millisecondsSinceEpoch,
+            );
+          })
+          .toList();
       return _summarizeEvents(fallback, period);
     }
     return _summarizeEvents(source, period);

@@ -94,6 +94,62 @@ abstract interface class AudioOutputBackend {
   Stream<List<AudioOutputDevice>> watchDevices();
 }
 
+/// 把原生/测试给的一批设备洗成「面板可以信的列表」。
+///
+/// Android 对同一副蓝牙耳机会同时报好几条 `AudioDeviceInfo`（A2DP 媒体音频 +
+/// SCO 通话音频 + BLE_HEADSET），它们的 `device.id` 各不相同、`productName` 却
+/// 一模一样；旧的原生实现按 `"$type:${device.id}"` 去重，于是面板里出现两条
+/// 「Xiaomi Buds 4 Pro」，还都标着「当前输出」。
+///
+/// 这里在 Dart 侧再兜一层，只做两件确定性的事：
+///  1. 按 `(type, name.trim().toLowerCase())` 合并 —— 同一逻辑设备的多个 profile
+///     只留一条；重复项里若有 `active == true`，保留 active 的那条（不能用
+///     先到先得，否则被丢的可能正是系统正在用的那条）。
+///  2. 全表**最多一条** `active == true`：多条同时标活跃时只认第一条。
+///
+/// 纯函数、无副作用，原生与测试注入的列表走同一条路径。
+List<AudioOutputDevice> sanitizeAudioOutputDevices(
+  List<AudioOutputDevice> raw,
+) {
+  final merged = <AudioOutputDevice>[];
+  final indexByKey = <String, int>{};
+  for (final device in raw) {
+    final key = '${device.type.name}\u0000${device.name.trim().toLowerCase()}';
+    final at = indexByKey[key];
+    if (at == null) {
+      indexByKey[key] = merged.length;
+      merged.add(device);
+      continue;
+    }
+    // 重复条目：active 的优先级最高；同为 active（或同为非 active）保留先到的。
+    if (device.active && !merged[at].active) merged[at] = device;
+  }
+
+  final result = <AudioOutputDevice>[];
+  var activeSeen = false;
+  for (final device in merged) {
+    var active = device.active;
+    if (active) {
+      if (activeSeen) {
+        active = false;
+      } else {
+        activeSeen = true;
+      }
+    }
+    result.add(
+      active == device.active
+          ? device
+          : AudioOutputDevice(
+              id: device.id,
+              name: device.name,
+              type: device.type,
+              active: active,
+            ),
+    );
+  }
+  return result;
+}
+
 /// 非 Android / 测试环境的默认输出：只留本机扬声器。
 const List<AudioOutputDevice> kFallbackAudioOutputs = <AudioOutputDevice>[
   AudioOutputDevice(
@@ -123,16 +179,80 @@ class PlatformAudioOutputBackend implements AudioOutputBackend {
 
   static bool get _supported => !kIsWeb && Platform.isAndroid;
 
+  /// 全进程唯一的那条原生事件流。
+  ///
+  /// Android 的 [EventChannel] 底层是**单路** `EventSink`：原生侧只保留最后一个
+  /// `eventSink`（`MainActivity.kt` 的 `onListen` 直接覆盖），第二个
+  /// `receiveBroadcastStream()` 一注册，第一条流就再也收不到事件。以前
+  /// `watchDevices()` 每次调用都新开一条，于是 `SettingsView` 与 `NowPlaying`
+  /// 各自持有一个 [AudioOutputController] 时，谁后 start 谁抢走 sink ——
+  /// 关掉播放页（取消后者的订阅）会让设置页的蓝牙热插拔永久失灵。
+  ///
+  /// 这里改成**共享流**：`onListen` 只在 0→1 时触发，`onCancel` 只在回到 0 时
+  /// 触发，于是首个监听者才去订阅原生通道，最后一个监听者离开才取消 ——
+  /// 中途再有第二个 / 第三个监听者进出，原生通道一次都不重连。广播控制器
+  /// 本身留着复用，不 close：关掉再建会在快速开关播放页时反复向原生注册。
+  static StreamController<List<AudioOutputDevice>>? _sharedCtrl;
+  static StreamSubscription<dynamic>? _sharedSub;
+
+  static Stream<List<AudioOutputDevice>> _sharedStream() {
+    final existing = _sharedCtrl;
+    if (existing != null) return existing.stream;
+    final ctrl = StreamController<List<AudioOutputDevice>>.broadcast(
+      onListen: _onFirstListener,
+      onCancel: _onLastCancel,
+    );
+    _sharedCtrl = ctrl;
+    return ctrl.stream;
+  }
+
+  static void _onFirstListener() {
+    if (_sharedSub != null) return;
+    _sharedSub = _events
+        .receiveBroadcastStream()
+        .map((Object? raw) {
+          final list = raw is List ? raw : const <Object?>[];
+          final devices = sanitizeAudioOutputDevices(<AudioOutputDevice>[
+            for (final item in list)
+              if (item is Map) AudioOutputDevice.fromMap(item),
+          ]);
+          return devices.isEmpty
+              ? List<AudioOutputDevice>.from(kFallbackAudioOutputs)
+              : devices;
+        })
+        // 原生实现缺失时 receiveBroadcastStream 会把错误投进这条流；吞掉，
+        // 别让 UI 因为一条暂不可用的 EventChannel 而崩。
+        .handleError((Object _) {})
+        .listen(
+          (devices) => _sharedCtrl?.add(devices),
+          onError: (Object _) {},
+        );
+  }
+
+  static void _onLastCancel() {
+    final sub = _sharedSub;
+    _sharedSub = null;
+    sub?.cancel();
+  }
+
+  /// 仅供测试：清空共享流状态，避免用例之间互相污染。
+  @visibleForTesting
+  static void resetSharedStreamForTest() {
+    _sharedSub?.cancel();
+    _sharedSub = null;
+    _sharedCtrl = null;
+  }
+
   @override
   Future<List<AudioOutputDevice>> listDevices() async {
     if (!_supported) return List<AudioOutputDevice>.from(kFallbackAudioOutputs);
     try {
       final raw = await _methods.invokeMethod<List<dynamic>>('listDevices');
       if (raw == null) return List<AudioOutputDevice>.from(kFallbackAudioOutputs);
-      final devices = <AudioOutputDevice>[
+      final devices = sanitizeAudioOutputDevices(<AudioOutputDevice>[
         for (final item in raw)
           if (item is Map) AudioOutputDevice.fromMap(item),
-      ];
+      ]);
       return devices.isEmpty
           ? List<AudioOutputDevice>.from(kFallbackAudioOutputs)
           : devices;
@@ -168,21 +288,9 @@ class PlatformAudioOutputBackend implements AudioOutputBackend {
   @override
   Stream<List<AudioOutputDevice>> watchDevices() {
     if (!_supported) return const Stream<List<AudioOutputDevice>>.empty();
-    return _events
-        .receiveBroadcastStream()
-        .map((Object? raw) {
-          final list = raw is List ? raw : const <Object?>[];
-          final devices = <AudioOutputDevice>[
-            for (final item in list)
-              if (item is Map) AudioOutputDevice.fromMap(item),
-          ];
-          return devices.isEmpty
-              ? List<AudioOutputDevice>.from(kFallbackAudioOutputs)
-              : devices;
-        })
-        // 原生实现缺失时 receiveBroadcastStream 会把错误投进这条流；吞掉，
-        // 别让 UI 因为一条暂不可用的 EventChannel 而崩。
-        .handleError((Object _) {});
+    // 共享流的 [StreamController.onCancel] 在**最后一个**监听者离开时才触发，
+    // 所以设置页与播放页可以各持一个 controller 和平共存（见 [_sharedCtrl]）。
+    return _sharedStream();
   }
 }
 
@@ -225,7 +333,9 @@ class AudioOutputController extends ChangeNotifier {
     _subscription = _backend.watchDevices().listen(
       (devices) {
         if (_disposed) return;
-        _devices = List<AudioOutputDevice>.from(devices);
+        _devices = sanitizeAudioOutputDevices(
+          List<AudioOutputDevice>.from(devices),
+        );
         notifyListeners();
       },
       onError: (Object _) {
@@ -239,7 +349,9 @@ class AudioOutputController extends ChangeNotifier {
     if (_disposed) return;
     final devices = await _backend.listDevices();
     if (_disposed) return;
-    _devices = List<AudioOutputDevice>.from(devices);
+    _devices = sanitizeAudioOutputDevices(
+      List<AudioOutputDevice>.from(devices),
+    );
     notifyListeners();
   }
 

@@ -102,7 +102,11 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.text('榜单'), findsOneWidget);
-    // 单家不该出现任何平台后缀标题。
-    expect(find.textContaining(' · '), findsNothing);
+    // 单家不该出现任何「段标题 · 平台」的平台后缀标题。
+    // （顶部的来源药丸自带「首选平台 · N源」的口径，不在此列 —— 见
+    // MusicSources.chipLabel；这里只看段标题。）
+    for (final p in MusicPlatform.values) {
+      expect(find.textContaining(' · ${p.label}'), findsNothing);
+    }
   });
 }

@@ -18,8 +18,10 @@ import 'ios/kit.dart';
 /// 与 lib/ui/sheet.dart 里的「音源说明」不是一回事：那张 sheet 讲的是每个平台
 /// 是什么、为什么接得进或接不进；这一页讲的是**此刻**这十几条链路的健康度。
 ///
-/// 版式：Apple Music 的设置页 —— 分组卡 + 分节小标题；短值是行内的右对齐值，
-/// 长值（来源、白名单、告警）折到标题下面，免得右列被挤成一串省略号。
+/// 版式：与设置栈同一套**通栏列表**（`IosPlainList` + 分节小标题），不再用
+/// 分组卡 —— 这一页是设置页的下钻层，卡面会把主题纸面盖死，两层材质看着像
+/// 两个 App。短值是行内右对齐的值，长值（来源、白名单、告警）折到标题下面，
+/// 免得右列被挤成一串省略号。
 class SourceRulesPage extends StatelessWidget {
   const SourceRulesPage({
     super.key,
@@ -72,17 +74,26 @@ class SourceRulesPage extends StatelessWidget {
       style: MeiloType.body(tracking).copyWith(color: muted),
     );
 
+    /// 二级页内的分组小标题：左内距归零（外层已经是设置列的 16dp 页边距）。
+    Widget sectionHeader(String text) => IosSectionHeader(
+      text,
+      padding: const EdgeInsets.fromLTRB(0, 24, 0, 8),
+    );
+
     Widget chainRow(SourceSpec spec) {
       final stat = router.statOf(spec.id);
       final cooling = stat?.cooling ?? false;
       final left = stat?.cooldownLeft;
-      final bits = <String>['种子 ${spec.seed}'];
+      final bits = <String>[];
+      // 「种子」是调度器内部的装配序号：用户看到只会问「种子是什么」。
+      // 换成「默认顺序」，说的是它真正的作用 —— 还没实测数据时按这个先后试。
+      if (spec.seed != 0) bits.add('默认顺序 ${spec.seed}');
       if (stat != null && stat.samples > 0) {
         bits.add('可用性 ${stat.availabilityText}');
         bits.add('${stat.ok}/${stat.samples} 成功');
         if (stat.lastMs > 0) bits.add('${stat.lastMs} ms');
       } else {
-        bits.add('还没有实测数据（首启按种子排序）');
+        bits.add('还没有实测数据（先按默认顺序试）');
       }
       if (cooling && left != null) {
         bits.add('冷却中（还剩 ${left.inSeconds}s）');
@@ -132,8 +143,8 @@ class SourceRulesPage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (showRules) ...[
-          IosSectionHeader('规则源'),
-          IosGroupedCard(
+          sectionHeader('规则源'),
+          IosPlainList(
             dark: dark,
             children: [
               IosListRow(
@@ -165,7 +176,7 @@ class SourceRulesPage extends StatelessWidget {
             ],
           ),
         ],
-        IosSectionHeader(
+        sectionHeader(
           hiddenCount == 0
               ? '链路（共 ${specs.length} 条）'
               : '链路（共 ${specs.length} 条 · 已隐藏 $hiddenCount 条从未成功）',
@@ -173,7 +184,7 @@ class SourceRulesPage extends StatelessWidget {
         if (specs.isEmpty)
           IosEmpty(icon: AppIcons.linkOff, title: '一条链路都没有')
         else
-          IosGroupedCard(
+          IosPlainList(
             dark: dark,
             children: [for (final spec in specs) chainRow(spec)],
           ),

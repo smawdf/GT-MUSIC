@@ -616,8 +616,15 @@ class IosGroupedCardLike extends StatelessWidget {
   Widget build(BuildContext context) {
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: MeiloSkin.card(dark),
+        // 与抽屉里其它卡片同一套色：玻璃态走柔和半透明叠层（让底下流光透
+        // 上来），纯色态才用不透明卡面。直接写 `MeiloSkin.card` 在玻璃抽屉
+        // 里会出现一块比周围暗一档的实心板。
+        color: IosSheetPlate.cardColor(context, dark),
         borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: IosSheetPlate.cardDividerColor(context, dark),
+          width: 0.5,
+        ),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(18),
@@ -770,7 +777,10 @@ class _ActionButton extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(14),
         child: Container(
-          height: 46,
+          // 46 → 最小 46，但高度随字号长：1.3× 字号下 15sp→19.5sp，写死
+          // 46 会直接 overflow（三颗等分一行，每颗只有 ~110dp 宽）。
+          constraints: const BoxConstraints(minHeight: 46),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
           decoration: BoxDecoration(
             color: tint.withValues(alpha: enabled ? 0.14 : 0.07),
             borderRadius: BorderRadius.circular(14),
@@ -779,13 +789,21 @@ class _ActionButton extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(icon, size: 18, color: tint),
-              const SizedBox(width: 8),
-              Text(
-                label,
-                style: MeiloType.style(
-                  size: 15,
-                  weight: FontWeight.w600,
-                  color: tint,
+              const SizedBox(width: 6),
+              // Flexible + FittedBox：文字宁可等比缩一点也不换行 / 溢出。
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.center,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: MeiloType.style(
+                      size: 15,
+                      weight: FontWeight.w600,
+                      color: tint,
+                    ),
+                  ),
                 ),
               ),
             ],

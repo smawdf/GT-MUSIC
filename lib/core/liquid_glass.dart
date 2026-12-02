@@ -195,7 +195,8 @@ enum NavBarMaterial {
 NavBarMaterial kNavBarMaterial = NavBarMaterial.liquid;
 
 const LiquidGlassSettings _kSolidLight = LiquidGlassSettings(
-  glassColor: Color(0xE6F7F4F1),
+  // 中性纯白半透：不再带暖米纸色（0xE6F7F4F1），换主题时纯色面不会偏黄。
+  glassColor: Color(0xE6FFFFFF),
   thickness: 0,
   blur: 0,
   frost: 0,
@@ -211,7 +212,8 @@ const LiquidGlassSettings _kSolidLight = LiquidGlassSettings(
 );
 
 const LiquidGlassSettings _kSolidDark = LiquidGlassSettings(
-  glassColor: Color(0xE60E1016),
+  // 中性卡片黑：对齐 MeiloSkin 的 dark card #1C1C1E，不再用蓝黑 #0E1016。
+  glassColor: Color(0xE61C1C1E),
   thickness: 0,
   blur: 0,
   frost: 0,
@@ -280,8 +282,9 @@ LiquidGlassSettings navGlass(BuildContext context, {bool? dark}) {
 // 老配方（blur 10 / thickness 26 / n 1.48 / ambientRim 0.32）没传 1.16 新增的
 // frost 一组字段，全落默认 0 —— 只剩 tint + 高斯 blur，白底上一张半透明白膜。
 //
-// 容器色只做品牌微调：
-//   浅色 —— 沿用预设同一 α（0x87 ≈ 53%），色相换成品牌暖白 #F7F4F1；
+// 容器色只做中性化微调：
+//   浅色 —— 沿用预设同一 α（0x78 ≈ 47%），色相收成中性纯白（不再是暖米
+//           #F7F4F1：暖色容器压在蓝/绿主题的纸面上会透出一层脏黄）；
 //   深色 —— 原样保留预设的 12% 白薄膜。换成品黑 #0E1016 会反转 adaptive
 //           的亮度模型（那支是按「在深底上抬一点亮度」标的），观感会变浑。
 // ─────────── 2026-11-05：四件光学成分全开（YG 定稿方向） ───────────
@@ -299,7 +302,7 @@ LiquidGlassSettings navGlass(BuildContext context, {bool? dark}) {
 //   ④ 投影         浅色换双层阴影（0x14/18/(0,8) + 0x0A/4/(0,2)）、深色 shadowElevation 0→8
 //
 // 实测基线：雷电 gt2（Android 14 / 1440x2560@640 / Impeller Vulkan）同机同帧对比。
-const Color kNavGlassLightTint = Color(0x87F7F4F1);
+const Color kNavGlassLightTint = Color(0x78FFFFFF);
 const Color kNavGlassDarkTint = Color(0x1FFFFFFF);
 
 const LiquidGlassSettings kNavGlassLight = LiquidGlassSettings(

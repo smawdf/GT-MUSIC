@@ -5,8 +5,7 @@ library;
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
-import 'package:flutter/cupertino.dart'
-    show CupertinoActivityIndicator, CupertinoPageRoute;
+import 'package:flutter/cupertino.dart' show CupertinoPageRoute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -25,6 +24,7 @@ import '../song_queue.dart';
 import '../state.dart';
 import 'common.dart';
 import 'confirm_sheet.dart';
+import 'detail_loading_skeleton.dart';
 import 'detail_scroll_header.dart';
 import 'ios/app_icons.dart';
 import 'ios/context_menu.dart';
@@ -297,9 +297,7 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
   Widget build(BuildContext context) {
     final pl = _playlist;
     final songs = pl?.songs ?? const <MusicSong>[];
-    final shown = _editing
-        ? songs
-        : visibleSongs(songs, _query, _sortMode);
+    final shown = _editing ? songs : visibleSongs(songs, _query, _sortMode);
     final size = MediaQuery.sizeOf(context);
     final topInset = MediaQuery.paddingOf(context).top;
     final side = math.min(size.width * 0.62, 260.0);
@@ -336,8 +334,17 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
             children: <Widget>[
               Positioned.fill(
                 child: _loading
-                    ? const Center(
-                        child: CupertinoActivityIndicator(color: Colors.white),
+                    ? DetailLoadingSkeleton(
+                        coverUrl: pl?.cover ?? '',
+                        title: pl?.name ?? '自建歌单',
+                        subtitle: '自建歌单',
+                        topInset: topInset,
+                        coverSize: side,
+                        headerTitleSize: 26,
+                        headerTitleLineHeight: 32,
+                        headerHorizontal: 28,
+                        // 动作区是「双胶囊 + 整理歌曲圆钮」，骨架也要占出圆钮那块。
+                        hasCompactAction: true,
                       )
                     : pl == null
                     ? Center(
@@ -348,205 +355,223 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
                         ),
                       )
                     : CustomScrollView(
-                          controller: _scroll,
-                          physics: const BouncingScrollPhysics(
-                            parent: AlwaysScrollableScrollPhysics(),
-                          ),
-                          slivers: <Widget>[
-                            SliverPadding(
-                              padding: EdgeInsets.only(top: topInset + 14),
-                              sliver: SliverList.list(
-                                children: <Widget>[
-                                  ValueListenableBuilder<double>(
-                                    valueListenable: _scrollOffset,
-                                    builder: (context, offset, _) {
-                                      final reduced = Motion.reduced(context);
-                                      return Transform.scale(
-                                        key: const ValueKey(
-                                          'custom-playlist-cover-overscroll',
+                        controller: _scroll,
+                        physics: const BouncingScrollPhysics(
+                          parent: AlwaysScrollableScrollPhysics(),
+                        ),
+                        slivers: <Widget>[
+                          SliverPadding(
+                            padding: EdgeInsets.only(top: topInset + 14),
+                            sliver: SliverList.list(
+                              children: <Widget>[
+                                ValueListenableBuilder<double>(
+                                  valueListenable: _scrollOffset,
+                                  builder: (context, offset, _) {
+                                    final reduced = Motion.reduced(context);
+                                    return Transform.scale(
+                                      key: const ValueKey(
+                                        'custom-playlist-cover-overscroll',
+                                      ),
+                                      scale: reduced
+                                          ? 1.0
+                                          : detailCoverOverscrollScale(offset),
+                                      alignment: Alignment.bottomCenter,
+                                      child: Center(
+                                        child: PlaylistMosaicCover(
+                                          covers: pl.mosaicCovers,
+                                          size: side,
+                                          radius: 14,
                                         ),
-                                        scale: reduced
-                                            ? 1.0
-                                            : detailCoverOverscrollScale(offset),
-                                        alignment: Alignment.bottomCenter,
-                                        child: Center(
-                                          child: PlaylistMosaicCover(
-                                            covers: pl.mosaicCovers,
-                                            size: side,
-                                            radius: 14,
-                                          ),
-                                        ),
-                                      );
-                                    },
+                                      ),
+                                    );
+                                  },
+                                ),
+                                const SizedBox(height: 22),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 28,
                                   ),
-                                  const SizedBox(height: 22),
+                                  child: Text(
+                                    pl.name.isEmpty ? '未命名歌单' : pl.name,
+                                    textAlign: TextAlign.center,
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: MeiloType.style(
+                                      size: 26,
+                                      lineHeight: 32,
+                                      weight: FontWeight.w700,
+                                      color: Colors.white,
+                                      tracking: iosTracking(context),
+                                    ),
+                                  ),
+                                ),
+                                if (pl.description.trim().isNotEmpty) ...[
+                                  const SizedBox(height: 8),
                                   Padding(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 28,
                                     ),
                                     child: Text(
-                                      pl.name.isEmpty ? '未命名歌单' : pl.name,
+                                      pl.description,
                                       textAlign: TextAlign.center,
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: MeiloType.style(
-                                        size: 26,
-                                        lineHeight: 32,
-                                        weight: FontWeight.w700,
-                                        color: Colors.white,
-                                      ),
+                                      style:
+                                          MeiloType.footnote(
+                                            iosTracking(context),
+                                          ).copyWith(
+                                            color: Colors.white.withValues(
+                                              alpha: 0.78,
+                                            ),
+                                          ),
                                     ),
                                   ),
-                                  if (pl.description.trim().isNotEmpty) ...[
-                                    const SizedBox(height: 8),
+                                ],
+                                const SizedBox(height: 6),
+                                Text(
+                                  '自建歌单 · ${pl.trackCount} 首',
+                                  textAlign: TextAlign.center,
+                                  style:
+                                      MeiloType.footnote(iosTracking(context))
+                                          .copyWith(
+                                            color: Colors.white.withValues(
+                                              alpha: 0.60,
+                                            ),
+                                          ),
+                                ),
+                                const SizedBox(height: 20),
+                                _actions(pl),
+                                const SizedBox(height: 22),
+                                IosSectionHeader('曲目 ${pl.trackCount}'),
+                                if (pl.songs.isNotEmpty && !_editing) ...[
+                                  PlaylistFilterBar(
+                                    searchKey: const ValueKey(
+                                      'custom-playlist-search-input',
+                                    ),
+                                    sortKey: const ValueKey(
+                                      'custom-playlist-sort-btn',
+                                    ),
+                                    query: _query,
+                                    mode: _sortMode,
+                                    onQueryChanged: (v) =>
+                                        setState(() => _query = v),
+                                    onModeChanged: (m) =>
+                                        setState(() => _sortMode = m),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  if (shown.isEmpty)
                                     Padding(
                                       padding: const EdgeInsets.symmetric(
-                                        horizontal: 28,
-                                      ),
-                                      child: Text(
-                                        pl.description,
-                                        textAlign: TextAlign.center,
-                                        style: MeiloType.footnote(
-                                                iosTracking(context),
-                                              )
-                                            .copyWith(
-                                              color: Colors.white.withValues(
-                                                alpha: 0.78,
-                                              ),
-                                            ),
-                                      ),
-                                    ),
-                                  ],
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    '自建歌单 · ${pl.trackCount} 首',
-                                    textAlign: TextAlign.center,
-                                    style: MeiloType.footnote(
-                                            iosTracking(context),
-                                          )
-                                        .copyWith(
-                                          color: Colors.white.withValues(
-                                            alpha: 0.60,
-                                          ),
-                                        ),
-                                  ),
-                                  const SizedBox(height: 20),
-                                  _actions(pl),
-                                  const SizedBox(height: 22),
-                                  IosSectionHeader('曲目 ${pl.trackCount}'),
-                                  if (pl.songs.isNotEmpty && !_editing) ...[
-                                    PlaylistFilterBar(
-                                      searchKey: const ValueKey(
-                                        'custom-playlist-search-input',
-                                      ),
-                                      sortKey: const ValueKey(
-                                        'custom-playlist-sort-btn',
-                                      ),
-                                      query: _query,
-                                      mode: _sortMode,
-                                      onQueryChanged: (v) =>
-                                          setState(() => _query = v),
-                                      onModeChanged: (m) =>
-                                          setState(() => _sortMode = m),
-                                    ),
-                                    const SizedBox(height: 12),
-                                    if (shown.isEmpty)
-                                      Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: MeiloSkin.pagePad,
-                                        ),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            IosFooterText('歌单内没有匹配的歌曲'),
-                                            const SizedBox(height: 8),
-                                            Pressable(
-                                              onTap: () => setState(() {
-                                                _query = '';
-                                                _sortMode = PlaylistSortMode
-                                                    .defaultOrder;
-                                              }),
-                                              builder: (context, pressed) =>
-                                                  Text(
-                                                '清空筛选',
-                                                style: MeiloType.footnote(
-                                                  iosTracking(context),
-                                                ).copyWith(
-                                                  color: Colors.white.withValues(
-                                                    alpha: pressed ? 1 : 0.72,
-                                                  ),
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                  ],
-                                  if (pl.songs.isEmpty)
-                                    const Padding(
-                                      padding: EdgeInsets.symmetric(
                                         horizontal: MeiloSkin.pagePad,
                                       ),
-                                      child: IosFooterText(
-                                        '这个歌单还没有歌。在播放页或歌曲的「⋯」里选「添加到歌单」。',
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          IosFooterText('歌单内没有匹配的歌曲'),
+                                          const SizedBox(height: 8),
+                                          Pressable(
+                                            onTap: () => setState(() {
+                                              _query = '';
+                                              _sortMode =
+                                                  PlaylistSortMode.defaultOrder;
+                                            }),
+                                            builder: (context, pressed) => Text(
+                                              '清空筛选',
+                                              style:
+                                                  MeiloType.footnote(
+                                                    iosTracking(context),
+                                                  ).copyWith(
+                                                    color: Colors.white
+                                                        .withValues(
+                                                          alpha: pressed
+                                                              ? 1
+                                                              : 0.72,
+                                                        ),
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                 ],
-                              ),
-                            ),
-                            if (pl.songs.isNotEmpty && shown.isNotEmpty)
-                              SliverToBoxAdapter(
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: IosKit.rowInset,
+                                if (pl.songs.isEmpty)
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: MeiloSkin.pagePad,
+                                    ),
+                                    child: IosFooterText(
+                                      '这个歌单还没有歌。在播放页或歌曲的「⋯」里选「添加到歌单」。',
+                                    ),
                                   ),
-                                  child: _editing
-                                      ? ReorderableListView.builder(
-                                          shrinkWrap: true,
-                                          physics:
-                                              const NeverScrollableScrollPhysics(),
-                                          buildDefaultDragHandles: false,
-                                          itemCount: songs.length,
-                                          // onReorderItem 已把「移除后位移」算进 newIndex。
-                                          onReorderItem: (oldIndex, newIndex) async {
-                                            await CustomPlaylistStore.reorderSong(
-                                              widget.playlistId,
-                                              oldIndex,
-                                              newIndex,
-                                            );
-                                          },
-                                          itemBuilder: (context, index) =>
-                                              KeyedSubtree(
+                              ],
+                            ),
+                          ),
+                          if (pl.songs.isNotEmpty && shown.isNotEmpty)
+                            if (_editing)
+                              SliverToBoxAdapter(
+                                child: ReorderableListView.builder(
+                                  shrinkWrap: true,
+                                  physics:
+                                      const NeverScrollableScrollPhysics(),
+                                  buildDefaultDragHandles: false,
+                                  itemCount: songs.length,
+                                  // onReorderItem 已把「移除后位移」算进 newIndex。
+                                  onReorderItem: (oldIndex, newIndex) async {
+                                    await CustomPlaylistStore.reorderSong(
+                                      widget.playlistId,
+                                      oldIndex,
+                                      newIndex,
+                                    );
+                                  },
+                                  itemBuilder: (context, index) =>
+                                      KeyedSubtree(
                                         key: ValueKey<String>(
                                           'reorder-${songs[index].rid}-$index',
                                         ),
                                         child: _songRow(songs, index),
                                       ),
-                                        )
-                                      : ListView.builder(
-                                          shrinkWrap: true,
-                                          physics:
-                                              const NeverScrollableScrollPhysics(),
-                                          itemCount: shown.length,
-                                          itemBuilder: (context, index) =>
-                                              _songRow(shown, index),
-                                        ),
+                                ),
+                              )
+                            else
+                              // 非编辑态走分组卡：行与行之间的发丝线与全站一致，
+                              // 不用再手画。IosListRow 自带 16dp 内距，外面只留
+                              // 卡片与屏幕的边（以前还包一层 16 → 32dp 双缩进）。
+                              SliverPadding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: IosKit.rowInset,
+                                ),
+                                sliver: IosGroupedSliver(
+                                  dark: true,
+                                  itemCount: shown.length,
+                                  itemBuilder: (context, index) =>
+                                      _songRow(shown, index),
                                 ),
                               ),
-                            SliverToBoxAdapter(
+                          // 底栏高度是运行时实测的：订阅后换曲 / 迷你条
+                          // 出现或消失时，留白立刻跟上。
+                          ListenableBuilder(
+                            listenable: widget.state.structuralChanges,
+                            builder: (context, _) => SliverToBoxAdapter(
                               key: const ValueKey<String>(
                                 'custom-playlist-bottom-spacer',
                               ),
                               child: SizedBox(
-                                height: MediaQuery.paddingOf(context).bottom +
-                                    36,
+                                // 常驻底栏（问题 #7）：最后一首不被迷你条遮住。
+                                height:
+                                    calculateBottomInset(
+                                      context,
+                                      hasActiveTrack:
+                                          widget.state.hasActiveTrack,
+                                      measured:
+                                          widget.state.bottomClusterHeight,
+                                    ) +
+                                    24,
                               ),
                             ),
-                          ],
-                        ),
-                ),
+                          ),
+                        ],
+                      ),
+              ),
               _topBar(),
             ],
           ),
@@ -621,8 +646,8 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
             child: BackdropFilter(
               filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
               child: Container(
-                width: 42,
-                height: 42,
+                width: MeiloSkin.iconButton,
+                height: MeiloSkin.iconButton,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: Colors.black.withValues(alpha: pressed ? 0.34 : 0.24),
@@ -713,64 +738,64 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
     // 飘到屏幕中部。Builder 提供行级 BuildContext 给 onLongPress 用。
     Widget row = Builder(
       builder: (rowContext) => IosListRow(
-      key: ValueKey<String>('custom-song-${song.rid}'),
-      leading: SizedBox(
-        width: 44,
-        height: 44,
-        child: PlayingCoverOverlay(
-          isActive: !_editing && active,
-          playing: widget.state.playing,
-          borderRadius: MeiloSkin.radiusRowCover,
-          child: CoverArt(
-            url: song.cover,
-            size: 44,
-            radius: MeiloSkin.radiusRowCover,
+        key: ValueKey<String>('custom-song-${song.rid}'),
+        leading: SizedBox(
+          width: 44,
+          height: 44,
+          child: PlayingCoverOverlay(
+            isActive: !_editing && active,
+            playing: widget.state.playing,
+            borderRadius: MeiloSkin.radiusRowCover,
+            child: CoverArt(
+              url: song.cover,
+              size: 44,
+              radius: MeiloSkin.radiusRowCover,
+            ),
           ),
         ),
-      ),
-      title: song.name,
-      // 深色取色底上正在播放行标题统一白色 + 粗体，不依赖 accent。
-      titleColor: !_editing && active ? Colors.white : null,
-      titleWeight: !_editing && active ? FontWeight.w700 : null,
-      subtitle: song.subtitleCompact.isEmpty ? null : song.subtitleCompact,
-      subtitleMaxLines: 1,
-      trailing: _editing
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                ReorderableDragStartListener(
-                  index: index,
-                  child: Icon(
-                    AppIcons.dragHandle,
-                    size: 20,
+        title: song.name,
+        // 深色取色底上正在播放行标题统一白色 + 粗体，不依赖 accent。
+        titleColor: !_editing && active ? Colors.white : null,
+        titleWeight: !_editing && active ? FontWeight.w700 : null,
+        subtitle: song.subtitleCompact.isEmpty ? null : song.subtitleCompact,
+        subtitleMaxLines: 1,
+        trailing: _editing
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  ReorderableDragStartListener(
+                    index: index,
+                    child: Icon(
+                      AppIcons.dragHandle,
+                      size: 20,
+                      color: Colors.white.withValues(alpha: 0.7),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  IconButton(
+                    onPressed: () => _removeSong(song),
+                    tooltip: '移出歌单',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 32,
+                    ),
+                    icon: Icon(AppIcons.delete, size: 18),
                     color: Colors.white.withValues(alpha: 0.7),
                   ),
+                ],
+              )
+            : Text(
+                song.lengthLabel,
+                style: MeiloType.withTabular(
+                  MeiloType.caption1(iosTracking(context))
+                      .copyWith(color: Colors.white.withValues(alpha: 0.55)),
                 ),
-                const SizedBox(width: 10),
-                IconButton(
-                  onPressed: () => _removeSong(song),
-                  tooltip: '移出歌单',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 32,
-                    minHeight: 32,
-                  ),
-                  icon: Icon(AppIcons.delete, size: 18),
-                  color: Colors.white.withValues(alpha: 0.7),
-                ),
-              ],
-            )
-          : Text(
-              song.lengthLabel,
-              style: MeiloType.withTabular(
-                MeiloType.caption1(iosTracking(context))
-                    .copyWith(color: Colors.white.withValues(alpha: 0.55)),
               ),
-            ),
-      onTap: _editing ? null : () => _play(song),
-      onLongPress: _editing
-          ? null
-          : () => _showSongContextMenu(rowContext, song),
+        onTap: _editing ? null : () => _play(song),
+        onLongPress: _editing
+            ? null
+            : () => _showSongContextMenu(rowContext, song),
       ),
     );
     // 编辑态关闭滑动：ReorderableDragStartListener 的水平试探会和手势竞争。

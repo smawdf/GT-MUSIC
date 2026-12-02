@@ -354,10 +354,22 @@ void main() {
       expect(find.text('最常听艺人'), findsOneWidget);
       expect(find.text('周杰伦'), findsWidgets);
 
-      await tester.tap(find.byKey(const ValueKey<String>('replay-period-all')));
+      // 周期切换已换成 iOS 分段控件（SurfaceSegmented，带滑动胶囊）：
+      // 每段没有独立 Key，按段内文字点。
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('replay-period-segmented')),
+          matching: find.text('全部'),
+        ),
+      );
       await tester.pump();
       expect(find.text('旧歌'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey<String>('replay-period-month')));
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('replay-period-segmented')),
+          matching: find.text('本月'),
+        ),
+      );
       await tester.pump();
       expect(find.text('旧歌'), findsNothing);
     });

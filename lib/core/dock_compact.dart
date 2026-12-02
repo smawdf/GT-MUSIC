@@ -208,6 +208,47 @@ DockScrollIntent dockPosIntent({
   return wantCompact ? DockScrollIntent.collapse : DockScrollIntent.expand;
 }
 
+/// 手动展开底栏后，滚动这一帧该怎么处理「自动收起」。
+///
+/// 场景（问题 #16）：底栏收成一枚圆之后，用户点左侧圆钮展开；此时列表往往
+/// 还在惯性滑行（ballistic fling），下一帧 `ScrollUpdateNotification` 的
+/// `pixels >= 24` 又会把底栏强行收回去，看起来像「点了没反应 / 弹一下就缩」。
+///
+/// 规则：
+/// - 回到顶部 → [DockManualHold.reset]：这次手动展开的使命结束，回到正常口径；
+/// - 惯性帧（[fingerDown] 为 false）→ [DockManualHold.hold]：绝不重新折叠；
+/// - 真实手指继续往回滚（`pixels` 变小）→ [DockManualHold.hold]：展开态保持；
+/// - 真实手指从按下点**继续往下滚入内容** `>= [mergeAfter]`（`pixels` 变大）
+///   → [DockManualHold.release]：用户明确要把内容往下翻、底栏让位，这时才
+///   允许重新折叠。
+///
+/// 符号方向：`pixels` 随「内容往上滑」变大。手动展开之后想收回底栏，用户要
+/// 做的是**继续往下滚**（同一个方向再推一把），所以判据是 `pixels - start`；
+/// 写成 `start - pixels` 会把方向弄反 —— 手指往回滚（用户其实想看上面）时
+/// 底栏反而缩回去，继续往下滚却永远展着。
+enum DockManualHold { none, hold, release, reset }
+
+DockManualHold dockManualHold({
+  required bool manuallyExpanded,
+  required double pixels,
+  required double min,
+  required bool fingerDown,
+  double? dragStartPixels,
+  double topSlop = kDockTopSlop,
+  double mergeAfter = kDockMergeAfter,
+}) {
+  if (!manuallyExpanded) return DockManualHold.none;
+  if (pixels - min <= topSlop) return DockManualHold.reset;
+  // 惯性滑行帧没有 dragDetails：位置再深也不许把底栏收回去。
+  if (!fingerDown) return DockManualHold.hold;
+  final start = dragStartPixels;
+  if (start == null) return DockManualHold.hold;
+  // 手指继续往下滚 = 内容继续上翻 = pixels 变大，滚出 mergeAfter 才交还自动收起。
+  return pixels - start >= mergeAfter
+      ? DockManualHold.release
+      : DockManualHold.hold;
+}
+
 /// 紧凑态时迷你条该占的横向边界（相对整条底栏的左右内缩）。
 ///
 /// 左右**对称**：两侧都让出「紧凑圆 [kDockCompactDiameter] + 一道缝」。

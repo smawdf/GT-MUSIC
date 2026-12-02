@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import 'liquid_glass.dart';
+import 'meilo_skin.dart';
 import 'skia_glass.dart';
 
 /// 底栏与迷你播放条共用的导航玻璃壳。
@@ -11,10 +12,10 @@ import 'skia_glass.dart';
 /// 三个出口按 [kNavBarMaterial] 分岔（外观页「导航栏材质」，见 [NavBarMaterial]）：
 /// * [NavBarMaterial.liquid] —— 下面的 [_NavGlassSurface]：库的 `GlassContainer`
 ///   （或 Skia 自采样面），折射 + 边高光 + 色散全开，视觉最通透、代价最高；
-/// * [NavBarMaterial.frosted] —— [FrostedNavSurface]：一次 σ14 模糊 + 半透明雾面，
+/// * [NavBarMaterial.frosted] —— [FrostedNavSurface]：一次 σ22 模糊 + 半透明雾面，
 ///   没有 shader、没有背景纹理采样；
 /// * [NavBarMaterial.solid]（以及 `kGlassHiTrans == false`，即「不要玻璃」）——
-///   [SolidNavSurface]：不透明底 + srcOver 渐变，零模糊、零离屏层。
+///   [SolidNavSurface]：跟随主题色板的实色胶囊 + 0.5dp 描边，零模糊、零离屏层。
 ///
 /// 底栏和迷你条本来是同一种材质，但各写一遍就会漂：m21498 用户把两条摆在
 /// 一起比，说迷你条「不像底部那条玻璃」。现在两块都走这里，材质只有一个
@@ -208,11 +209,13 @@ class _NavGlassSurface extends StatelessWidget {
 /// 与 [_NavGlassSurface] 的差别只有材质，不含任何 shader：
 /// * 没有折射（不需要 thickness / 折射率 / 背景纹理采样）；
 /// * 没有全屏采样（`SkiaGlassPane` 那条路整条跳过）；
-/// * 只有一次 σ14 的高斯模糊 + 一层半透明雾面 + 0.5dp 发丝描边 + 一圈柔和投影。
+/// * 只有一次 σ22 的高斯模糊 + 一层跟随主题的半透明雾面 + 顶部高光渐层 +
+///   0.5dp 内高光边 + 一圈柔和外投影 —— 对齐 Apple `systemChromeMaterial`
+///   的「轻磨砂」观感：背后的色块仍然透得出来，只是被糊成柔和的色团。
 ///
-/// 观感口径：模糊半径刻意压在 14（库的 premium 档是 44dp 的折射带 + 14 的雾面），
-/// 底栏与迷你条都是常年挂着的控件，模糊面积大、栏又宽，再往上加在低端机上就是
-/// 每帧多一层整屏离屏层 —— 那正是这一档要省掉的东西。
+/// 底色不再写死 74%–80% 的死白 / 蓝灰遮罩（`0xCCFAF9F7` / `0xBD1B1D24`）：
+/// 那层不透明色把模糊结果整片罩住，三档材质看起来只剩一块灰板。现在取
+/// [MeiloSkin.card] 的 60%–68%，主题换色时磨砂面跟着一起变。
 ///
 /// 公开类型（不是私有）：测试要 `find.byType(FrostedNavSurface)` 确认这一档
 /// 真的没走 `GlassContainer`。
@@ -232,29 +235,40 @@ class FrostedNavSurface extends StatelessWidget {
   final double? height;
   final Widget child;
 
-  /// 雾面模糊的半径。14 是「看得出是磨砂、又只付一次小核」的位置。
-  static const double blurSigma = 14;
+  /// 雾面模糊的半径。22 是 Apple `systemChromeMaterial` 那一档：
+  /// 背后的封面 / 色块被糊成柔光，但明暗结构还在，看得出是磨砂而不是实心。
+  static const double blurSigma = 22;
 
   @override
   Widget build(BuildContext context) {
+    final Color base = MeiloSkin.card(dark).withValues(
+      alpha: dark ? 0.60 : 0.68,
+    );
+    // 顶部高光：浅色抬 22% 白，深色只抬 8%，让面有一个「光从上面来」的方向。
+    final Color topSheen = Colors.white.withValues(alpha: dark ? 0.08 : 0.22);
+    // 内高光边：浅色几乎是一道白线，深色只是一圈很淡的提亮。
+    final Color innerEdge = dark
+        ? Colors.white.withValues(alpha: 0.16)
+        : Colors.white.withValues(alpha: 0.75);
     return SizedBox(
       width: width,
       height: height,
       child: RepaintBoundary(
         child: DecoratedBox(
           // 投影画在裁剪之外的那一层：与真玻璃同一档「浮起来」的观感，但只有
-          // 一条普通 BoxShadow（不模糊背景、不开离屏层）。
+          // 普通 BoxShadow（不模糊背景、不开离屏层）。双层 = 大范围柔光 +
+          // 贴边接触影。
           decoration: BoxDecoration(
             borderRadius: radius,
             boxShadow: <BoxShadow>[
               BoxShadow(
-                color: Colors.black.withValues(alpha: dark ? 0.34 : 0.10),
-                blurRadius: 18,
-                offset: const Offset(0, 8),
+                color: Colors.black.withValues(alpha: dark ? 0.30 : 0.10),
+                blurRadius: 22,
+                offset: const Offset(0, 10),
               ),
               BoxShadow(
-                color: Colors.black.withValues(alpha: dark ? 0.22 : 0.05),
-                blurRadius: 4,
+                color: Colors.black.withValues(alpha: dark ? 0.16 : 0.05),
+                blurRadius: 6,
                 offset: const Offset(0, 2),
               ),
             ],
@@ -264,19 +278,34 @@ class FrostedNavSurface extends StatelessWidget {
             child: BackdropFilter(
               filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
               child: DecoratedBox(
+                // 第一层：跟随主题的半透明雾面（BoxDecoration 里 gradient 非空时
+                // color 会被忽略，所以底色与高光必须分成两层画）。
                 decoration: BoxDecoration(
-                  color: dark
-                      ? const Color(0xBD1B1D24)
-                      : const Color(0xCCFAF9F7),
+                  color: base,
                   borderRadius: radius,
-                  border: Border.all(
-                    color: dark
-                        ? Colors.white.withValues(alpha: 0.14)
-                        : Colors.black.withValues(alpha: 0.08),
-                    width: 0.5,
+                ),
+                child: DecoratedBox(
+                  // 第二层：极轻的顶部高光渐层。
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: <Color>[topSheen, topSheen.withValues(alpha: 0)],
+                      stops: const <double>[0, 0.55],
+                    ),
+                  ),
+                  child: DecoratedBox(
+                    // 第三层（foreground）：0.5dp 内高光边，压在内容之上才不会被
+                    // 子层盖掉。
+                    position: DecorationPosition.foreground,
+                    decoration: BoxDecoration(
+                      borderRadius: radius,
+                      border: Border.all(color: innerEdge, width: 0.5),
+                    ),
+                    child: child,
                   ),
                 ),
-                child: child,
               ),
             ),
           ),
@@ -289,8 +318,9 @@ class FrostedNavSurface extends StatelessWidget {
 /// 纯色省电面（`NavBarMaterial.solid`）：**零模糊、零离屏层**。
 ///
 /// 底色是**不透明**的：这一档的意义是不依赖背后内容，老机型 / 省电模式下
-/// 连一次 backdrop 采样都不做。层次仍留两层 srcOver（[FlatNavSurface] 的
-/// 上亮下暗渐变 + 0.5dp 描边），所以它不像一块死板，只是不再透。
+/// 连一次 backdrop 采样都不做。观感上它是一块干净的实色胶囊 —— 跟主题色板
+/// （[MeiloSkin.elevated] / [MeiloSkin.card]）同源，只加 0.5dp 细描边和
+/// 双层柔和浮起阴影，不再往内部叠一层 `FlatNavSurface` 的脏渐变与 1dp 白边。
 class SolidNavSurface extends StatelessWidget {
   const SolidNavSurface({
     super.key,
@@ -309,38 +339,44 @@ class SolidNavSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final Color fill = dark ? MeiloSkin.elevated(true) : MeiloSkin.card(false);
+    final Color stroke = dark
+        ? Colors.white.withValues(alpha: 0.12)
+        : Colors.black.withValues(alpha: 0.08);
     return SizedBox(
       width: width,
       height: height,
       child: RepaintBoundary(
         child: DecoratedBox(
+          // 净色胶囊 + 双层投影：一层大范围柔光负责「浮起」，
+          // 一层贴边接触影负责「有厚度」，两者都是普通 BoxShadow。
           decoration: BoxDecoration(
+            color: fill,
             borderRadius: radius,
             boxShadow: <BoxShadow>[
               BoxShadow(
-                color: Colors.black.withValues(alpha: dark ? 0.34 : 0.10),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
+                color: Colors.black.withValues(alpha: dark ? 0.28 : 0.09),
+                blurRadius: 18,
+                offset: const Offset(0, 8),
+              ),
+              BoxShadow(
+                color: Colors.black.withValues(alpha: dark ? 0.14 : 0.04),
+                blurRadius: 4,
+                offset: const Offset(0, 2),
               ),
             ],
           ),
           child: ClipRRect(
             borderRadius: radius,
-            child: Stack(
-              fit: StackFit.expand,
-              children: <Widget>[
-                // 第一层：不透明底色。深色取 #13151B、浅色取暖白，与玻璃档的
-                // 容器色调同族，切档时不会突然跳色。
-                ColoredBox(
-                  color: dark
-                      ? const Color(0xFF13151B)
-                      : const Color(0xFFF8F7F5),
-                ),
-                // 第二层：上亮下暗的 srcOver 渐变 + 0.5dp 发丝描边（[FlatNavSurface]
-                // 自带那条 border）：实心底色之上的层次全靠它，切档时不会变成一块死板。
-                FlatNavSurface(radius: radius, dark: dark),
-                child,
-              ],
+            child: DecoratedBox(
+              // 0.5dp 描边画在内容之上（foreground）：真实的一根发丝线，
+              // 不是压在子层底下、被底座与渐变盖住的那一条。
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                borderRadius: radius,
+                border: Border.all(color: stroke, width: 0.5),
+              ),
+              child: child,
             ),
           ),
         ),
@@ -368,22 +404,25 @@ class FlatNavSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     // 底色与渐变必须分两层画。BoxDecoration 里 gradient 一旦非空，color 会
     // 被整条忽略（Flutter 只在 gradient == null 时才画 color）—— 早先把两者
-    // 写在同一个 decoration 上，「80–85% 不透明的厚底子」从来没有被画出来，
-    // 形变期这块面实际只剩白 α0.34→黑 α0.045 的一层薄纱：底下的页面直接透
-    // 进胶囊里，读起来就是「先闪一帧白色透明」（m03599 报的就是这个）。
+    // 写在同一个 decoration 上，「厚底子」从来没有被画出来，形变期这块面实际
+    // 只剩一层薄纱：底下的页面直接透进胶囊里，读起来就是「先闪一帧白色透明」。
+    //
+    // 底色对齐 [MeiloSkin.card]：这是形变途中顶替玻璃 / 纯色面的那一帧，
+    // 停在两端时它会立刻让位给真正的材质，但换主题 / 换材质档时不能跳色。
+    final Color base = MeiloSkin.card(dark).withValues(
+      alpha: dark ? 0.90 : 0.94,
+    );
     return IgnorePointer(
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
           // 第一层：厚底子。形变期没有 blur 兜底，只能靠这层把背后的内容压住。
           DecoratedBox(
-            decoration: BoxDecoration(
-              color: dark ? const Color(0xCC1C1C1E) : const Color(0xD9F8F8FA),
-              borderRadius: radius,
-            ),
+            decoration: BoxDecoration(color: base, borderRadius: radius),
           ),
           // 第二层：上沿提亮 → 下沿压暗的整条渐变（全是 srcOver，不进 saveLayer），
-          // 边高光也画在这一层，压在底子之上。
+          // 边高光也画在这一层，压在底子之上。渐变刻意做轻：重渐变会在 320ms 的
+          // 过渡里读成一块有脏污的塑料板。
           DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: radius,
@@ -391,14 +430,15 @@ class FlatNavSurface extends StatelessWidget {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: <Color>[
-                  Colors.white.withValues(alpha: dark ? 0.10 : 0.34),
+                  Colors.white.withValues(alpha: dark ? 0.06 : 0.22),
                   (dark ? Colors.white : Colors.black).withValues(alpha: 0.01),
-                  Colors.black.withValues(alpha: dark ? 0.14 : 0.045),
+                  Colors.black.withValues(alpha: dark ? 0.10 : 0.03),
                 ],
                 stops: const <double>[0, 0.45, 1],
               ),
               border: Border.all(
-                color: Colors.white.withValues(alpha: dark ? 0.14 : 0.50),
+                color: Colors.white.withValues(alpha: dark ? 0.12 : 0.55),
+                width: 0.5,
               ),
             ),
           ),

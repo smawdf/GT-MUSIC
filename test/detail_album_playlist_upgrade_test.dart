@@ -100,8 +100,10 @@ class _FixedAlbum extends AlbumDetailService {
   final AlbumDetail detail;
 
   @override
-  Future<AlbumDetail> load(MusicPlaylist playlist, {bool force = false}) async =>
-      detail;
+  Future<AlbumDetail> load(
+    MusicPlaylist playlist, {
+    bool force = false,
+  }) async => detail;
 }
 
 void main() {
@@ -125,38 +127,39 @@ void main() {
     await tester.pump(const Duration(milliseconds: 60));
   }
 
-  Widget albumHost(AppState state, {void Function(List<MusicSong>)? download}) =>
-      MaterialApp(
-        home: AlbumPage(
-          playlist: _albumPlaylist,
-          state: state,
-          onOpenBook: (_) async {},
-          onClose: () {},
-          service: _FixedAlbum(_albumDetail),
-          onDownloadAll: download,
-        ),
-      );
+  Widget albumHost(
+    AppState state, {
+    void Function(List<MusicSong>)? download,
+  }) => MaterialApp(
+    home: AlbumPage(
+      playlist: _albumPlaylist,
+      state: state,
+      onOpenBook: (_) async {},
+      onClose: () {},
+      service: _FixedAlbum(_albumDetail),
+      onDownloadAll: download,
+    ),
+  );
 
   Widget playlistHost({
     required AppState state,
     MusicPlaylist playlist = _playlist,
     Future<List<MusicSong>> Function(MusicPlaylist, int)? pageFetcher,
     void Function(List<MusicSong>)? download,
-  }) =>
-      MaterialApp(
-        home: ModeScope(
-          controller: ModeController(),
-          child: MusicPlaylistPage(
-            playlist: playlist,
-            state: state,
-            onOpenBook: (_) async {},
-            onClose: () {},
-            fetcher: (_) async => _songs,
-            pageFetcher: pageFetcher,
-            onDownloadAll: download,
-          ),
-        ),
-      );
+  }) => MaterialApp(
+    home: ModeScope(
+      controller: ModeController(),
+      child: MusicPlaylistPage(
+        playlist: playlist,
+        state: state,
+        onOpenBook: (_) async {},
+        onClose: () {},
+        fetcher: (_) async => _songs,
+        pageFetcher: pageFetcher,
+        onDownloadAll: download,
+      ),
+    ),
+  );
 
   /// 长按行的中心（而不是行尾 ⋯）：验证 IosListRow 自己的 onLongPress
   /// 拿到的是行级 BuildContext，菜单锚点贴在被按的那一行附近。
@@ -170,10 +173,7 @@ void main() {
     return rect;
   }
 
-  Future<void> expectRowAnchoredMenu(
-    WidgetTester tester,
-    Rect rowRect,
-  ) async {
+  Future<void> expectRowAnchoredMenu(WidgetTester tester, Rect rowRect) async {
     expect(
       find.byKey(const ValueKey<String>('ios-context-preview')),
       findsOneWidget,
@@ -193,7 +193,8 @@ void main() {
     );
     final gapBelow = previewRect.top - rowRect.bottom;
     final gapAbove = rowRect.top - previewRect.bottom;
-    final anchored = (gapBelow >= -1 && gapBelow <= 40) ||
+    final anchored =
+        (gapBelow >= -1 && gapBelow <= 40) ||
         (gapAbove >= -1 && gapAbove <= 40);
     expect(
       anchored,
@@ -203,29 +204,30 @@ void main() {
   }
 
   group('AlbumPage', () {
-    testWidgets('album-shuffle 置 shuffle=true 且 index=0；album-play 清掉 shuffle', (
-      tester,
-    ) async {
-      final state = AppState();
-      await tester.pumpWidget(albumHost(state));
-      await settle(tester);
+    testWidgets(
+      'album-shuffle 置 shuffle=true 且 index=0；album-play 清掉 shuffle',
+      (tester) async {
+        final state = AppState();
+        await tester.pumpWidget(albumHost(state));
+        await settle(tester);
 
-      await tester.tap(find.byKey(const ValueKey('album-shuffle')));
-      await tester.pump();
-      await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('album-shuffle')));
+        await tester.pump();
+        await tester.pump();
 
-      expect(state.queue.shuffle, isTrue);
-      expect(state.queue.length, 2);
-      expect(state.queue.index, 0);
+        expect(state.queue.shuffle, isTrue);
+        expect(state.queue.length, 2);
+        expect(state.queue.index, 0);
 
-      await tester.tap(find.byKey(const ValueKey('album-play')));
-      await tester.pump();
-      await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('album-play')));
+        await tester.pump();
+        await tester.pump();
 
-      expect(state.queue.shuffle, isFalse);
-      expect(state.queue.length, 2);
-      expect(state.queue.index, 0);
-    });
+        expect(state.queue.shuffle, isFalse);
+        expect(state.queue.length, 2);
+        expect(state.queue.index, 0);
+      },
+    );
 
     testWidgets('单曲专辑随机播放也同步队列，shuffle=true 且 index=0', (tester) async {
       final state = AppState();
@@ -259,9 +261,7 @@ void main() {
       );
     });
 
-    testWidgets('长按曲目行打开 iOS 菜单并锚在行上，「下一首播放」入队', (
-      tester,
-    ) async {
+    testWidgets('长按曲目行打开 iOS 菜单并锚在行上，「下一首播放」入队', (tester) async {
       final state = AppState();
       await tester.pumpWidget(albumHost(state));
       await settle(tester);
@@ -273,7 +273,10 @@ void main() {
       await tester.tap(find.text('下一首播放'));
       await tester.pump();
 
-      expect(state.queue.items.single.bookId, musicBook(_albumDetail.songs[1]).id);
+      expect(
+        state.queue.items.single.bookId,
+        musicBook(_albumDetail.songs[1]).id,
+      );
       await tester.pump(const Duration(seconds: 3)); // 消化 toast 定时器
       await tester.pump(const Duration(milliseconds: 300)); // 菜单退场
       expect(
@@ -282,7 +285,7 @@ void main() {
       );
     });
 
-    testWidgets('底部留白 = MediaQuery.padding.bottom + 36；简介用 AnimatedSize；底色用 TweenAnimationBuilder', (
+    testWidgets('底部留白含常驻底栏实测高度；简介用 AnimatedSize；底色用 TweenAnimationBuilder', (
       tester,
     ) async {
       // MaterialApp 会从 view 重建自己的 MediaQuery，所以要在 view 上塞 padding。
@@ -296,7 +299,8 @@ void main() {
         find.byKey(const ValueKey<String>('album-bottom-spacer')),
       );
       final sized = spacer.child! as SizedBox;
-      expect(sized.height, 24 + 36);
+      // 未实测时回退值：安全区 24 + Dock 76 + 呼吸 14 + 额外 24。
+      expect(sized.height, 24 + 76 + 14 + 24);
 
       final animations = tester.widgetList<TweenAnimationBuilder<Color?>>(
         find.byType(TweenAnimationBuilder<Color?>),
@@ -329,33 +333,32 @@ void main() {
   });
 
   group('MusicPlaylistPage', () {
-    testWidgets('playlist-shuffle 置 shuffle=true 且 index=0；playlist-play 清掉 shuffle', (
-      tester,
-    ) async {
-      final state = AppState();
-      await tester.pumpWidget(playlistHost(state: state));
-      await settle(tester);
+    testWidgets(
+      'playlist-shuffle 置 shuffle=true 且 index=0；playlist-play 清掉 shuffle',
+      (tester) async {
+        final state = AppState();
+        await tester.pumpWidget(playlistHost(state: state));
+        await settle(tester);
 
-      await tester.tap(find.byKey(const ValueKey('playlist-shuffle')));
-      await tester.pump();
-      await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('playlist-shuffle')));
+        await tester.pump();
+        await tester.pump();
 
-      expect(state.queue.shuffle, isTrue);
-      expect(state.queue.length, 2);
-      expect(state.queue.index, 0);
+        expect(state.queue.shuffle, isTrue);
+        expect(state.queue.length, 2);
+        expect(state.queue.index, 0);
 
-      await tester.tap(find.byKey(const ValueKey('playlist-play')));
-      await tester.pump();
-      await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('playlist-play')));
+        await tester.pump();
+        await tester.pump();
 
-      expect(state.queue.shuffle, isFalse);
-      expect(state.queue.length, 2);
-      expect(state.queue.index, 0);
-    });
+        expect(state.queue.shuffle, isFalse);
+        expect(state.queue.length, 2);
+        expect(state.queue.index, 0);
+      },
+    );
 
-    testWidgets('长按曲目行打开 iOS 菜单并锚在行上，「下一首播放」入队', (
-      tester,
-    ) async {
+    testWidgets('长按曲目行打开 iOS 菜单并锚在行上，「下一首播放」入队', (tester) async {
       final state = AppState();
       await tester.pumpWidget(playlistHost(state: state));
       await settle(tester);
@@ -376,7 +379,7 @@ void main() {
       );
     });
 
-    testWidgets('底部留白 = MediaQuery.padding.bottom + 36；简介用 AnimatedSize；底色用 TweenAnimationBuilder', (
+    testWidgets('底部留白含常驻底栏实测高度；简介用 AnimatedSize；底色用 TweenAnimationBuilder', (
       tester,
     ) async {
       tester.view.padding = const FakeViewPadding(bottom: 20);
@@ -389,7 +392,7 @@ void main() {
         find.byKey(const ValueKey<String>('playlist-bottom-spacer')),
       );
       final sized = spacer.child! as SizedBox;
-      expect(sized.height, 20 + 36);
+      expect(sized.height, 20 + 76 + 14 + 24);
 
       final animations = tester.widgetList<TweenAnimationBuilder<Color?>>(
         find.byType(TweenAnimationBuilder<Color?>),
@@ -416,35 +419,36 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
     });
 
-    testWidgets('加载更多显示 CupertinoActivityIndicator，不留 CircularProgressIndicator', (
-      tester,
-    ) async {
-      final gate = Completer<List<MusicSong>>();
-      await tester.pumpWidget(
-        playlistHost(
-          state: AppState(),
-          // trackCount 比已载入的首页多，才有「加载更多」；blocked future
-          // 让 _moreBusy 停在 true，转圈稳定可见。
-          playlist: _playlistWithMore,
-          pageFetcher: (_, _) => gate.future,
-        ),
-      );
-      await settle(tester);
+    testWidgets(
+      '加载更多显示 CupertinoActivityIndicator，不留 CircularProgressIndicator',
+      (tester) async {
+        final gate = Completer<List<MusicSong>>();
+        await tester.pumpWidget(
+          playlistHost(
+            state: AppState(),
+            // trackCount 比已载入的首页多，才有「加载更多」；blocked future
+            // 让 _moreBusy 停在 true，转圈稳定可见。
+            playlist: _playlistWithMore,
+            pageFetcher: (_, _) => gate.future,
+          ),
+        );
+        await settle(tester);
 
-      expect(find.text('加载更多'), findsOneWidget);
-      expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.text('加载更多'), findsOneWidget);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
 
-      await tester.tap(find.text('加载更多'));
-      await tester.pump();
+        await tester.tap(find.text('加载更多'));
+        await tester.pump();
 
-      expect(find.text('正在取…'), findsOneWidget);
-      expect(find.byType(CupertinoActivityIndicator), findsOneWidget);
-      expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.text('正在取…'), findsOneWidget);
+        expect(find.byType(CupertinoActivityIndicator), findsOneWidget);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
 
-      gate.complete(const <MusicSong>[]);
-      await tester.pump();
-      await tester.pump();
-      expect(find.byType(CupertinoActivityIndicator), findsNothing);
-    });
+        gate.complete(const <MusicSong>[]);
+        await tester.pump();
+        await tester.pump();
+        expect(find.byType(CupertinoActivityIndicator), findsNothing);
+      },
+    );
   });
 }

@@ -215,45 +215,53 @@ class _TuneSheetContentState extends State<TuneSheetContent> {
     // 抽屉的深浅压到 Theme 上：IosListRow 的按压底、卡片发丝线都吃 Theme。
     return Theme(
       data: sheetTheme(dark),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          IosSheetGrip(dark: dark),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  widget.showQuality ? '音质与换源' : '换源',
-                  style: MeiloType.title3(tracking)
-                      .copyWith(color: MeiloSkin.text(dark)),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.only(bottom: 12),
-              children: [
-                const IosSectionHeader(
-                  '换源',
-                  padding: EdgeInsets.fromLTRB(16, 14, 16, 8),
-                ),
-                _searchCards(dark, tracking),
-                if (_searched) ...[
-                  IosSectionHeader(_header()),
-                  _resultCard(dark, tracking),
+      // 抽屉贴屏幕底：不套 SafeArea 的话，手势条 / 圆角屏底部会把最后一行
+      // 音质档压在系统条下面，点不到。
+      child: SafeArea(
+        top: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            IosSheetGrip(dark: dark),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    widget.showQuality ? '音质与换源' : '换源',
+                    style: MeiloType.title3(tracking)
+                        .copyWith(color: MeiloSkin.text(dark)),
+                  ),
                 ],
-                if (widget.showQuality) ...[
-                  IosSectionHeader('播放音质 · ${_playing.label}'),
-                  _qualityCard(dark),
-                ],
-              ],
+              ),
             ),
-          ),
-        ],
+            Expanded(
+              child: ListView(
+                // 软键盘弹起时把底部让出来，最后一张音质卡不会被键盘顶住。
+                padding: EdgeInsets.only(
+                  bottom: 12 + MediaQuery.viewInsetsOf(context).bottom,
+                ),
+                children: [
+                  const IosSectionHeader(
+                    '换源',
+                    padding: EdgeInsets.fromLTRB(16, 14, 16, 8),
+                  ),
+                  _searchCards(dark, tracking),
+                  if (_searched) ...[
+                    IosSectionHeader(_header()),
+                    _resultCard(dark, tracking),
+                  ],
+                  if (widget.showQuality) ...[
+                    IosSectionHeader('播放音质 · ${_playing.label}'),
+                    _qualityCard(dark),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -274,7 +282,7 @@ class _TuneSheetContentState extends State<TuneSheetContent> {
             dark: dark,
             children: [
               IosListRow(
-                leading: _Badge(platform: _platform),
+                leading: _Badge(platform: _platform, dark: dark),
                 title: '音乐平台',
                 subtitle: _platform.desc,
                 trailing: IosPopUpButton<MusicPlatform>(
@@ -317,7 +325,7 @@ class _TuneSheetContentState extends State<TuneSheetContent> {
               textInputAction: TextInputAction.search,
               onSubmitted: (_) => _run(),
               onChanged: (_) => setState(() {}),
-              cursorColor: iosAccent(context),
+              cursorColor: sheetAccent(context, dark),
               style: MeiloType.body(tracking)
                   .copyWith(color: MeiloSkin.text(dark)),
               decoration: InputDecoration(
@@ -350,7 +358,7 @@ class _TuneSheetContentState extends State<TuneSheetContent> {
 
   Widget _goButton(double tracking) {
     // 不用 FilledButton：它自带的最小尺寸会把整行撑得比输入框高，两边对不齐。
-    final accent = iosAccent(context);
+    final accent = sheetAccent(context, widget.dark);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: _loading
@@ -387,7 +395,7 @@ class _TuneSheetContentState extends State<TuneSheetContent> {
         child: Center(
           child: CupertinoActivityIndicator(
             radius: 10,
-            color: iosAccent(context),
+            color: sheetAccent(context, dark),
           ),
         ),
       );
@@ -420,7 +428,7 @@ class _TuneSheetContentState extends State<TuneSheetContent> {
               titleMaxLines: 1,
               // 勾是「就是它」，播放图标是「点它就会放」—— 与 MeiloX 那张表一致。
               trailing: song.playRid == widget.currentRid
-                  ? Icon(AppIcons.check, size: 18, color: iosAccent(context))
+                  ? Icon(AppIcons.check, size: 18, color: sheetAccent(context, dark))
                   : Icon(AppIcons.play, size: 20, color: MeiloSkin.sub(dark)),
               onTap: () => _tapSource(song),
             ),
@@ -467,12 +475,12 @@ class _TuneSheetContentState extends State<TuneSheetContent> {
     final picked = q == marked;
     // 勾只有一颗，打在实得档上；其余六档给箭头 —— 点它就是改这一首的档位偏好。
     return IosListRow(
-      leading: _QualityBadge(q: q),
+      leading: _QualityBadge(q: q, dark: dark),
       title: _note(q),
       // 七行必须是一排：Hi-Res 那句在 360dp 上差 3dp 就会折成两行。
       titleScaleDown: true,
       trailing: picked
-          ? Icon(AppIcons.checkCircle, size: 20, color: iosAccent(context))
+          ? Icon(AppIcons.checkCircle, size: 20, color: sheetAccent(context, dark))
           : Icon(AppIcons.chevronRight, size: 20, color: MeiloSkin.faint(dark)),
       onTap: () => _tapQuality(q),
     );
@@ -500,15 +508,18 @@ class _TuneSheetContentState extends State<TuneSheetContent> {
 /// 字符），一旦自适应，右边那列中文就从七个不同的 x 起排 —— 卡里看着像手写
 /// 的清单。定宽之后左缘、文字左缘都是同一条竖线。
 class _QualityBadge extends StatelessWidget {
-  const _QualityBadge({required this.q});
+  const _QualityBadge({required this.q, required this.dark});
 
   final MusicQuality q;
+
+  /// 抽屉自己的深浅：强调色按它解析（见 [sheetAccent]），不读外层主题。
+  final bool dark;
 
   @override
   Widget build(BuildContext context) {
     // 所有档位一律强调色：这枚小牌只标识「这是哪一档」，不再承担「这一档能不
     // 能拿」的语义 —— 那个判断留在链路里。
-    final ink = iosAccent(context);
+    final ink = sheetAccent(context, dark);
     return Container(
       width: 78,
       height: 30,
@@ -551,9 +562,12 @@ class _QualityBadge extends StatelessWidget {
 /// 平台全名，是因为三行候选的标题已经很挤，再顶一块两字名牌会把歌名挤成省略号。
 /// 酷我是唯一的汉字（W/Q/K 让给三家，再添一个拉丁字母就分不清谁是谁）。
 class _Badge extends StatelessWidget {
-  const _Badge({required this.platform});
+  const _Badge({required this.platform, required this.dark});
 
   final MusicPlatform platform;
+
+  /// 抽屉自己的深浅：强调色按它解析（见 [sheetAccent]），不读外层主题。
+  final bool dark;
 
   static String glyphOf(MusicPlatform p) => switch (p) {
     MusicPlatform.netease => 'W',
@@ -566,7 +580,7 @@ class _Badge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = iosAccent(context);
+    final accent = sheetAccent(context, dark);
     return Container(
       width: 30,
       height: 30,

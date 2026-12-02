@@ -140,6 +140,113 @@ void main() {
     });
   });
 
+  group('手动展开后不许被惯性帧收回（#16）', () {
+    test('没手动展开过：一概不干预', () {
+      expect(
+        dockManualHold(
+          manuallyExpanded: false,
+          pixels: 800,
+          min: 0,
+          fingerDown: false,
+        ),
+        DockManualHold.none,
+      );
+    });
+
+    test('惯性滑行（拖拽已结束）再深也保持展开', () {
+      expect(
+        dockManualHold(
+          manuallyExpanded: true,
+          pixels: 900,
+          min: 0,
+          fingerDown: false,
+          dragStartPixels: null,
+        ),
+        DockManualHold.hold,
+      );
+      // 有起点也不能被惯性帧用来折叠。
+      expect(
+        dockManualHold(
+          manuallyExpanded: true,
+          pixels: 900,
+          min: 0,
+          fingerDown: false,
+          dragStartPixels: 100,
+        ),
+        DockManualHold.hold,
+      );
+    });
+
+    test('真实手指继续往下滚入内容 24dp 才交还自动收起；往回滚保持展开', () {
+      // 往回滚（pixels 变小）：用户在看上面，底栏不该缩回去。
+      expect(
+        dockManualHold(
+          manuallyExpanded: true,
+          pixels: 400,
+          min: 0,
+          fingerDown: true,
+          dragStartPixels: 400,
+        ),
+        DockManualHold.hold,
+      );
+      expect(
+        dockManualHold(
+          manuallyExpanded: true,
+          pixels: 377,
+          min: 0,
+          fingerDown: true,
+          dragStartPixels: 400,
+        ),
+        DockManualHold.hold,
+      );
+      // 继续往下滚但不足 24dp：仍算「还在原地摸」。
+      expect(
+        dockManualHold(
+          manuallyExpanded: true,
+          pixels: 423,
+          min: 0,
+          fingerDown: true,
+          dragStartPixels: 400,
+        ),
+        DockManualHold.hold,
+      );
+      // 往下滚入内容 >= 24dp：用户明确让内容往下翻，底栏让位。
+      expect(
+        dockManualHold(
+          manuallyExpanded: true,
+          pixels: 424,
+          min: 0,
+          fingerDown: true,
+          dragStartPixels: 400,
+        ),
+        DockManualHold.release,
+      );
+      expect(
+        dockManualHold(
+          manuallyExpanded: true,
+          pixels: 500,
+          min: 0,
+          fingerDown: true,
+          dragStartPixels: 400,
+        ),
+        DockManualHold.release,
+      );
+    });
+
+    test('回到顶部就复位，下一次滚动照常收起', () {
+      expect(
+        dockManualHold(
+          manuallyExpanded: true,
+          pixels: kDockTopSlop,
+          min: 0,
+          fingerDown: true,
+          dragStartPixels: 400,
+        ),
+        DockManualHold.reset,
+      );
+    });
+  });
+
   group('紧凑态迷你条落位', () {
     test('左右都让出紧凑圆 + 一道缝（对称）', () {
       final b = dockCompactMiniBounds(8);

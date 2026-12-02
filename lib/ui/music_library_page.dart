@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lpinyin/lpinyin.dart';
 
 import '../core/meilo_skin.dart';
@@ -181,10 +182,18 @@ class MusicListPage extends StatefulWidget {
   State<MusicListPage> createState() => _MusicListPageState();
 }
 
-class _MusicListPageState extends State<MusicListPage> {
+class _MusicListPageState extends State<MusicListPage>
+    with SingleTickerProviderStateMixin {
   final ScrollController _scroll = ScrollController();
   final ValueNotifier<double> _progress = ValueNotifier<double>(0);
   final FocusNode _filterFocus = FocusNode();
+
+  /// 收藏专辑的网格 / 列表切换过渡：先柔和淡出，换布局后再淡入。
+  late final AnimationController _layoutFade = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 160),
+    value: 1,
+  );
 
   void _onScroll() {
     if (!_scroll.hasClients) return;
@@ -209,6 +218,12 @@ class _MusicListPageState extends State<MusicListPage> {
 
   bool get _isFavoriteAlbums =>
       widget.request.kind == MusicListKind.favoriteAlbums;
+
+  /// 网格 ⇄ 列表：换布局的同时从 0 柔和淡入，避免「啪」地换一屏。
+  void _toggleAlbumsLayout() {
+    setState(() => _albumsGrid = !_albumsGrid);
+    _layoutFade.forward(from: 0);
+  }
 
   /// 歌曲列表页才画 Apple Music 的「播放 / 随机播放」双胶囊。
   ///
@@ -274,6 +289,7 @@ class _MusicListPageState extends State<MusicListPage> {
     _filterFocus.dispose();
     _scroll.dispose();
     _progress.dispose();
+    _layoutFade.dispose();
     super.dispose();
   }
 
@@ -283,6 +299,29 @@ class _MusicListPageState extends State<MusicListPage> {
   /// 咪咕），不再只认网易云；听书的书 id 不带这些前缀。
   static bool _isSong(String id) =>
       MusicPlatform.tryOf(RemoteBook.sourceOfLocalId(id) ?? '') != null;
+
+  /// 「最近播放」里一首歌的书目视图。
+  ///
+  /// 优先运行时库（有完整集表）；冷启动库里没有时退回收藏快照 / 历史条目自带的
+  /// 轻量快照 —— 随机播放、左滑起播、长按菜单都要求 `songBook` 非空，
+  /// 只认 `db` 会让冷启动后的最近播放整页失去这些能力。
+  BookAudio? _recentSongBook(HistoryEntry h) {
+    final s = widget.state;
+    final inDb = s.book(h.id);
+    if (inDb != null) return inDb;
+    final fav = s.favBookOf(h.id);
+    if (fav != null) return fav;
+    return BookAudio(
+      id: h.id,
+      albumId: int.tryParse(h.remoteId) ?? 0,
+      title: h.title,
+      artist: h.artist,
+      total: h.total > 0 ? h.total : 1,
+      cover: h.cover,
+      palette: null,
+      episodes: const <Episode>[],
+    );
+  }
 
   /// 「我的收藏 / 我的书库」里的一行：有声书与单曲共用（库里两者都是 [BookAudio]）。
   ///
@@ -351,8 +390,7 @@ class _MusicListPageState extends State<MusicListPage> {
     Iterable<_ListRow> rows = source;
     if (q.isNotEmpty) {
       rows = rows.where(
-        (r) =>
-            matchesQuery(r.title, q) || matchesQuery(r.subtitle, q),
+        (r) => matchesQuery(r.title, q) || matchesQuery(r.subtitle, q),
       );
     }
     if (_sort == LibrarySortMode.defaultOrder) {
@@ -406,6 +444,9 @@ class _MusicListPageState extends State<MusicListPage> {
   /// 拖擦索引条：找到第一项首字母 >= 目标的偏移量并滚过去。
   void _scrollToLetter(String letter, List<_ListRow> rows) {
     if (rows.isEmpty) return;
+    // 还没挂上 viewport（或正在换页）时没有 position，直接返回，
+    // 否则 `_scroll.position` 会断言失败。
+    if (!_scroll.hasClients) return;
     final targetRank = letter == '#' ? 27 : letter.codeUnitAt(0) - 65;
     var index = rows.indexWhere((r) {
       final head = pinyinInitialLetter(
@@ -417,9 +458,24 @@ class _MusicListPageState extends State<MusicListPage> {
       return rank >= targetRank;
     });
     if (index < 0) index = rows.length - 1;
-    // 每行高 68dp（带副标），再留 62dp 顶栏；直接用 animateTo 更顺。
+    // 每行 68dp（带副标）。索引条定位必须扣掉顶栏上方的大标题 / 搜索框 /
+    // 播放按钮条：以前直接 index*68，字母越靠后偏得越远（问题 #19）。
     const rowHeight = 68.0;
-    final offset = (index * rowHeight).clamp(
+    final scaler = MediaQuery.textScalerOf(context);
+    // 大标题：上下 10 + gapTight + 41dp 行高。
+    var header = 10 + scaler.scale(41) + MeiloSkin.gapTight;
+    // 二级页搜索框（原始列表非空才出现）：约 48dp + 底部 10dp 间距。
+    if (_rows().isNotEmpty) header += scaler.scale(48) + 10;
+    // 歌曲类二级页的「播放 / 随机播放」双胶囊：上下各 10 + 46 高。
+    if (_isSongListKind) header += 10 + _LibraryPlayShuffleBar.height + 10;
+    // 歌单页顶部还有一张「新建歌单」分组卡（一行 68dp）。
+    if (_isPlaylists) header += 68;
+    final rowStep = _isFavoriteAlbums && _albumsGrid
+        ? _gridRowStep(scaler)
+        : rowHeight;
+    // 双列网格：每两格才占一行。
+    final rowIndex = _isFavoriteAlbums && _albumsGrid ? index ~/ 2 : index;
+    final offset = (header + rowIndex * rowStep).clamp(
       0.0,
       _scroll.position.maxScrollExtent,
     );
@@ -430,6 +486,18 @@ class _MusicListPageState extends State<MusicListPage> {
     );
   }
 
+  /// 收藏专辑网格的单行步进（格子高 + mainAxisSpacing 18）。
+  ///
+  /// 与 [SliverGrid] 里的算法保持同一把尺子：格子宽 = (可用宽 - 12) / 2。
+  double _gridRowStep(TextScaler scaler) {
+    // 索引条只在排序态出现，此时网格右侧还让出了 22dp。
+    final width =
+        MediaQuery.sizeOf(context).width - IosKit.rowInset * 2 - 22;
+    final cellWidth = ((width - 12) / 2).clamp(1.0, double.infinity);
+    final cellHeight = cellWidth + 6 + scaler.scale(18) + scaler.scale(16);
+    return cellHeight + 18;
+  }
+
   List<_ListRow> _rows() {
     final s = widget.state;
     switch (widget.request.kind) {
@@ -437,20 +505,24 @@ class _MusicListPageState extends State<MusicListPage> {
         // 最近播放 = 全部播放记录：不再按网易云过滤，B 站 / 有声书 / 各平台
         // 歌曲只要播放过就进，和首页「继续聆听」同源。
         return s.history
-            .map(
-              (h) => _ListRow(
+            .map((h) {
+              final song = _isSong(h.id);
+              return _ListRow(
                 key: h.id,
                 cover: h.cover,
                 title: h.title.isEmpty ? '未命名' : h.title,
                 subtitle: h.artist,
                 length: _songLength(h.id),
-                swipeKind: _isSong(h.id) ? MusicListKind.recent : null,
-                songBook: widget.state.book(h.id),
+                swipeKind: song ? MusicListKind.recent : null,
+                // 冷启动时运行时库是空的：只认 db 的话，最近播放里的单曲
+                // 随机播放 / 左滑 / 长按菜单全都不可用。这里退回收藏快照，
+                // 再退一步用历史条目本身拼一份轻量书目快照。
+                songBook: song ? _recentSongBook(h) : s.book(h.id),
                 onTap: widget.onOpenHistory != null
                     ? () => widget.onOpenHistory!(h.id, h.ep)
                     : () => widget.onOpenBook(h.id),
-              ),
-            )
+              );
+            })
             .toList(growable: false);
       case MusicListKind.liked:
         final liked = widget.request.liked;
@@ -548,7 +620,8 @@ class _MusicListPageState extends State<MusicListPage> {
                             MusicSearchSource.netease;
                         // QQ 歌手只认 singerMid；_entry 落盘时把 mid 写进了 id。
                         // 这里认出非数字 id 后原样带回 mid，别再当数字歌手 id 用。
-                        final isQqMid = source == MusicSearchSource.qq &&
+                        final isQqMid =
+                            source == MusicSearchSource.qq &&
                             e.id.isNotEmpty &&
                             int.tryParse(e.id) == null;
                         openArtist(
@@ -676,6 +749,102 @@ class _MusicListPageState extends State<MusicListPage> {
     showToast(fav ? '已收藏 · ${book.title}' : '已取消收藏 · ${book.title}');
   }
 
+  /// 收藏行外包一层左滑取消收藏。没有 onDelete 的行原样返回。
+  Widget _withFavoriteDismissible(_ListRow row, bool dark, Widget child) {
+    if (row.onDelete == null) return child;
+    return Dismissible(
+      key: ValueKey<String>('library-favorite-dismiss-${row.key}'),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 20),
+        color: MeiloSkin.destructive(dark),
+        child: const Icon(AppIcons.delete, size: 20, color: Colors.white),
+      ),
+      // 删除本身是异步重读收藏夹：先让 Dismissible 回弹，等 revision 通知
+      // 把这一行从列表里拿掉，避免「已 dismiss 但还挂在树上」的断言。
+      confirmDismiss: (_) async {
+        row.onDelete!.call();
+        return false;
+      },
+      child: child,
+    );
+  }
+
+  /// 收藏行的长按菜单：置顶 / 取消收藏（Apple Music 收藏列表的同一组动作）。
+  Future<void> _openFavoriteContextMenu(
+    BuildContext anchor,
+    _ListRow row,
+    bool dark,
+  ) async {
+    if (!mounted) return;
+    LibraryEntry? entry;
+    for (final e in _library) {
+      if (e.key == row.key) {
+        entry = e;
+        break;
+      }
+    }
+    if (entry == null) return;
+    final box = anchor.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final pinned = await LibraryPinsStore.isPinned(entry.key);
+    if (!mounted) return;
+    await showIosContextMenu(
+      context: context,
+      dark: dark,
+      anchorRect: box.localToGlobal(Offset.zero) & box.size,
+      preview: IosContextPreviewCard(
+        dark: dark,
+        coverUrl: row.cover,
+        title: row.title,
+        subtitle: row.subtitle.isEmpty ? null : row.subtitle,
+      ),
+      actions: <IosContextAction>[
+        IosContextAction(
+          label: pinned ? '取消置顶' : '置顶到音乐库',
+          icon: pinned ? AppIcons.pinFilled : AppIcons.pin,
+          onTap: () => unawaited(_toggleFavoritePin(entry!, pinned)),
+        ),
+        if (row.onTap != null)
+          IosContextAction(
+            label: '打开',
+            icon: AppIcons.chevronRight,
+            onTap: () => row.onTap!.call(),
+          ),
+        IosContextAction(
+          label: '取消收藏',
+          icon: AppIcons.delete,
+          destructive: true,
+          onTap: () => row.onDelete!.call(),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _toggleFavoritePin(LibraryEntry entry, bool pinned) async {
+    final PinToggle result;
+    try {
+      result = await LibraryPinsStore.toggle(LibraryPin.ofEntry(entry));
+    } catch (_) {
+      if (mounted) showToast('置顶没存下来，再试一次');
+      return;
+    }
+    if (!mounted) return;
+    switch (result) {
+      case PinToggle.pinned:
+        HapticFeedback.selectionClick();
+        showToast('已置顶到音乐库');
+      case PinToggle.unpinned:
+        HapticFeedback.selectionClick();
+        showToast('已取消置顶');
+      case PinToggle.limitReached:
+        showToast('最多置顶 ${LibraryPinsStore.maxPins} 项');
+      case PinToggle.invalid:
+        break;
+    }
+  }
+
   /// Apple Music 专辑 2 列网格单元：1:1 封面 + 下方专辑名 / 艺人双行左对齐。
   Widget _albumGridCell(_ListRow row, bool dark) {
     return AppleCardPressable(
@@ -685,9 +854,10 @@ class _MusicListPageState extends State<MusicListPage> {
       onLongPress: () => _openAlbumContextMenu(context, row, dark),
       child: Semantics(
         button: true,
-        label: <String>[row.title, row.subtitle]
-            .where((s) => s.isNotEmpty)
-            .join('，'),
+        label: <String>[
+          row.title,
+          row.subtitle,
+        ].where((s) => s.isNotEmpty).join('，'),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -765,8 +935,7 @@ class _MusicListPageState extends State<MusicListPage> {
     );
   }
 
-  bool _isCustomPlaylistRow(_ListRow row) =>
-      row.key.startsWith('custom-');
+  bool _isCustomPlaylistRow(_ListRow row) => row.key.startsWith('custom-');
 
   /// 行的 Apple Music 长按菜单：预览卡 + 下一首 / 入队 / 收藏三颗动作。
   Future<void> _showRowContextMenu(
@@ -841,10 +1010,8 @@ class _MusicListPageState extends State<MusicListPage> {
               alignment: Alignment.center,
               child: Text(
                 '清空搜索',
-                style: MeiloType.subheadline(tracking).copyWith(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
+                style: MeiloType.subheadline(tracking)
+                    .copyWith(color: Colors.white, fontWeight: FontWeight.w600),
               ),
             ),
           ),
@@ -861,8 +1028,10 @@ class _MusicListPageState extends State<MusicListPage> {
   }
 
   Widget _swipeRow(_ListRow row, int index, List<_ListRow> rows) {
+    final dark = iosIsDark(context);
     final book = row.songBook;
-    final active = book != null &&
+    final active =
+        book != null &&
         isActiveMusicTrack(widget.state, bookId: book.id) &&
         (widget.request.kind == MusicListKind.recent ||
             widget.request.kind == MusicListKind.liked ||
@@ -902,35 +1071,37 @@ class _MusicListPageState extends State<MusicListPage> {
       child: artwork,
     );
     if (row.swipeKind == null || book == null) {
-      return IosListRow(
-        leading: cover,
-        title: row.title,
-        titleMaxLines: 1,
-        titleColor: active ? activeColor : null,
-        subtitle: row.subtitle.isEmpty ? null : row.subtitle,
-        onTap: row.onTap,
-        trailing: row.onDelete != null
-            ? IconButton(
-                onPressed: row.onDelete,
-                tooltip: '取消收藏',
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(
-                  minWidth: 32,
-                  minHeight: 32,
+      final rowWidget = Builder(
+        builder: (rowContext) => IosListRow(
+          leading: cover,
+          title: row.title,
+          titleMaxLines: 1,
+          titleColor: active ? activeColor : null,
+          subtitle: row.subtitle.isEmpty ? null : row.subtitle,
+          onTap: row.onTap,
+          onLongPress: row.onDelete == null
+              ? null
+              : () => _openFavoriteContextMenu(rowContext, row, dark),
+          trailing: row.onDelete != null
+              // Apple Music 收藏列表不再摆原始垃圾桶：右侧给一颗柔和披露箭头，
+              // 取消收藏收进左滑（Dismissible）与长按菜单（问题 #17/#19）。
+              ? Icon(
+                  AppIcons.chevronRight,
+                  size: 18,
+                  color: MeiloSkin.faint(dark),
+                )
+              : row.length.isEmpty
+              ? null
+              : Text(
+                  row.length,
+                  style: MeiloType.withTabular(
+                    MeiloType.footnote(iosTracking(context))
+                        .copyWith(color: MeiloSkin.sub(dark)),
+                  ),
                 ),
-                icon: const Icon(AppIcons.delete, size: 18),
-                color: MeiloSkin.faint(iosIsDark(context)),
-              )
-            : row.length.isEmpty
-            ? null
-            : Text(
-                row.length,
-                style: MeiloType.withTabular(
-                  MeiloType.footnote(iosTracking(context))
-                      .copyWith(color: MeiloSkin.sub(iosIsDark(context))),
-                ),
-              ),
+        ),
       );
+      return _withFavoriteDismissible(row, dark, rowWidget);
     }
 
     return Builder(
@@ -949,16 +1120,10 @@ class _MusicListPageState extends State<MusicListPage> {
           subtitle: row.subtitle.isEmpty ? null : row.subtitle,
           onTap: row.onTap,
           trailing: row.onDelete != null
-              ? IconButton(
-                  onPressed: row.onDelete,
-                  tooltip: '取消收藏',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 32,
-                    minHeight: 32,
-                  ),
-                  icon: const Icon(AppIcons.delete, size: 18),
-                  color: MeiloSkin.faint(iosIsDark(context)),
+              ? Icon(
+                  AppIcons.chevronRight,
+                  size: 18,
+                  color: MeiloSkin.faint(dark),
                 )
               : row.length.isEmpty
               ? null
@@ -1025,9 +1190,7 @@ class _MusicListPageState extends State<MusicListPage> {
       return;
     }
     final ordered = shuffle ? (List<_ListRow>.of(songs)..shuffle()) : songs;
-    final books = <BookAudio>[
-      for (final row in ordered) row.songBook!,
-    ];
+    final books = <BookAudio>[for (final row in ordered) row.songBook!];
     widget.state.setMusicSeed(books);
     enqueueBooks(widget.state, books, books.first.id);
     if (shuffle) {
@@ -1075,367 +1238,429 @@ class _MusicListPageState extends State<MusicListPage> {
     final dark = iosIsDark(context);
     final title = widget.request.titleOverride ?? widget.request.kind.title;
 
-    return Scaffold(
-      backgroundColor: MeiloSkin.page(dark),
-      body: SafeArea(
-        bottom: false,
-        child: ListenableBuilder(
-          listenable: widget.state,
-          builder: (context, _) {
-            final allRows = _rows();
-            // 计数与空态只看「原始列表」：搜索过滤后右上角仍报总数，
-            // 旧测试里的 '2 个' / '1 首' / 空态不画计数全部保持原样。
-            final rows = _visibleRows(allRows);
-            final hasOriginal = allRows.isNotEmpty;
-            final accent = MeiloSkin.musicBrandAccent(
-              context,
-              override: SkinScope.maybeOf(context)?.accent,
-            );
-            final showIndex = hasOriginal &&
-                _sort != LibrarySortMode.defaultOrder &&
-                rows.isNotEmpty;
-            final bottomPad =
-                calculateBottomInset(
-                  context,
-                  hasActiveTrack: widget.state.hasActiveTrack,
-                  measured: widget.state.bottomClusterHeight,
-                ) +
-                24;
+    return DecoratedBox(
+      // 与首页 / 发现 / 设置同一块纸面（问题 #19）：二级页不再只有平色，
+      // 渐变 / 封面取色主题下也不会出现色差。
+      decoration: MeiloSkin.pageDecoration(dark),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          bottom: false,
+          child: ListenableBuilder(
+            listenable: widget.state,
+            builder: (context, _) {
+              final allRows = _rows();
+              // 计数与空态只看「原始列表」：搜索过滤后右上角仍报总数，
+              // 旧测试里的 '2 个' / '1 首' / 空态不画计数全部保持原样。
+              final rows = _visibleRows(allRows);
+              final hasOriginal = allRows.isNotEmpty;
+              final accent = MeiloSkin.musicBrandAccent(
+                context,
+                override: SkinScope.maybeOf(context)?.accent,
+              );
+              final showIndex =
+                  hasOriginal &&
+                  _sort != LibrarySortMode.defaultOrder &&
+                  rows.isNotEmpty;
+              final bottomPad =
+                  calculateBottomInset(
+                    context,
+                    hasActiveTrack: widget.state.hasActiveTrack,
+                    measured: widget.state.bottomClusterHeight,
+                  ) +
+                  24;
 
-            Widget? sortButton;
-            if (hasOriginal) {
-              sortButton = PopupMenuButton<LibrarySortMode>(
-                key: const ValueKey<String>('library-sort-btn'),
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(
-                  minWidth: MeiloSkin.iconButton,
-                  minHeight: MeiloSkin.iconButton,
-                ),
-                color: MeiloSkin.elevated(dark),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(MeiloSkin.radiusHero),
-                ),
-                onSelected: (mode) {
-                  if (mode == _sort) return;
-                  setState(() => _sort = mode);
-      _filterFocus.unfocus();
-                },
-                itemBuilder: (ctx) => [
-                  for (final mode in LibrarySortMode.values)
-                    PopupMenuItem<LibrarySortMode>(
-                      value: mode,
-                      height: 44,
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              mode.label,
-                              style: MeiloType.body(iosTracking(ctx))
-                                  .copyWith(color: MeiloSkin.text(dark)),
-                            ),
-                          ),
-                          if (mode == _sort)
-                            Builder(
-                              builder: (menuContext) => Icon(
-                                AppIcons.check,
-                                size: 18,
-                                color: MeiloSkin.musicBrandAccent(
-                                  menuContext,
-                                  override: SkinScope.maybeOf(menuContext)
-                                      ?.accent,
-                                ),
+              Widget? sortButton;
+              if (hasOriginal) {
+                sortButton = PopupMenuButton<LibrarySortMode>(
+                  key: const ValueKey<String>('library-sort-btn'),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: MeiloSkin.iconButton,
+                    minHeight: MeiloSkin.iconButton,
+                  ),
+                  color: MeiloSkin.elevated(dark),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(MeiloSkin.radiusHero),
+                  ),
+                  onSelected: (mode) {
+                    if (mode == _sort) return;
+                    setState(() => _sort = mode);
+                    _filterFocus.unfocus();
+                  },
+                  itemBuilder: (ctx) => [
+                    for (final mode in LibrarySortMode.values)
+                      PopupMenuItem<LibrarySortMode>(
+                        value: mode,
+                        height: 44,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                mode.label,
+                                style: MeiloType.body(iosTracking(ctx))
+                                    .copyWith(color: MeiloSkin.text(dark)),
                               ),
                             ),
-                        ],
+                            if (mode == _sort)
+                              Builder(
+                                builder: (menuContext) => Icon(
+                                  AppIcons.check,
+                                  size: 18,
+                                  color: MeiloSkin.musicBrandAccent(
+                                    menuContext,
+                                    override: SkinScope.maybeOf(menuContext)
+                                        ?.accent,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
-                    ),
-                ],
-                icon: Icon(
-                  AppIcons.swapVert,
-                  size: 20,
-                  color: MeiloSkin.text(dark),
-                ),
-              );
-            }
-
-            Widget? trailing;
-            if (_isPlaylists) {
-              trailing = Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  if (hasOriginal)
-                    Text(
-                      widget.request.kind.countLabel(allRows.length),
-                      style: MeiloType.caption1(MeiloType.defaultTracking)
-                          .copyWith(color: MeiloSkin.sub(dark)),
-                    ),
-                  const SizedBox(width: 8),
-                  ?sortButton,
-                  IconButton(
-                    onPressed: _createPlaylist,
-                    tooltip: '新建歌单',
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: MeiloSkin.iconButton,
-                      minHeight: MeiloSkin.iconButton,
-                    ),
-                    icon: Icon(AppIcons.playlistAdd, size: 20),
+                  ],
+                  icon: Icon(
+                    AppIcons.swapVert,
+                    size: 20,
                     color: MeiloSkin.text(dark),
                   ),
-                ],
-              );
-            } else if (hasOriginal) {
-              trailing = Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    widget.request.kind.countLabel(allRows.length),
-                    style: MeiloType.caption1(MeiloType.defaultTracking)
-                        .copyWith(color: MeiloSkin.sub(dark)),
-                  ),
-                  const SizedBox(width: 4),
-                  if (_isFavoriteAlbums)
+                );
+              }
+
+              Widget? trailing;
+              if (_isPlaylists) {
+                trailing = Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (hasOriginal)
+                      Text(
+                        widget.request.kind.countLabel(allRows.length),
+                        style: MeiloType.caption1(MeiloType.defaultTracking)
+                            .copyWith(color: MeiloSkin.sub(dark)),
+                      ),
+                    const SizedBox(width: 8),
+                    ?sortButton,
                     IconButton(
-                      key: const ValueKey<String>('albums-layout-toggle'),
-                      onPressed: () {
-                        _filterFocus.unfocus();
-                        setState(() => _albumsGrid = !_albumsGrid);
-                      },
-                      tooltip: _albumsGrid ? '列表视图' : '网格视图',
+                      onPressed: _createPlaylist,
+                      tooltip: '新建歌单',
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(
                         minWidth: MeiloSkin.iconButton,
                         minHeight: MeiloSkin.iconButton,
                       ),
-                      icon: Icon(
-                        _albumsGrid ? AppIcons.listArticle : AppIcons.dock,
-                        key: const ValueKey<String>('albums-grid-toggle-icon'),
-                        size: 20,
-                      ),
+                      icon: Icon(AppIcons.playlistAdd, size: 20),
                       color: MeiloSkin.text(dark),
                     ),
-                  sortButton!,
+                  ],
+                );
+              } else if (hasOriginal) {
+                trailing = Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(
+                      widget.request.kind.countLabel(allRows.length),
+                      style: MeiloType.caption1(MeiloType.defaultTracking)
+                          .copyWith(color: MeiloSkin.sub(dark)),
+                    ),
+                    const SizedBox(width: 4),
+                    if (_isFavoriteAlbums)
+                      IconButton(
+                        key: const ValueKey<String>('albums-layout-toggle'),
+                        onPressed: () {
+                          _filterFocus.unfocus();
+                          _toggleAlbumsLayout();
+                        },
+                        tooltip: _albumsGrid ? '列表视图' : '网格视图',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: MeiloSkin.iconButton,
+                          minHeight: MeiloSkin.iconButton,
+                        ),
+                        icon: Icon(
+                          _albumsGrid ? AppIcons.listArticle : AppIcons.dock,
+                          key: const ValueKey<String>(
+                            'albums-grid-toggle-icon',
+                          ),
+                          size: 20,
+                        ),
+                        color: MeiloSkin.text(dark),
+                      ),
+                    sortButton!,
+                  ],
+                );
+              }
+
+              return Stack(
+                children: [
+                  CustomScrollView(
+                    controller: _scroll,
+                    // Apple Music 二级页的橡皮筋惯性；短列表也能下拉回弹。
+                    physics: const BouncingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
+                    ),
+                    slivers: [
+                      SliverPersistentHeader(
+                        pinned: true,
+                        delegate: _ListTopBar(
+                          progress: _progress,
+                          title: title,
+                          dark: dark,
+                          onClose: widget.onClose,
+                          trailing: trailing,
+                        ),
+                      ),
+                      SliverToBoxAdapter(
+                        child: ValueListenableBuilder<double>(
+                          valueListenable: _progress,
+                          builder: (context, p, _) => Opacity(
+                            opacity: (1.0 - p * 1.45).clamp(0.0, 1.0),
+                            child: IgnorePointer(
+                              ignoring: p > 0.45,
+                              child: IosLargeTitle(
+                                title,
+                                key: const ValueKey<String>(
+                                  'music-list-large-title',
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      // 搜索框：只在原始列表非空时出现，占位文案带大标题。
+                      if (hasOriginal)
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(
+                            IosKit.rowInset,
+                            0,
+                            IosKit.rowInset,
+                            10,
+                          ),
+                          sliver: SliverToBoxAdapter(
+                            child: TextField(
+                              key: const ValueKey<String>(
+                                'library-filter-input',
+                              ),
+                              controller: _filter,
+                              focusNode: _filterFocus,
+                              style: MeiloType.body(iosTracking(context))
+                                  .copyWith(color: MeiloSkin.text(dark)),
+                              decoration: InputDecoration(
+                                hintText: '在「$title」中搜索',
+                                hintStyle: MeiloType.body(iosTracking(context))
+                                    .copyWith(color: MeiloSkin.faint(dark)),
+                                prefixIcon: Icon(
+                                  AppIcons.search,
+                                  size: 18,
+                                  color: MeiloSkin.faint(dark),
+                                ),
+                                suffixIcon:
+                                    ValueListenableBuilder<TextEditingValue>(
+                                      valueListenable: _filter,
+                                      builder: (context, value, _) {
+                                        if (value.text.isEmpty) {
+                                          return const SizedBox.shrink();
+                                        }
+                                        return IconButton(
+                                          icon: Icon(
+                                            AppIcons.close,
+                                            size: 18,
+                                            color: MeiloSkin.faint(dark),
+                                          ),
+                                          tooltip: '清空',
+                                          onPressed: _resetFilter,
+                                        );
+                                      },
+                                    ),
+                                filled: true,
+                                fillColor: MeiloSkin.segmentTrack(dark),
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(22),
+                                  borderSide: BorderSide.none,
+                                ),
+                              ),
+                              onChanged: (_) => setState(() {}),
+                            ),
+                          ),
+                        ),
+                      if (_isSongListKind && rows.isNotEmpty)
+                        SliverToBoxAdapter(
+                          child: _LibraryPlayShuffleBar(
+                            onPlay: () => _playAll(rows, shuffle: false),
+                            onShuffle: () => _playAll(rows, shuffle: true),
+                          ),
+                        ),
+                      if (_isPlaylists)
+                        SliverPadding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: IosKit.rowInset,
+                          ),
+                          sliver: SliverToBoxAdapter(
+                            child: IosGroupedCard(
+                              dark: dark,
+                              children: <Widget>[
+                                IosListRow(
+                                  key: const ValueKey<String>(
+                                    'create-playlist-row',
+                                  ),
+                                  leading: IosIconTile(
+                                    icon: AppIcons.playlistAdd,
+                                    color: accent,
+                                  ),
+                                  title: '新建歌单',
+                                  subtitle: '在本机建一张，无需登录',
+                                  onTap: _createPlaylist,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (allRows.isEmpty)
+                        SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: IosEmpty(
+                            icon: _isPlaylists
+                                ? AppIcons.playlistPlay
+                                : AppIcons.musicNote,
+                            title: _empty.$1,
+                            message: _empty.$2,
+                          ),
+                        )
+                      else if (rows.isEmpty)
+                        SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: _filterEmpty(
+                            _filter.text.trim(),
+                            dark,
+                            iosTracking(context),
+                          ),
+                        )
+                      else if (_isFavoriteAlbums && _albumsGrid)
+                        SliverFadeTransition(
+                          opacity: _layoutFade,
+                          sliver: SliverPadding(
+                            padding: EdgeInsets.fromLTRB(
+                              IosKit.rowInset,
+                              0,
+                              // 排序态右侧让出索引条的 22dp，否则第二列会被字母压住。
+                              IosKit.rowInset + (showIndex ? 22 : 0),
+                              bottomPad,
+                            ),
+                            sliver: SliverLayoutBuilder(
+                              builder: (context, constraints) {
+                                // 格子高度随系统字号走：封面 1:1 + 两行文字。
+                                // 固定 0.78 在大字号下会把第二行裁掉。
+                                final scaler = MediaQuery.textScalerOf(context);
+                                final cellWidth =
+                                    ((constraints.crossAxisExtent - 12) / 2)
+                                        .clamp(1.0, double.infinity);
+                                final cellHeight =
+                                    cellWidth +
+                                    6 +
+                                    scaler.scale(18) +
+                                    scaler.scale(16);
+                                return SliverGrid(
+                                  key: const ValueKey<String>(
+                                    'albums-grid-view',
+                                  ),
+                                  gridDelegate:
+                                      SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: 2,
+                                        crossAxisSpacing: 12,
+                                        mainAxisSpacing: 18,
+                                        childAspectRatio:
+                                            cellWidth / cellHeight,
+                                      ),
+                                  delegate: SliverChildBuilderDelegate((
+                                    context,
+                                    i,
+                                  ) {
+                                    final row = rows[i];
+                                    return _albumGridCell(row, dark);
+                                  }, childCount: rows.length),
+                                );
+                              },
+                            ),
+                          ),
+                        )
+                      else
+                        SliverFadeTransition(
+                          opacity: _layoutFade,
+                          sliver: SliverPadding(
+                            // 左侧 0：IosListRow 自己已经按 IosKit.rowInset 内缩，
+                            // 再包一层就是 32dp 双缩进 —— 大标题与搜索框对不齐。
+                            // 右侧只在索引条出现时让出 22dp，别让字母压住行尾。
+                            padding: EdgeInsets.fromLTRB(
+                              0,
+                              0,
+                              showIndex ? 22 : 0,
+                              bottomPad,
+                            ),
+                            sliver: SliverList(
+                              delegate: SliverChildBuilderDelegate((
+                                context,
+                                i,
+                              ) {
+                                final row = rows[i];
+                                return Column(
+                                  children: [
+                                    _swipeRow(row, i, rows),
+                                    if (i != rows.length - 1)
+                                      Padding(
+                                        // 发丝线从行首文字左缘起画（封面右缘），
+                                        // 右端与行内 trailing 对齐，不再切进封面。
+                                        padding: const EdgeInsets.only(
+                                          left:
+                                              IosKit.rowInset +
+                                              _rowCover +
+                                              IosKit.iconGap,
+                                          right: IosKit.rowInset,
+                                        ),
+                                        child: SizedBox(
+                                          height: IosKit.hairline,
+                                          child: ColoredBox(
+                                            color: MeiloSkin.hairline(dark),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                );
+                              }, childCount: rows.length),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  // A–Z 索引条：仅排序态显示，右侧贴边，纵向拖擦平滑滚到首字母。
+                  // SafeArea 不吞上下安全区（top/bottom: false），改为显式内距：
+                  // 顶部让开搜索框/大标题，底部让开常驻的 Dock + 迷你播放条，
+                  // 否则索引条最后几个字母永远压在玻璃下面点不到。
+                  if (showIndex)
+                    Positioned(
+                      top: 0,
+                      bottom: 0,
+                      right: 0,
+                      child: SafeArea(
+                        top: false,
+                        bottom: false,
+                        child: Padding(
+                          padding: EdgeInsets.only(top: 150, bottom: bottomPad),
+                          child: AlphabetIndexBar(
+                            key: const ValueKey<String>('library-alphabet-bar'),
+                            availableLetters: _availableLetters,
+                            dark: dark,
+                            accent: accent,
+                            onSelectLetter: (letter) =>
+                                _scrollToLetter(letter, rows),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               );
-            }
-
-            return Stack(
-              children: [
-                CustomScrollView(
-                  controller: _scroll,
-                  slivers: [
-                    SliverPersistentHeader(
-                      pinned: true,
-                      delegate: _ListTopBar(
-                        progress: _progress,
-                        title: title,
-                        dark: dark,
-                        onClose: widget.onClose,
-                        trailing: trailing,
-                      ),
-                    ),
-                    SliverToBoxAdapter(
-                      child: ValueListenableBuilder<double>(
-                        valueListenable: _progress,
-                        builder: (context, p, _) => Opacity(
-                          opacity: (1.0 - p * 1.45).clamp(0.0, 1.0),
-                          child: IgnorePointer(
-                            ignoring: p > 0.45,
-                            child: IosLargeTitle(
-                              title,
-                              key: const ValueKey<String>(
-                                'music-list-large-title',
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    // 搜索框：只在原始列表非空时出现，占位文案带大标题。
-                    if (hasOriginal)
-                      SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(
-                          IosKit.rowInset,
-                          0,
-                          IosKit.rowInset,
-                          10,
-                        ),
-                        sliver: SliverToBoxAdapter(
-                          child: TextField(
-                            key: const ValueKey<String>('library-filter-input'),
-                            controller: _filter,
-                            focusNode: _filterFocus,
-                            style: MeiloType.body(iosTracking(context))
-                                .copyWith(color: MeiloSkin.text(dark)),
-                            decoration: InputDecoration(
-                              hintText: '在「$title」中搜索',
-                              hintStyle: MeiloType.body(iosTracking(context))
-                                  .copyWith(color: MeiloSkin.faint(dark)),
-                              prefixIcon: Icon(
-                                AppIcons.search,
-                                size: 18,
-                                color: MeiloSkin.faint(dark),
-                              ),
-                              suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                                valueListenable: _filter,
-                                builder: (context, value, _) {
-                                  if (value.text.isEmpty) {
-                                    return const SizedBox.shrink();
-                                  }
-                                  return IconButton(
-                                    icon: Icon(
-                                      AppIcons.close,
-                                      size: 18,
-                                      color: MeiloSkin.faint(dark),
-                                    ),
-                                    tooltip: '清空',
-                                    onPressed: _resetFilter,
-                                  );
-                                },
-                              ),
-                              filled: true,
-                              fillColor: MeiloSkin.segmentTrack(dark),
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(22),
-                                borderSide: BorderSide.none,
-                              ),
-                            ),
-                            onChanged: (_) => setState(() {}),
-                          ),
-                        ),
-                      ),
-                    if (_isSongListKind && rows.isNotEmpty)
-                      SliverToBoxAdapter(
-                        child: _LibraryPlayShuffleBar(
-                          onPlay: () => _playAll(rows, shuffle: false),
-                          onShuffle: () => _playAll(rows, shuffle: true),
-                        ),
-                      ),
-                    if (_isPlaylists)
-                      SliverPadding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: IosKit.rowInset,
-                        ),
-                        sliver: SliverToBoxAdapter(
-                          child: IosGroupedCard(
-                            dark: dark,
-                            children: <Widget>[
-                              IosListRow(
-                                key: const ValueKey<String>('create-playlist-row'),
-                                leading: IosIconTile(
-                                  icon: AppIcons.playlistAdd,
-                                  color: accent,
-                                ),
-                                title: '新建歌单',
-                                subtitle: '在本机建一张，无需登录',
-                                onTap: _createPlaylist,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    if (allRows.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: IosEmpty(
-                          icon: _isPlaylists
-                              ? AppIcons.playlistPlay
-                              : AppIcons.musicNote,
-                          title: _empty.$1,
-                          message: _empty.$2,
-                        ),
-                      )
-                    else if (rows.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: _filterEmpty(
-                          _filter.text.trim(),
-                          dark,
-                          iosTracking(context),
-                        ),
-                      )
-                    else if (_isFavoriteAlbums && _albumsGrid)
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          IosKit.rowInset,
-                          0,
-                          IosKit.rowInset,
-                          bottomPad,
-                        ),
-                        sliver: SliverGrid(
-                          key: const ValueKey<String>('albums-grid-view'),
-                          gridDelegate:
-                              const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 2,
-                            crossAxisSpacing: 12,
-                            mainAxisSpacing: 18,
-                            childAspectRatio: 0.78,
-                          ),
-                          delegate: SliverChildBuilderDelegate((context, i) {
-                            final row = rows[i];
-                            return _albumGridCell(row, dark);
-                          }, childCount: rows.length),
-                        ),
-                      )
-                    else
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          IosKit.rowInset,
-                          0,
-                          IosKit.rowInset + (showIndex ? 22 : 0),
-                          bottomPad,
-                        ),
-                        sliver: SliverList(
-                          delegate: SliverChildBuilderDelegate((context, i) {
-                            final row = rows[i];
-                            return Column(
-                              children: [
-                                _swipeRow(row, i, rows),
-                                if (i != rows.length - 1)
-                                  Padding(
-                                    padding: const EdgeInsets.only(
-                                      left: _rowCover + IosKit.iconGap,
-                                    ),
-                                    child: SizedBox(
-                                      height: IosKit.hairline,
-                                      child: ColoredBox(
-                                        color: MeiloSkin.hairline(dark),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            );
-                          }, childCount: rows.length),
-                        ),
-                      ),
-                  ],
-                ),
-                // A–Z 索引条：仅排序态显示，右侧贴边，纵向拖擦平滑滚到首字母。
-                if (showIndex)
-                  Positioned(
-                    top: 0,
-                    bottom: 0,
-                    right: 0,
-                    child: SafeArea(
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 150, bottom: 24),
-                        child: AlphabetIndexBar(
-                          key: const ValueKey<String>('library-alphabet-bar'),
-                          availableLetters: _availableLetters,
-                          dark: dark,
-                          accent: accent,
-                          onSelectLetter: (letter) =>
-                              _scrollToLetter(letter, rows),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            );
-          },
+            },
+          ),
         ),
       ),
     );
@@ -1448,10 +1673,7 @@ class _MusicListPageState extends State<MusicListPage> {
 /// 头图；这里站在音乐库的不透明浅色页面上，必须用 skin 的 surface fill +
 /// 品牌强调色，否则浅色模式下整条栏会「消失」。
 class _LibraryPlayShuffleBar extends StatelessWidget {
-  const _LibraryPlayShuffleBar({
-    required this.onPlay,
-    required this.onShuffle,
-  });
+  const _LibraryPlayShuffleBar({required this.onPlay, required this.onShuffle});
 
   final VoidCallback onPlay;
   final VoidCallback onShuffle;
@@ -1473,9 +1695,7 @@ class _LibraryPlayShuffleBar extends StatelessWidget {
       children: <Widget>[
         const SizedBox(height: 10),
         Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: MeiloSkin.pagePad,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
           child: Row(
             children: <Widget>[
               Expanded(
@@ -1713,9 +1933,7 @@ class _ListTopBar extends SliverPersistentHeaderDelegate {
           icon: const Icon(AppIcons.backIos, size: 18),
           color: MeiloSkin.text(dark),
         ),
-        actions: [
-          ?trailing,
-        ],
+        actions: [?trailing],
         dark: dark,
       ),
     );

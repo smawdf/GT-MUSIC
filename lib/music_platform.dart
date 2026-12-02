@@ -217,11 +217,14 @@ class MusicSources {
 
   /// 首页「来源」那一行显示的短标签。
   ///
-  /// 全开时不逐个念名字（三个平台名拼起来比标题还长），只说「三平台」。
+  /// 单平台时只说名字（「网易云」）；多平台时**必须**把首选平台念出来
+  /// （「网易云优先 · 3源」）—— 只写「三平台」时，用户把 QQ 拖到第一位后
+  /// 那一行毫无变化，排序就像没生效一样。拖完一看标签就知道谁在前面。
   String get chipLabel {
-    if (enabled.length == MusicPlatform.feedPlatforms.length) return '三平台';
-    if (enabled.length == 1) return enabled.first.label;
-    return enabled.map((p) => p.label).join(' · ');
+    if (enabled.isEmpty) return '未选择来源';
+    final first = enabled.first.label;
+    if (enabled.length == 1) return first;
+    return '$first优先 · ${enabled.length}源';
   }
 }
 

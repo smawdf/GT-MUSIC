@@ -94,7 +94,11 @@ class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
   }
 
   void _update(double y, {bool force = false}) {
-    final index = (y / _slotHeight).round().clamp(0, kAlphabetLetters.length - 1);
+    // floor 而不是 round：格子按 [slotStart, slotEnd) 划分，round 会让每格
+    // 上半格落到前一个字母上，拖到条尾时还会算到 Z 之后的越界值。
+    final index = (y / _slotHeight)
+        .floor()
+        .clamp(0, kAlphabetLetters.length - 1);
     final letter = kAlphabetLetters[index];
     if (!widget.availableLetters.contains(letter)) return;
     if (!force && _active == letter) return;
@@ -116,41 +120,45 @@ class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
 
     // 高度自己说了算：父级 Stack 给多少就用多少。FittedBox 让 27 行字母
     // 在矮屏里等比缩小，而不是把 Column 撑破。
-    final letters = Column(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        for (final letter in kAlphabetLetters)
-          SizedBox(
-            height: _slotHeight,
-            child: Center(
-              child: Text(
-                letter,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 10,
-                  height: 1,
-                  fontWeight: _active == letter
-                      ? FontWeight.w700
-                      : FontWeight.w500,
-                  color: _active == letter
-                      ? accent
-                      : widget.availableLetters.contains(letter)
-                      ? ink
-                      : inactive,
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-
+    //
+    // letters 必须在 LayoutBuilder 里、用**实时**的 slotHeight 现搭：上一版在
+    // 外面用字段 `_slotHeight`（首帧是默认 12），布局一变行高和字母就对不上，
+    // 首帧/旋转/换字号时索引会整体偏移几格。
     return LayoutBuilder(
       builder: (context, constraints) {
         // 可用高度平分给 27 个字母：拖擦时用同一把尺子算下标。
-        _slotHeight = constraints.maxHeight > 0
+        final slotHeight = constraints.maxHeight > 0
             ? constraints.maxHeight / kAlphabetLetters.length
-            : 12;
+            : 12.0;
+        _slotHeight = slotHeight;
+        final letters = Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            for (final letter in kAlphabetLetters)
+              SizedBox(
+                height: slotHeight,
+                child: Center(
+                  child: Text(
+                    letter,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 10,
+                      height: 1,
+                      fontWeight: _active == letter
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      color: _active == letter
+                          ? accent
+                          : widget.availableLetters.contains(letter)
+                          ? ink
+                          : inactive,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
         return SizedBox(
           width: _barWidth,
           height: constraints.maxHeight,
@@ -172,6 +180,9 @@ class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
                   onVerticalDragStart: (d) => _start(d.localPosition.dy),
                   onVerticalDragUpdate: (d) => _update(d.localPosition.dy),
                   onVerticalDragEnd: (_) => _end(),
+                  // 拖擦被系统/父级滚动打断时不会走 end/up：少了这一条，
+                  // 浮出来的大字母会永远粘在屏幕上。
+                  onVerticalDragCancel: _end,
                   onTapUp: (_) => _end(),
                   onTapCancel: _end,
                   child: const SizedBox.expand(),

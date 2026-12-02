@@ -66,6 +66,10 @@ void main() {
     await tester.pumpWidget(_host(state));
     await _pasteAndImport(tester, _raw);
 
+    // 页面现在比 600dp 的默认视口长（导入 / 测试与维护两组动作 + 已导入清单），
+    // 开关与删除键都在首屏之下：先滚进视野，否则 tap 会落在屏幕外。
+    await tester.ensureVisible(find.byType(IosSwitch));
+    await tester.pumpAndSettle();
     await tester.tap(find.byType(IosSwitch));
     await tester.pumpAndSettle();
     expect(state.lxScripts.single.enabled, isFalse);
@@ -77,6 +81,8 @@ void main() {
     expect(LxScriptStore.decode(saved).single.enabled, isFalse);
 
     // 删除要先过一道确认表（脚本删了本机没有副本）。
+    await tester.ensureVisible(find.byIcon(AppIcons.delete));
+    await tester.pumpAndSettle();
     await tester.tap(find.byIcon(AppIcons.delete));
     await tester.pumpAndSettle();
     expect(find.text('删除《测试源》？'), findsOneWidget);

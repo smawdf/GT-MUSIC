@@ -20,6 +20,7 @@ import '../../core/meilo_type.dart';
 import '../../core/motion.dart';
 import '../../core/skin_controller.dart';
 import '../pressable.dart';
+import 'sheet.dart' show IosSheetPlate;
 
 /// 分组卡的尺寸表。以前是 appearance.dart 的文件私有常量，现在全站共用。
 class IosKit {
@@ -187,7 +188,9 @@ class IosGroupedCard extends StatelessWidget {
     final isDark = dark ?? iosIsDark(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: color ?? MeiloSkin.card(isDark),
+        // 坐在半透明磨砂抽屉里时自动换成柔和半透明叠层：显式传的 color
+        // （歌手页那种取色底）优先级更高，不受影响。
+        color: color ?? IosSheetPlate.cardColor(context, isDark),
         borderRadius: BorderRadius.circular(IosKit.cardRadius),
         // MeiloX 的分组卡两侧都不描边：浅色靠 #F2F2F7 页底与白卡的明度差，
         // 深色靠 #1C1C1E 与纯黑的差；多一圈发丝边会让 26dp 圆角显脏。
@@ -200,7 +203,8 @@ class IosGroupedCard extends StatelessWidget {
         child: IosPlainList(
           dark: isDark,
           dividerInset: dividerInset ?? IosKit.dividerInset,
-          dividerColor: dividerColor,
+          dividerColor:
+              dividerColor ?? IosSheetPlate.cardDividerColor(context, isDark),
           children: children,
         ),
       ),
@@ -233,7 +237,7 @@ class IosGroupedSliver extends StatelessWidget {
     const corner = Radius.circular(IosKit.cardRadius);
     return DecoratedSliver(
       decoration: BoxDecoration(
-        color: color ?? MeiloSkin.card(isDark),
+        color: color ?? IosSheetPlate.cardColor(context, isDark),
         borderRadius: BorderRadius.circular(IosKit.cardRadius),
       ),
       sliver: SliverList.separated(
@@ -262,7 +266,9 @@ class IosGroupedSliver extends StatelessWidget {
               child: SizedBox(
                 height: IosKit.hairline,
                 child: ColoredBox(
-                  color: dividerColor ?? MeiloSkin.hairline(isDark),
+                  color:
+                      dividerColor ??
+                      IosSheetPlate.cardDividerColor(context, isDark),
                 ),
               ),
             ),
@@ -439,6 +445,17 @@ class IosListRow extends StatelessWidget {
     final minHeight =
         (subtitle == null ? IosKit.rowHeight : IosKit.rowHeightSub) - 16;
 
+    // 禁用行内部的交互件（右侧档位菜单 / 开关，行下滑杆）必须一起失去手势：
+    // `Pressable(onTap: null)` 只挡得住整行那一次点击，`trailing` 里的
+    // IosPopUpButton / IosSwitch 自带 GestureDetector，照样能点开改值 ——
+    // 界面看着是灰的，值却变了，比不能点更糟。
+    final trailingChild = trailing == null
+        ? null
+        : IgnorePointer(ignoring: !enabled, child: trailing!);
+    final footerChild = footer == null
+        ? null
+        : IgnorePointer(ignoring: !enabled, child: footer!);
+
     final row = Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: IosKit.rowInset,
@@ -480,13 +497,16 @@ class IosListRow extends StatelessWidget {
                 ],
               ),
             ),
-            if (trailing != null) ...[const SizedBox(width: 12), trailing!],
+            if (trailingChild != null) ...[
+              const SizedBox(width: 12),
+              trailingChild,
+            ],
           ],
         ),
       ),
     );
 
-    final content = footer == null
+    final content = footerChild == null
         ? row
         : Column(
             mainAxisSize: MainAxisSize.min,
@@ -499,7 +519,7 @@ class IosListRow extends StatelessWidget {
                   IosKit.rowInset,
                   8,
                 ),
-                child: footer,
+                child: footerChild,
               ),
             ],
           );

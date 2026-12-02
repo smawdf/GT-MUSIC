@@ -7,9 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../audio_cache.dart';
+import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
+import '../core/skin_controller.dart';
 import '../downloads.dart';
 import '../models.dart';
 import '../player.dart';
@@ -56,6 +58,17 @@ ThemeData sheetTheme(bool dark) => ThemeData(
   brightness: dark ? Brightness.dark : Brightness.light,
   useMaterial3: true,
 );
+
+/// 抽屉自己的强调色。
+///
+/// 抽屉的深浅是**入参**（跟这张纸走），不是外层 App 主题。`iosAccent(context)`
+/// 读的是 `Theme.of(context).brightness` —— 在抽屉根节点的 context 上那还是
+/// App 主题，于是浅色主题下拉一张墨底抽屉会拿到浅色档的暗红（落在深底上几乎
+/// 看不见），深色主题拉一张亮纸又会拿到亮档的浅红。所有抽屉统一走这一处，
+/// 按自己的 `dark` 解析。
+Color sheetAccent(BuildContext context, bool dark) =>
+    SkinScope.maybeOf(context)?.accentFor(dark) ??
+    MeiloAccent.defaultSeed(dark);
 
 /// 抓手同理：旧名字指向 ios/sheet.dart 里那一条（暗底白、亮底黑）。
 typedef SheetGrip = IosSheetGrip;
@@ -134,9 +147,10 @@ class EpisodeSheetContent extends StatefulWidget {
 }
 
 class EpisodeSheetContentState extends State<EpisodeSheetContent> {
-  /// 强调色跟随皮肤（外观页选什么就是什么）。
+  /// 强调色跟随皮肤（外观页选什么就是什么），且按**抽屉自己的深浅**解析 ——
+  /// 见 [sheetAccent]。
   /// 早先这里写死一支暖玫红 #E05672，和设置页的系统红同屏出现就是两种红。
-  Color get _accent => iosAccent(context);
+  Color get _accent => sheetAccent(context, widget.dark);
   static const double rowHeight = 70.0;
   static const double listVerticalPadding = 8.0;
 
@@ -785,7 +799,12 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
         height: 40,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: isCurrent ? textColor : MeiloSkin.elevated(isDark),
+          // 当前回用反白块；其余回的序号方片跟抽屉的卡面同色 —— 直接取
+          // `elevated` 在玻璃态抽屉里比它身下的卡片亮一档，40dp 的小方片会
+          // 浮起来像一颗按钮。
+          color: isCurrent
+              ? textColor
+              : IosSheetPlate.cardColor(context, isDark),
           borderRadius: BorderRadius.circular(MeiloSkin.radiusCard),
         ),
         child: isCurrent

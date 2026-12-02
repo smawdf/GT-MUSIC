@@ -65,6 +65,7 @@ class PlayerService {
     state.addListener(_onAudioFxStateChanged);
     state.addListener(_onNetworkPolicyChanged);
     _installNotifControls();
+    active = this;
   }
 
   String _lastEqPreset = '';
@@ -268,7 +269,9 @@ class PlayerService {
 
   // ── 真实听歌时长（音乐回忆）──────────────────────────────────────────────
   // 只用正向的小增量累计，拖动 seek / 换集的大跳变直接丢掉，播放链路不因写盘失败
-  // 受任何影响。暂停、切歌、播完时 flush，够 15 秒才落一条。
+  // 受任何影响。累计够 [ListeningStatsStore.minRecordSeconds] 就立刻落一条：
+  // 阈值与数据层共用同一个常量（早先这里是写死的 15 秒，比数据层的 10 秒严，
+  // 于是「听了 12 秒就切歌」在回忆页永远不出现）。
   Duration _listenedMs = Duration.zero;
   Duration? _lastListenedPos;
   String _listenedBookId = '';
@@ -276,6 +279,19 @@ class PlayerService {
   String _listenedArtist = '';
   String _listenedCover = '';
   DateTime? _listenedAt;
+
+  /// 当前这一首是否已经「达标落过账」。
+  ///
+  /// 有了它，一次连续播放最多落两条：达标那一刻一条（听 10 秒就够，用户马上
+  /// 进回忆页也能看到），暂停/切歌时把剩下的时长再补一条（总时长因此仍然
+  /// 准确）。没有它，累计每满 10 秒就写一条，一首 3 分钟的歌会被记成 18 次
+  /// 播放 —— 「播放次数」直接失真。
+  bool _listenFlushed = false;
+
+  /// 当前活着的播放器实例。App 只有一个，但「音乐回忆」页拿不到 Shell 手里的
+  /// 那份引用（它由 MusicLibraryPage 直接构造），靠这条静态引用兜住：
+  /// 进页面时先把这一首还没落盘的时长写进账本，否则刚听完点进去还是旧数字。
+  static PlayerService? active;
 
   StreamSubscription<Duration?>? _durSub;
   StreamSubscription<PlayerState>? _stSub;
@@ -822,6 +838,7 @@ class PlayerService {
       _listenedMs = Duration.zero;
       _lastListenedPos = position;
       _listenedAt = DateTime.now();
+      _listenFlushed = false;
     } else {
       final previous = _lastListenedPos;
       if (previous == null) {
@@ -839,10 +856,54 @@ class PlayerService {
     _listenedArtist = artist;
     _listenedCover = cover;
     _listenedAt ??= DateTime.now();
+    // 播放达标（累计超过最小时长）就立刻落一条：用户常常是「听一首就切走」，
+    // 只靠暂停/切歌那一刻 flush 的话，进程被系统杀掉这一首就白听了。
+    // 一次会话只在这里落一次，剩下的时长留给暂停/切歌时那条（见 [_listenFlushed]）。
+    if (!_listenFlushed &&
+        _listenedMs.inSeconds >= ListeningStatsStore.minRecordSeconds) {
+      _listenFlushed = true;
+      unawaited(_flushListeningStats());
+    }
   }
 
+  /// 当前曲目「已经听过、但还没落盘」的实时事件。
+  ///
+  /// 音乐回忆页拿它把**正在听的这一首**算进战报：累计时长已经超过记录阈值，
+  /// 只是还没等到暂停/切歌那一刻 —— 没有这条，刚听完就点进回忆页看到的是旧账。
+  ListeningEvent? get activeListeningEvent {
+    if (state.pauseListeningHistory) return null;
+    if (_listenedMs.inSeconds < ListeningStatsStore.minRecordSeconds) {
+      return null;
+    }
+    if (_listenedBookId.isEmpty || _listenedTitle.isEmpty) return null;
+    final bookId = _listenedBookId;
+    final rid = state.episode(bookId, state.epIndex)?.rid ?? '';
+    // 与落盘那条同一条口径：只有音乐单曲才进回忆。
+    if (!isReplayMusicItem(
+      bookId: bookId,
+      rid: rid,
+      totalEpisodes: state.totalOf(bookId),
+    )) {
+      return null;
+    }
+    return ListeningEvent(
+      bookId: bookId,
+      title: _listenedTitle,
+      artist: _listenedArtist,
+      cover: _listenedCover,
+      seconds: _listenedMs.inSeconds,
+      atMs: (_listenedAt ?? DateTime.now()).millisecondsSinceEpoch,
+    );
+  }
+
+  /// 把当前累计时长立刻写进账本，返回的 future 在写盘完成后结束。
+  ///
+  /// 对外公开是为了「进音乐回忆页先刷一次」这条路：那个页面构造时拿不到
+  /// 播放器以外的任何入口，只能靠它把这一首还没落盘的时长补上。
+  Future<void> flushListeningStats() => _flushListeningStats();
+
   /// 把累计时长异步落账。所有异常都吞掉，绝不影响播放链路与既有单测。
-  void _flushListeningStats() {
+  Future<void> _flushListeningStats() async {
     // 私密听歌：开关打开时直接清掉待写数据，不落任何统计。
     if (state.pauseListeningHistory) {
       _listenedMs = Duration.zero;
@@ -850,7 +911,7 @@ class PlayerService {
       _listenedAt = null;
       return;
     }
-    if (_listenedMs.inSeconds < 15 ||
+    if (_listenedMs.inSeconds < ListeningStatsStore.minRecordSeconds ||
         _listenedBookId.isEmpty ||
         _listenedTitle.isEmpty) {
       _listenedMs = Duration.zero;
@@ -877,18 +938,16 @@ class PlayerService {
       return;
     }
     try {
-      unawaited(
-        ListeningStatsStore.shared
-            .recordPlay(
-              bookId: bookId,
-              title: title,
-              artist: artist,
-              cover: cover,
-              seconds: seconds,
-              atMs: atMs,
-            )
-            .catchError((Object _) {}),
-      );
+      await ListeningStatsStore.shared
+          .recordPlay(
+            bookId: bookId,
+            title: title,
+            artist: artist,
+            cover: cover,
+            seconds: seconds,
+            atMs: atMs,
+          )
+          .catchError((Object _) {});
     } catch (_) {}
   }
 
@@ -1017,7 +1076,7 @@ class PlayerService {
       if (s.processingState == ProcessingState.completed &&
           !isLoading &&
           lastError == null) {
-        _flushListeningStats();
+        unawaited(_flushListeningStats());
         // 提示片若在加载时拿不到时长、播放中才暴露，这里兜住：不跳下一回，
         // 换一条链路从用户原本的位置重来 —— 全程不需要用户动手。
         final played = _player.duration;
@@ -1111,7 +1170,7 @@ class PlayerService {
       await _applyEffectiveVolume();
     } catch (_) {}
     state.logEvent('外部暂停（通知/线控）');
-    _flushListeningStats();
+    unawaited(_flushListeningStats());
     if (!isLoading && lastError == null) {
       await state.savePlayback(force: true);
     }
@@ -1729,7 +1788,7 @@ class PlayerService {
   }
 
   Future<void> _loadInternal(int gen, {bool autoplay = true}) async {
-    _flushListeningStats();
+    unawaited(_flushListeningStats());
     // 移动网络省流：切歌前按节流窗口重探一次网络类型，确保 qualityOf 用的是
     // 当前链路；超时绝不阻塞装载。同步 qualityOf 语义完全不变。
     if (_lastNetworkRefreshAt == null ||
@@ -2232,7 +2291,7 @@ class PlayerService {
   }
 
   Future<void> pause({bool userInitiated = true}) async {
-    _flushListeningStats();
+    unawaited(_flushListeningStats());
     // 交叉淡化交接途中按暂停：safe complete + 把 isLoading 复位，绝不能卡住。
     _cancelHandoff(
       clearLoading: _handoffCompleter != null,
@@ -2844,7 +2903,7 @@ class PlayerService {
     _preloadBook = state.book(t.bookId);
     _preloadEp = ep;
     _schedulePrefetch();
-    _flushListeningStats();
+    unawaited(_flushListeningStats());
     try {
       await _player.setVolume(effectiveVolume);
     } catch (_) {}
@@ -3075,8 +3134,9 @@ class PlayerService {
   }
 
   Future<void> dispose() async {
-    _flushListeningStats();
+    unawaited(_flushListeningStats());
     _disposed = true;
+    if (identical(active, this)) active = null;
     state.queue.removeListener(_onQueueModeChanged);
     state.removeListener(_onAudioFxStateChanged);
     state.removeListener(_onNetworkPolicyChanged);

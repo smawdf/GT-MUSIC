@@ -70,6 +70,13 @@ class _AllBooksViewState extends State<AllBooksView> {
     _progress.value = p;
   }
 
+  /// 迷你条只要「有当前书」就常驻（暂停也还在），所以判的是 id 非空。
+  ///
+  /// 为什么不用 `!= null`：Shell 把 `_state.bookId` 直接传下来，没在播时它是
+  /// **空串**而不是 null —— 按 null 判会把空串当成「有在播」，没开播也白留
+  /// 50dp 的迷你条高度。
+  bool get _hasActiveTrack => (widget.activeBookId ?? '').isNotEmpty;
+
   @override
   void initState() {
     super.initState();
@@ -89,107 +96,139 @@ class _AllBooksViewState extends State<AllBooksView> {
     final dark = iosIsDark(context);
     final tracking = iosTracking(context);
 
-    return Scaffold(
-      // 二级页是不透明纸面：`LibraryScreen.kt:213` 浅色 0xFFFFFF、深色纯黑。
-      // 让主壳的极光透上来会把正文对比度交给「极光刚好滚到哪」，
-      // docs/ui-design.md 第 3 行就是为这件事立的规矩。
-      backgroundColor: MeiloSkin.page(dark),
-      body: SafeArea(
-        bottom: false,
-        child: CustomScrollView(
-          controller: _scroll,
-          physics: const BouncingScrollPhysics(
-            parent: AlwaysScrollableScrollPhysics(),
-          ),
-          slivers: [
-            SliverPersistentHeader(
-              pinned: true,
-              delegate: _TopBarDelegate(
-                progress: _progress,
-                leading: IconButton(
-                  onPressed: widget.onClose,
-                  tooltip: '返回',
-                  // 44dp 触控区、18dp 图标：返回是点一下就走的东西，做大只会挤掉标题。
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: MeiloSkin.iconButton,
-                    minHeight: MeiloSkin.iconButton,
-                  ),
-                  icon: const Icon(AppIcons.backIos, size: 18),
-                  color: MeiloSkin.text(dark),
-                ),
-                actions: [
-                  Text(
-                    '${widget.books.length} 部',
-                    style: MeiloType.caption1(tracking)
-                        .copyWith(color: MeiloSkin.sub(dark)),
-                  ),
-                ],
-                dark: dark,
-              ),
+    // 画布与全站同源：纯色 / 渐变 / 封面取色三种风格都由 pageDecoration 出一层，
+    // Scaffold 铺透明底；顶栏取画布最顶端的颜色，滚动渐显时无色差。
+    return DecoratedBox(
+      decoration: MeiloSkin.pageDecoration(dark),
+      child: Scaffold(
+        // 二级页是不透明纸面：`LibraryScreen.kt:213` 浅色 0xFFFFFF、深色纯黑。
+        // 让主壳的极光透上来会把正文对比度交给「极光刚好滚到哪」，
+        // docs/ui-design.md 第 3 行就是为这件事立的规矩。
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          bottom: false,
+          child: CustomScrollView(
+            controller: _scroll,
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
             ),
-            const SliverToBoxAdapter(child: IosLargeTitle('全部书目')),
-            if (widget.books.isEmpty)
-              // 这份书目来自首页那次抓取（HomeFeed.cached），失败时是空表。
-              // 什么都不画会留下一整页空白，看起来像卡死。
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: IosEmpty(
-                  icon: AppIcons.bookOpen,
-                  title: '书目还没取回来',
-                  message: '返回后下拉刷新首页再试',
+            slivers: [
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: _TopBarDelegate(
+                  progress: _progress,
+                  leading: IconButton(
+                    onPressed: widget.onClose,
+                    tooltip: '返回',
+                    // 44dp 触控区、18dp 图标：返回是点一下就走的东西，做大只会挤掉标题。
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: MeiloSkin.iconButton,
+                      minHeight: MeiloSkin.iconButton,
+                    ),
+                    icon: const Icon(AppIcons.backIos, size: 18),
+                    color: MeiloSkin.text(dark),
+                  ),
+                  actions: [
+                    Text(
+                      '${widget.books.length} 部',
+                      style: MeiloType.caption1(tracking)
+                          .copyWith(color: MeiloSkin.sub(dark)),
+                    ),
+                  ],
+                  dark: dark,
                 ),
-              )
-            else
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(
-                  IosKit.rowInset,
-                  0,
-                  IosKit.rowInset,
-                  MediaQuery.paddingOf(context).bottom + 24,
-                ),
-                sliver: SliverList(
-                  delegate: SliverChildBuilderDelegate((context, i) {
-                    final book = widget.books[i];
-                    final total = widget.totalOf(book);
-                    return Column(
-                      children: [
-                        IosListRow(
-                          leading: PlayingCoverOverlay(
-                            isActive: widget.activeBookId != null &&
-                                widget.activeBookId == book.id,
-                            playing: widget.playing,
-                            borderRadius: MeiloSkin.radiusRowCover,
-                            child: CoverArt(
-                              url: widget.coverOf(book.id),
-                              size: _rowCover,
-                              radius: MeiloSkin.radiusRowCover,
-                            ),
-                          ),
-                          title: book.title,
-                          // 源站标题动辄两行以上，截到两行行高才是齐的。
-                          titleMaxLines: 2,
-                          subtitle: total > 0
-                              ? '${book.artist} · $total 回'
-                              : book.artist,
-                          onTap: () => widget.onOpenBook(book.id),
-                        ),
-                        if (i != widget.books.length - 1)
-                          Padding(
-                            padding: const EdgeInsets.only(left: _dividerStart),
-                            child: SizedBox(
-                              height: IosKit.hairline,
-                              child: ColoredBox(
-                                color: MeiloSkin.hairline(dark),
+              ),
+              // 大标题随折叠进度淡出、交给顶栏的居中标题：与本地音乐 / 已下载
+              // 两页用同一个组件（IosFadingLargeTitle），淡出斜率不必再各写一遍。
+              SliverToBoxAdapter(
+                child: IosFadingLargeTitle('全部书目', collapse: _progress),
+              ),
+              if (widget.books.isEmpty)
+                // 这份书目来自首页那次抓取（HomeFeed.cached），失败时是空表。
+                // 什么都不画会留下一整页空白，看起来像卡死。
+                //
+                // 空态居中，底下照样得让出常驻底栏：这一页是从首页叠上来的，
+                // 玻璃簇还在，不让就会被压在「书目还没取回来」那句上。
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      bottom: calculateBottomInset(
+                        context,
+                        // 没有 AppState 可读实测值（这一页只拿到 activeBookId），
+                        // 走 calculateBottomInset 内部的首帧回退口径。
+                        hasActiveTrack: _hasActiveTrack,
+                      ),
+                    ),
+                    child: const IosEmpty(
+                      icon: AppIcons.bookOpen,
+                      title: '书目还没取回来',
+                      message: '返回后下拉刷新首页再试',
+                    ),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    IosKit.rowInset,
+                    0,
+                    IosKit.rowInset,
+                    // 常驻底栏（问题 #7）：书目列表最后一行停在迷你条上方。
+                    calculateBottomInset(
+                          context,
+                          // 迷你条只要出现过就常驻（暂停也还在），所以按「有当前书」
+                          // 而不是「正在播放」留出那 50dp。
+                          hasActiveTrack: _hasActiveTrack,
+                        ) +
+                        24,
+                  ),
+                  sliver: SliverList(
+                    delegate: SliverChildBuilderDelegate((context, i) {
+                      final book = widget.books[i];
+                      final total = widget.totalOf(book);
+                      return Column(
+                        children: [
+                          IosListRow(
+                            leading: PlayingCoverOverlay(
+                              isActive:
+                                  widget.activeBookId != null &&
+                                  widget.activeBookId == book.id,
+                              playing: widget.playing,
+                              borderRadius: MeiloSkin.radiusRowCover,
+                              child: CoverArt(
+                                url: widget.coverOf(book.id),
+                                size: _rowCover,
+                                radius: MeiloSkin.radiusRowCover,
                               ),
                             ),
+                            title: book.title,
+                            // 源站标题动辄两行以上，截到两行行高才是齐的。
+                            titleMaxLines: 2,
+                            subtitle: total > 0
+                                ? '${book.artist} · $total 回'
+                                : book.artist,
+                            onTap: () => widget.onOpenBook(book.id),
                           ),
-                      ],
-                    );
-                  }, childCount: widget.books.length),
+                          if (i != widget.books.length - 1)
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                left: _dividerStart,
+                              ),
+                              child: SizedBox(
+                                height: IosKit.hairline,
+                                child: ColoredBox(
+                                  color: MeiloSkin.hairline(dark),
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    }, childCount: widget.books.length),
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -229,6 +268,8 @@ class _TopBarDelegate extends SliverPersistentHeaderDelegate {
         leading: leading,
         actions: actions,
         dark: dark,
+        // 与画布最顶端同色（渐变风格下 = 渐变起点），滚起来不会出现色带。
+        backgroundColor: MeiloSkin.pageTop(dark),
       ),
     );
   }

@@ -86,9 +86,9 @@ enum AccountPlatform {
     qrLogin: true,
   ),
 
-  /// B 站（哔哩哔哩）：听书这边用它的分 P 合集 + 大会员音轨。登录后
-  /// CookieManager 里会写 SESSDATA —— 带上它 playurl 才会回 Hi-Res/杜比
-  /// 音轨（见 bili.dart 的 pickAudioUrl(preferHiRes:)）。
+  /// B 站（哔哩哔哩）：视频与有声合集这边用它的分 P 合集 + 大会员音轨。
+  /// 登录后 CookieManager 里会写 SESSDATA —— 带上它 playurl 才会回
+  /// Hi-Res/杜比音轨（见 bili.dart 的 pickAudioUrl(preferHiRes:)）。
   bili(
     id: 'bili',
     name: '哔哩哔哩',
