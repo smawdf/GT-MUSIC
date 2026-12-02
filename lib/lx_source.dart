@@ -1,0 +1,789 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'lx_sandbox.dart';
+import 'lx_script.dart';
+import 'music_kugou.dart';
+import 'music_kuwo.dart';
+import 'music_netease.dart';
+import 'music_platform.dart';
+import 'music_qq.dart';
+import 'music_quality.dart';
+import 'source.dart';
+
+/// ─────────────────────────────────────────────────────────────────────────────
+/// LX 社区脚本挂到调度器上的那一层。
+///
+/// 分工：
+///   - [LxSandbox] 负责「一条脚本跑起来、把直链要出来」；
+///   - [LxSourceHub] 负责「哪条脚本先试、档位怎么退、错误怎么翻译成调度器
+///     认得的种类」。
+///
+/// 为什么是「每个平台一条链路」而不是「每条脚本一条链路」：
+/// [SourceRouter] 的 specs 在构造时就定死，而脚本是用户在设置页随时导入/删除
+/// 的。若一条脚本一条链路，导入新脚本就得重建路由器 —— 而播放器、下载器都
+/// 攥着同一个实例（重建等于三份缓存三份权重，见 main.dart 的注释）。按平台
+/// 聚合之后，specs 固定三条，脚本表变了只影响这三条内部怎么轮。
+///
+/// 代价是权重按平台记、不按脚本记：一条脚本坏、另一条好，这一组仍然算成功。
+/// 可以接受 —— 组内本来就逐条试，坏的那条每次先失败再被跳过，用户看到的
+/// 结果（歌能放）是对的。
+/// ─────────────────────────────────────────────────────────────────────────────
+
+/// LX 平台代号 → GT 的音乐平台。LX 还有 git / local，那两个不是曲库平台，
+/// 不接。
+///
+/// kw / mg 是 2026-11-06 补的：脚本侧一共 12 份，11 份声明 kw、10 份声明 mg
+/// （实测见 docs/audio-sources.md）。此前只接 wy/tx/kg，于是酷我的歌被听书那
+/// 七条链路抢走（只能拿 128K），咪咕的歌干脆没人接 —— 脚本明明会，GT 不问。
+/// 接进来之后，同一份脚本按曲目来源分别问 kw / mg / wy / tx / kg，这才是
+/// 「脚本内部的多源」在 GT 这边的落点。
+///
+/// mg 目前还不会有歌走过来（咪咕侧只有检索行，没有可播曲目），这条 spec 先
+/// 接上，等咪咕链路补齐自动生效。
+const Map<String, MusicPlatform> kLxPlatforms = <String, MusicPlatform>{
+  'wy': MusicPlatform.netease,
+  'tx': MusicPlatform.qq,
+  'kg': MusicPlatform.kugou,
+  'kw': MusicPlatform.kuwo,
+  'mg': MusicPlatform.migu,
+};
+
+/// 一条脚本挂了之后安静多久。比 [SourceRouter.networkCooldown] 长：
+/// 初始化失败通常是脚本本身写坏了，二十秒重试一次纯属浪费。
+const Duration kLxScriptCooldown = Duration(minutes: 2);
+
+/// 一条脚本的试跑结果（见 [LxSourceHub.probe]）。
+///
+/// 「试跑」= 起沙箱、等它上报能力表，但不要直链。导入之后立刻跑一次，用户就能
+/// 在行上看到「这条脚本到底能给到哪一档」，而不是等播到某首歌才发现它不支持。
+final class LxScriptProbe {
+  const LxScriptProbe.ready(this.capabilities) : error = null;
+
+  const LxScriptProbe.broken(this.error)
+    : capabilities = const <String, LxSourceCapability>{};
+
+  /// 脚本自报的能力表（LX 平台代号 → 能力）。失败时是空表。
+  final Map<String, LxSourceCapability> capabilities;
+
+  /// 跑不起来的原因（成功时为 null）。
+  final String? error;
+
+  bool get isReady => error == null;
+
+  /// 一行话，写进脚本行的副标题：它在这个 App 里实际能给到哪些平台、哪一档。
+  ///
+  /// 只报这个 App 会去要的档：脚本声明的 atmos / atmos_plus 是 LX 侧才认的音质，
+  /// GT 的档位表里没有，写出来只会让人以为自己能听全景声。
+  String get summary {
+    final why = error;
+    if (why != null) return '跑不起来：${_oneLine(why)}';
+    if (capabilities.isEmpty) return '没声明任何平台';
+    final parts = <String>[];
+    for (final entry in kLxPlatforms.entries) {
+      final cap = capabilities[entry.key];
+      if (cap == null || !cap.canMusicUrl) continue;
+      final served = <MusicQuality>[
+        for (final tier in MusicQuality.tiersOf(entry.value).reversed)
+          if (cap.qualitys.contains(tier.id)) tier,
+      ];
+      if (served.isNotEmpty) {
+        parts.add('${entry.key} 最高 ${served.first.label}');
+      } else if (cap.qualitys.isNotEmpty) {
+        parts.add('${entry.key} 只报 ${cap.qualitys.join('/')}');
+      } else {
+        parts.add('${entry.key} 不报档位');
+      }
+    }
+    if (parts.isNotEmpty) return parts.join(' · ');
+    final declared = <String>[
+      for (final entry in capabilities.entries)
+        if (entry.value.canMusicUrl) entry.key,
+    ];
+    if (declared.isEmpty) return '没声明取链动作';
+    return '声明的 ${declared.join('/')} 本 App 没有对应平台';
+  }
+
+  /// 引擎抛回来的错误常带着几十行 JS 调用栈（fish_music 那类脚本一炸就是
+  /// 两百多行）。行副标题只有一行高，整段贴上去会把整个列表挤成一堵墙，
+  /// 所以只留第一行，再按 80 字截断 —— 完整原因仍然在容器（[LxSourceHub]）
+  /// 的 errorOf 里，需要看细节的地方还能拿到。
+  static String _oneLine(String raw) {
+    final first = raw.split('\n').first.trim();
+    final text = first.isEmpty ? raw.trim() : first;
+    return text.length <= 80 ? text : '${text.substring(0, 80)}…';
+  }
+}
+
+/// 「测试音源」里一条脚本的一次试取结果。
+///
+/// 与 [LxScriptProbe] 的分工：probe 只回答「这条脚本声明能干什么」，不发歌；
+/// 这里拿一首具体的歌问它要直链，答的是「现在能不能给、给了哪一档、花了多久」。
+final class LxScriptTest {
+  const LxScriptTest.ok({
+    required String this.url,
+    required this.served,
+    required this.elapsed,
+    this.bytes,
+    this.format,
+    this.mismatch,
+  }) : error = null;
+
+  const LxScriptTest.failed(this.error, this.elapsed)
+    : url = null,
+      served = null,
+      bytes = null,
+      format = null,
+      mismatch = null;
+
+  /// 拿到的直链。失败时为 null。
+  final String? url;
+
+  /// 宿主按脚本回报的 data.type 折算出来的档位（认不出就回请求档）。
+  final MusicQuality? served;
+
+  /// 失败原因（一行）。成功时为 null。
+  final String? error;
+
+  final Duration elapsed;
+
+  /// 直链的真实体积（探测不到为 null）。
+  final int? bytes;
+
+  /// 回包容器（flac / mp3 / m4a），认不出为 null。
+  final String? format;
+
+  /// 「要的档位和回包实际内容不一致」或「体积小得不像一首歌」的说明；
+  /// 一致、或回包认不出（探测失败）时为 null。
+  final String? mismatch;
+
+  /// 只有拿到链、而且回包内容配得上请求的档位，才算这条脚本现在能用。
+  /// 以前只看「有没有 url」——于是「要 flac 回 1.6MB AAC」的脚本也会打勾。
+  bool get ok => url != null && url!.isNotEmpty && mismatch == null;
+}
+
+/// 一条脚本的「检查更新」结论：有没有新版本、从哪儿下。
+final class LxScriptUpdate {
+  const LxScriptUpdate({
+    required this.script,
+    this.updateUrl,
+    this.log,
+    this.error,
+  });
+
+  final LxScript script;
+
+  /// 新脚本的下载地址（脚本 checkUpdate 给的）；没有更新时为 null。
+  final String? updateUrl;
+
+  /// 脚本给的更新提示文案（可能是"版本: v27"之类）。
+  final String? log;
+
+  /// 检查失败的原因（成功时为 null）。
+  final String? error;
+
+  bool get hasUpdate =>
+      error == null && updateUrl != null && updateUrl!.isNotEmpty;
+}
+
+/// 把 LX 脚本变成三条可调度的链路。
+final class LxSourceHub {
+  LxSourceHub({
+    List<LxScript> scripts = const <LxScript>[],
+    LxEngineFactory? engineFactory,
+    this.fetch,
+    this.preload,
+    this.mediaProbe,
+    this.attemptTimeout = const Duration(seconds: 6),
+  }) : _scripts = List<LxScript>.of(scripts),
+       _engineFactory = engineFactory ?? QuickJsLxEngine.create;
+
+  /// 单条脚本、单个档位最多等多久。比沙箱默认的 15s 短：调度器是「试错式」
+  /// 的，一条链路慢到 15s 还不如立刻换下一条。
+  final Duration attemptTimeout;
+
+  final LxEngineFactory _engineFactory;
+
+  /// 脚本要的 HTTP 从哪儿出。null = 用 dart:io 的默认实现（单测注入假的）。
+  final LxFetcher? fetch;
+
+  /// 预载脚本原文。null = 从 assets 里读（单测注入占位串，省掉真文件 IO）。
+  final String? preload;
+
+  /// 测试注入：直接给「这条直链的回包是什么」。null = 真去探前 16KB。
+  final Future<MediaProbe?> Function(String url)? mediaProbe;
+
+  List<LxScript> _scripts;
+
+  /// 脚本 id → 跑起来的沙箱。惰性创建：没人放歌就不该有 QuickJS 堆。
+  final Map<String, Future<LxSandbox>> _sandboxes =
+      <String, Future<LxSandbox>>{};
+
+  /// 脚本 id → 它自报的能力表（init 之后才有）。缺 = 还没跑起来过。
+  final Map<String, Map<String, LxSourceCapability>> _known =
+      <String, Map<String, LxSourceCapability>>{};
+
+  /// 脚本 id → 冷却到什么时候（只在失败后用）。
+  final Map<String, DateTime> _badUntil = <String, DateTime>{};
+
+  /// 平台 → 上一次真正给出直链的脚本 id。下一首同平台先问它，
+  /// 不再从 12 条脚本从头扫一遍。
+  final Map<String, String> _lastGood = <String, String>{};
+
+  /// 脚本 id → 最后一次错误（设置页排错用）。
+  final Map<String, String> _lastError = <String, String>{};
+
+  /// 脚本 id → 最近一次「测试音源」的完整结论（含回包体积/容器/档位不符）。
+  /// 播放路径上的真失败不写这里 —— 这里是「试过一首歌」的证据，不是统计。
+  final Map<String, LxScriptTest> _health = <String, LxScriptTest>{};
+
+  bool _disposed = false;
+
+  /// 当前脚本表（含关掉的）。设置页读它画列表。
+  List<LxScript> get scripts => List<LxScript>.unmodifiable(_scripts);
+
+  /// 已经跑起来过的脚本 id → 它自报的能力表。设置页拿它把「上次试跑的结果」
+  /// 捡回来，不必为了显示一句话再起一遍沙箱。
+  Map<String, Map<String, LxSourceCapability>> get known =>
+      <String, Map<String, LxSourceCapability>>{
+        for (final entry in _known.entries)
+          entry.key: Map<String, LxSourceCapability>.unmodifiable(entry.value),
+      };
+
+  /// 「主用」脚本：ikun / 聆澜（付费）。它们排在其他脚本前面，避免先被
+  /// 免费/失效脚本的 404 或风控吃掉一轮请求；顺序仍是稳定排序。
+  static bool _primary(LxScript s) =>
+      s.name.contains('ikun') || s.name.contains('聆澜');
+
+  List<LxScript> get _enabled {
+    final list = <LxScript>[
+      for (final s in _scripts)
+        if (s.enabled) s,
+    ];
+    final primary = <LxScript>[
+      for (final s in list)
+        if (_primary(s)) s,
+    ];
+    final rest = <LxScript>[
+      for (final s in list)
+        if (!_primary(s)) s,
+    ];
+    return <LxScript>[...primary, ...rest];
+  }
+
+  /// 换一份脚本表。被删掉或内容变了的脚本，沙箱当场释放 —— 否则用户以为
+  /// 换成了新版，跑的还是老代码。
+  void setScripts(List<LxScript> next) {
+    final before = <String, String>{for (final s in _scripts) s.id: s.raw};
+    final after = <String, String>{for (final s in next) s.id: s.raw};
+    for (final entry in before.entries) {
+      // 内容变了或被移出列表：沙箱当场释放；只改 enabled 保留既有沙箱，
+      // 避免用户在设置页来回开关时反复冷启 QuickJS（原测试契约）。
+      if (after[entry.key] != null && after[entry.key] == entry.value) continue;
+      _drop(entry.key);
+    }
+    // 关掉的脚本同样释放沙箱，没理由留着 QuickJS 堆直到 App 退出。
+    // 但用户频繁关/开同一条脚本时会反复冷启（原测试契约是「只改开关不重开」），
+    // 所以只释放「被移出列表」的；禁用状态由 _enabled 过滤，不占播放路径。
+    // 顺序是用户的明示指令；重排后旧的主用缓存不该继续压过新顺序。
+    final reordered = before.keys.length == next.length &&
+        before.keys.toList().where((id) => after.containsKey(id)).toList() !=
+            next.map((s) => s.id).toList();
+    if (reordered) _lastGood.clear();
+    _scripts = List<LxScript>.of(next);
+  }
+
+  /// 三条链路。id 不含脚本身份（脚本表会变），所以权重按平台累积。
+  late final List<SourceSpec> specs = <SourceSpec>[
+    for (final entry in kLxPlatforms.entries) _specFor(entry.key, entry.value),
+  ];
+
+  SourceSpec _specFor(String lxSource, MusicPlatform platform) => SourceSpec(
+    id: '$kLxSpecPrefix$lxSource',
+    platform: platform.label,
+    name: '社区脚本',
+    desc: 'LX 音源脚本（用户导入，逐条试）',
+    // 用户亲手导入并启用的脚本，明示优先级压过学习出来的权重，
+    // 理由见 SourceSpec.priority。
+    priority: 10,
+    seed: 20,
+    accepts: (rid) => rid.startsWith(platform.ridPrefix) && declares(lxSource),
+    fetch: (rid) async {
+      final got = await musicUrl(lxSource: lxSource, rid: rid);
+      return got.url;
+    },
+    fetchQuality: (rid, quality) =>
+        musicUrl(lxSource: lxSource, rid: rid, quality: quality),
+    // 只要这一档（跨平台换源用，见 SourceSpec.fetchExact）。
+    fetchExact: (rid, quality) =>
+        musicUrl(lxSource: lxSource, rid: rid, quality: quality, exact: true),
+  );
+
+  /// 有没有「还愿意干这个平台」的脚本。
+  ///
+  /// 三态：还没跑起来过（不知道）→ 给它机会；跑起来了且声明了 → true；
+  /// 跑起来了但没声明，或正处在失败冷却里 → 那个脚本不算。全部脚本都不算
+  /// 就返回 false，[SourceSpec.accepts] 会把这条链路整个跳过 —— 不跳过的
+  /// 话，每首 qq 歌都要白花一次「脚本不支持 tx」的往返，还要在权重里记一笔。
+  bool declares(String lxSource) {
+    final list = _enabled;
+    if (list.isEmpty) return false;
+    final now = DateTime.now();
+    for (final script in list) {
+      final until = _badUntil[script.id];
+      if (until != null && until.isAfter(now)) continue;
+      final caps = _known[script.id];
+      if (caps == null) return true;
+      if (caps[lxSource]?.canMusicUrl == true) return true;
+    }
+    return false;
+  }
+
+  /// 取直链。[quality] 为 null = 按该平台最高档要（播放器不给档位时）。
+  ///
+  /// 退档顺序是「档位优先」：先问遍所有脚本要母带，全都不给才问 flac。
+  /// 反过来（脚本优先）会在一条只支持 128k 的脚本上直接交出 128k，
+  /// 而用户选的是无损 —— 那是错的。
+  Future<SourceLink> musicUrl({
+    required String lxSource,
+    required String rid,
+    MusicQuality? quality,
+    bool exact = false,
+  }) async {
+    if (_disposed) {
+      throw const SourceException('LX 音源已释放', kind: SourceErrorKind.network);
+    }
+    final platform = kLxPlatforms[lxSource];
+    if (platform == null) {
+      throw SourceException('LX 平台 $lxSource 没有对应的 GT 平台');
+    }
+    final info = _infoOf(lxSource, rid);
+    if (info == null) {
+      throw SourceException(
+        '不是 $lxSource 的曲目标识：$rid',
+        kind: SourceErrorKind.invalidUrl,
+      );
+    }
+    // 没带档位（老调用方 / 听书式入口）也要走完整降级阶梯：只问最高档会让
+    // 只支持 128K 的脚本一开口就失败，明明能播的歌却报「没有可用音源」。
+    final tiers = MusicQuality.ladderFor(
+      platform,
+      quality ?? MusicQuality.highestOf(platform),
+      exact: exact && quality != null,
+    );
+    final errors = <String>[];
+    // 上次成功的脚本排第一，其余保持原顺序；同一平台连播时至少省掉一轮
+    // 前 N 条脚本的失败等待（第一首仍要按原顺序探）。
+    final enabled = _enabled;
+    final goodId = _lastGood[lxSource];
+    final ordered = <LxScript>[
+      ...enabled.where((s) => s.id == goodId),
+      ...enabled.where((s) => s.id != goodId),
+    ];
+    for (final tier in tiers) {
+      for (final script in ordered) {
+        if (!_maybeSupports(script, lxSource, tier)) continue;
+        try {
+          final got = await _ask(
+            script,
+            lxSource: lxSource,
+            tier: tier,
+            info: info,
+          );
+          _lastGood[lxSource] = script.id;
+          return SourceLink(
+            got.url,
+            quality: _served(platform, got.type, tier),
+          );
+        } on Object catch (error) {
+          errors.add('${script.name}: $error');
+        }
+      }
+    }
+    throw SourceException(
+      errors.isEmpty ? '没有启用的脚本支持 $lxSource' : 'LX 脚本都没给：${errors.join('；')}',
+      kind: SourceErrorKind.parse,
+    );
+  }
+
+  /// 启用的脚本合起来，在这个平台上真能给的档位（从高到低）。
+  ///
+  /// 设置页「测试音源」拿它摆档位、定默认值：脚本多半不声明母带，默认母带
+  /// 会把每条都撞成「脚本不支持这一档」，测了等于没测。还没试跑过的脚本不
+  /// 算在内 —— 那时 [probe] 还没跑，能力表本来就是空的。
+  List<MusicQuality> tiersFor(String lxSource) {
+    final platform = kLxPlatforms[lxSource];
+    if (platform == null) return const <MusicQuality>[];
+    final declared = declaredTiersFor(lxSource);
+    if (declared.isEmpty) {
+      return MusicQuality.tiersOf(platform).reversed.toList();
+    }
+    return declared;
+  }
+
+  /// 已试跑过的脚本在这个平台上声明的档位（从高到低）；一条都还没跑过就是空。
+  ///
+  /// 和 [tiersFor] 的区别：[tiersFor] 空的时候会回平台全档，用来摆下拉列表；
+  /// 这里只说实话——脚本没表态就返回空，调用方据此回平台默认档而不是最高档。
+  List<MusicQuality> declaredTiersFor(String lxSource) {
+    final platform = kLxPlatforms[lxSource];
+    if (platform == null) return const <MusicQuality>[];
+    final got = <MusicQuality>{};
+    for (final script in _enabled) {
+      final cap = _known[script.id]?[lxSource];
+      if (cap == null || !cap.canMusicUrl) continue;
+      for (final id in cap.qualitys) {
+        final tier = MusicQuality.tryOf(id);
+        if (tier != null) got.add(tier);
+      }
+    }
+    if (got.isEmpty) return const <MusicQuality>[];
+    // 枚举本身按高→低声明，index 升序就是档位从高到低。
+    return got.toList()..sort((a, b) => a.index.compareTo(b.index));
+  }
+
+  /// 试跑一条脚本：起沙箱、等能力表，不要直链。
+  ///
+  /// 成功时沙箱留在缓存里 —— 第一次真的播这个平台的歌就不用再冷启一次 QuickJS；
+  /// 失败时走同一套冷却，于是写坏的脚本不会在播放路径上再撞一遍（那时用户正在等）。
+  /// 调用方要保证 [scripts] 已经是最新的：内容变了的脚本由 [setScripts] 释放老沙箱。
+  Future<LxScriptProbe> probe(LxScript script) async {
+    if (_disposed) return const LxScriptProbe.broken('音源已释放');
+    try {
+      final box = await _sandboxFor(script);
+      _known[script.id] = box.capabilities;
+      return LxScriptProbe.ready(box.capabilities);
+    } on Object {
+      // _sandboxFor 已经把原文记进 _lastError；这里再包一层 SourceException
+      // 只会让行上多出两句一样的话。
+      return LxScriptProbe.broken(_plainError(_lastError[script.id] ?? '没跑起来'));
+    }
+  }
+
+  /// 检查一条脚本有没有更新（脚本自带的 checkUpdate 在 init 时就会跑）。
+  ///
+  /// 只负责把 updateUrl 取回来，下不下载、装不装由设置页决定；失败写进 error，不抛。
+  Future<LxScriptUpdate> checkUpdate(LxScript script) async {
+    try {
+      final wasCached = _sandboxes.containsKey(script.id);
+      var box = await _sandboxFor(script);
+      var url = box.updateUrl;
+      if (url == null || url.isEmpty) {
+        url = await box.waitUpdateUrl(const Duration(seconds: 4));
+      }
+      // 老沙箱的 checkUpdate 早跑过了。用户明确点「检查更新」时要重新问一次，
+      // 但不能为此关掉正在播放用的沙箱：先尝试读同一只沙箱里的 updateLog，
+      // 仍没拿到就重开；重开会释放旧实例，新沙箱就绪前不影响已给出的直链。
+      if ((url == null || url.isEmpty) && wasCached) {
+        _drop(script.id);
+        box = await _sandboxFor(script);
+        url =
+            box.updateUrl ??
+            await box.waitUpdateUrl(const Duration(seconds: 4));
+      }
+      return LxScriptUpdate(
+        script: script,
+        updateUrl: (url != null && url.isNotEmpty) ? url : null,
+        log: box.updateLog,
+      );
+    } on Object catch (error) {
+      return LxScriptUpdate(script: script, error: _plainError('$error'));
+    }
+  }
+
+  /// 下载 updateUrl 指向的脚本正文（纯文本 JS）。设置页拿到后 [LxScript.parse]
+  /// → 校验同一条（name+author 的 id 不变）→ 写回脚本表。
+  Future<String> downloadScript(String url) async {
+    HttpClient? ownedClient;
+    final fetcher = fetch ?? createLxFetcher(client: ownedClient = HttpClient());
+    try {
+      final resp = await fetcher(
+        LxHttpRequest(
+          url: url,
+          method: 'get',
+          timeout: const Duration(seconds: 20),
+        ),
+      );
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw SourceException(
+          '下载更新失败：HTTP ${resp.statusCode}',
+          kind: SourceErrorKind.network,
+        );
+      }
+      final body = resp.body;
+      if (body.trim().isEmpty) {
+        throw const SourceException(
+          '下载到的更新是空的',
+          kind: SourceErrorKind.parse,
+        );
+      }
+      return body;
+    } finally {
+      ownedClient?.close(force: true);
+    }
+  }
+
+  /// 单条脚本、单个档位试取一次直链 —— 设置页「测试音源」用。
+  ///
+  /// 与 [musicUrl] 的差别：不换脚本、不套档位阶梯，只回答「这条脚本、这一档、
+  /// 这首歌，现在给不给链、用了多久」。失败**不写冷却**：用户可能只是拿一首
+  /// 冷门歌试，不该因此把整条脚本判死（冷却只该由播放路径上的真失败触发）。
+  Future<LxScriptTest> testScript(
+    LxScript script, {
+    required String lxSource,
+    required String rid,
+    required MusicQuality quality,
+    String? name,
+    String? singer,
+    int? seconds,
+  }) async {
+    final platform = kLxPlatforms[lxSource];
+    final info = _infoOf(
+      lxSource,
+      rid,
+      name: name,
+      singer: singer,
+      seconds: seconds,
+    );
+    if (platform == null || info == null) {
+      return LxScriptTest.failed('不是 $lxSource 的曲目标识：$rid', Duration.zero);
+    }
+    final watch = Stopwatch()..start();
+    try {
+      final got = await _ask(
+        script,
+        lxSource: lxSource,
+        tier: quality,
+        info: info,
+      );
+      // 光有 url 不算数：脚本自报的 data.type 常常是假的（要 flac 回 48k AAC
+      // 的有的是）。真拿一次前 16KB 看看容器/位深，和请求的档位对不上就判
+      // 不健康 —— 设置页据此提前把这条脚本灰掉，不用等播放时才发现。
+      int? bytes;
+      String? format;
+      String? mismatch;
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 5);
+      try {
+        final probe = mediaProbe != null
+            ? await mediaProbe!(got.url)
+            : await SourceRouter.probeMedia(
+                client,
+                got.url,
+                timeout: const Duration(seconds: 4),
+              );
+        if (probe != null) {
+          bytes = probe.bytes;
+          format = probe.format;
+          mismatch = describeTierMismatch(quality, probe);
+          if (mismatch == null &&
+              bytes != null &&
+              bytes < SourceRouter.minMediaBytes) {
+            mismatch = '回包只有 ${(bytes / 1024).round()}KB，不像一首歌';
+          }
+        }
+      } finally {
+        client.close(force: true);
+      }
+      watch.stop();
+      final result = LxScriptTest.ok(
+        url: got.url,
+        served: _served(platform, got.type, quality),
+        elapsed: watch.elapsed,
+        bytes: bytes,
+        format: format,
+        mismatch: mismatch,
+      );
+      _health[script.id] = result;
+      return result;
+    } on Object catch (error) {
+      watch.stop();
+      final why = error is SourceException ? error.message : '$error';
+      final result = LxScriptTest.failed(_plainError(why), watch.elapsed);
+      _health[script.id] = result;
+      return result;
+    }
+  }
+
+  /// 把 LxScriptError(init): xxx 剥成 xxx：行上只放人话，类型前缀留给日志。
+  static String _plainError(String raw) {
+    final match = RegExp(r'^LxScriptError\([a-z]+\): ').firstMatch(raw);
+    return match == null ? raw : raw.substring(match.end);
+  }
+
+  // ── 内部 ──────────────────────────────────────────────────────────────────
+
+  /// 已知能力表的脚本先筛一遍；没跑起来过的（能力未知）一律给机会。
+  bool _maybeSupports(LxScript script, String lxSource, MusicQuality tier) {
+    final until = _badUntil[script.id];
+    if (until != null && until.isAfter(DateTime.now())) return false;
+    final caps = _known[script.id];
+    if (caps == null) return true;
+    final cap = caps[lxSource];
+    if (cap == null || !cap.canMusicUrl) return false;
+    if (cap.qualitys.isEmpty) return true;
+    return cap.qualitys.contains(tier.id);
+  }
+
+  Future<({String url, String type})> _ask(
+    LxScript script, {
+    required String lxSource,
+    required MusicQuality tier,
+    required Map<String, Object?> info,
+  }) async {
+    final sandbox = await _sandboxFor(script);
+    final got = await sandbox.musicUrl(
+      source: lxSource,
+      quality: tier.id,
+      info: info,
+      timeout: attemptTimeout,
+    );
+    _known[script.id] = sandbox.capabilities;
+    return got;
+  }
+
+  Future<LxSandbox> _sandboxFor(LxScript script) async {
+    final cached = _sandboxes[script.id];
+    if (cached != null) return cached;
+    final task = LxSandbox.create(
+      script: script,
+      fetch: fetch,
+      preload: preload,
+      engineFactory: _engineFactory,
+    );
+    _sandboxes[script.id] = task;
+    try {
+      final box = await task;
+      if (!identical(_sandboxes[script.id], task)) {
+        // 初始化期间被 setScripts/dispose 换掉或 drop 了：这个沙箱已经过期，
+        // 不能把它的能力表写回新条目，也不能把它当成可用实例交出去。
+        box.dispose();
+        throw const LxScriptError('沙箱已释放', kind: LxErrorKind.closed);
+      }
+      _known[script.id] = box.capabilities;
+      _lastError.remove(script.id);
+      return box;
+    } on Object catch (error) {
+      // 只清理自己那一轮；新沙箱可能已经在初始化中，不能被旧失败连坐。
+      if (identical(_sandboxes[script.id], task)) {
+        _sandboxes.remove(script.id);
+        _badUntil[script.id] = DateTime.now().add(kLxScriptCooldown);
+        _lastError[script.id] = '$error';
+      }
+      throw SourceException(
+        '脚本《${script.name}》没跑起来：$error',
+        kind: SourceErrorKind.network,
+      );
+    }
+  }
+
+  void _drop(String scriptId) {
+    final pending = _sandboxes.remove(scriptId);
+    _known.remove(scriptId);
+    _badUntil.remove(scriptId);
+    _lastError.remove(scriptId);
+    _health.remove(scriptId);
+    if (pending == null) return;
+    unawaited(
+      pending.then<void>((box) => box.dispose(), onError: (Object _) {}),
+    );
+  }
+
+  /// 脚本最后一次失败的原文（没失败过返回 null）。
+  String? errorOf(String scriptId) => _lastError[scriptId];
+
+  /// 脚本最近一次「测试音源」的结论（没测过返回 null）。
+  LxScriptTest? healthOf(String scriptId) => _health[scriptId];
+
+  /// 曲目标识 → 脚本要的 musicInfo。
+  ///
+  /// 只填「一定对」的字段：id / hash / songmid，QQ 还带歌名歌手时长（那本来
+  /// 就装在 rid 里）。歌名歌手对 wy / kg 拿不到 —— 它们在 state 里，而
+  /// [SourceSpec] 只收 rid。社区脚本里「拿 id 直接换链」的是绝大多数，
+  /// 少数要歌名搜索的会自己报错，用户能看出是哪条脚本不给。
+  Map<String, Object?>? _infoOf(
+    String lxSource,
+    String rid, {
+    String? name,
+    String? singer,
+    int? seconds,
+  }) {
+    // 歌名/歌手/时长拿到就填：一部分脚本靠它们去站内搜（只认 id 的脚本
+    // 不看这几个字段，多给不会坏）。
+    final extra = <String, Object?>{
+      if (name != null && name.isNotEmpty) 'name': name,
+      if (singer != null && singer.isNotEmpty) 'singer': singer,
+      if (singer != null && singer.isNotEmpty) 'artist': singer,
+      if (seconds != null && seconds > 0) 'interval': seconds.toString(),
+    };
+    switch (lxSource) {
+      case 'wy':
+        final id = neteaseIdOf(rid);
+        if (id == null) return null;
+        return <String, Object?>{'musicId': id, 'songmid': id, ...extra};
+      case 'tx':
+        final track = qqTrackOf(rid);
+        if (track == null) return null;
+        return <String, Object?>{
+          'songmid': track.mid,
+          'musicId': track.mid,
+          'name': track.name,
+          'singer': track.artist,
+          'interval': track.seconds,
+        };
+      case 'kg':
+        final hash = kugouHashOf(rid);
+        if (hash == null) return null;
+        return <String, Object?>{'hash': hash, 'songmid': hash, ...extra};
+      // 酷我：脚本那边只认一个数字。实测 ikun 音源是
+      // `musicInfo.hash ?? musicInfo.songmid` 直接拼进 body 的 musicId，
+      // 所以三个字段填同一个数字最保险（多余的字段脚本不看）。
+      case 'kw':
+        final id = kuwoIdOf(rid);
+        if (id == null) return null;
+        return <String, Object?>{
+          'songmid': id,
+          'musicId': id,
+          'hash': id,
+          ...extra,
+        };
+      // 咪咕：rid 形态 `mg:<contentId>` 或 `mg:<contentId>:<copyrightId>`。
+      // 脚本侧（LX 的 mg 实现）同样只读 songmid/hash 一个值，给 contentId。
+      case 'mg':
+        final body = rid.startsWith(MusicPlatform.migu.ridPrefix)
+            ? rid.substring(MusicPlatform.migu.ridPrefix.length)
+            : rid;
+        final id = body.split(':').first;
+        if (id.isEmpty) return null;
+        return <String, Object?>{
+          'songmid': id,
+          'musicId': id,
+          'hash': id,
+          ...extra,
+        };
+      default:
+        return null;
+    }
+  }
+
+  /// 脚本自报的档位 → GT 的档位。认不出（例如 atmos）就按请求档算 ——
+  /// 与网易云那边「未知回落请求档」一致，宁可少说也不谎报更高。
+  MusicQuality _served(
+    MusicPlatform platform,
+    String type,
+    MusicQuality asked,
+  ) {
+    final got = MusicQuality.tryOf(type.trim());
+    if (got == null) return asked;
+    return MusicQuality.tiersOf(platform).contains(got) ? got : asked;
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    for (final key in _sandboxes.keys.toList()) {
+      _drop(key);
+    }
+    _scripts = const <LxScript>[];
+  }
+}

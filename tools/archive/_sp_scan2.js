@@ -1,0 +1,1 @@
+(() => { try { window.api.library.scan(); return 'scan kicked'; } catch (e) { return 'err ' + e.message; } })()

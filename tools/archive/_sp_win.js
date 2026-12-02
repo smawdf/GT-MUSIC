@@ -1,0 +1,1 @@
+(() => { const k = Object.keys(window.api); return JSON.stringify(k.filter(x => /win|full|app|theme|state/i.test(x))); })()

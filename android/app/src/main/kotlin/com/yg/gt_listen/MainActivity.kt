@@ -1,0 +1,864 @@
+package com.yg.gt_listen
+
+import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.database.Cursor
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.provider.MediaStore
+import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
+import android.widget.Toast
+import com.ryanheise.audioservice.AudioServiceActivity
+import io.flutter.embedding.engine.FlutterEngine
+import android.net.Uri as AndroidUri
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
+
+// 媒体会话要求宿主 Activity 继承 AudioServiceActivity（而非 FlutterActivity）：
+// 它把同一个 FlutterEngine 共享给 AudioService，通知点击、媒体键、耳机线控
+// 才能回到正在跑的播放器，而不是另起一个空引擎。
+class MainActivity : AudioServiceActivity() {
+    private val liquidSfx = LiquidSoundEngine()
+
+    // 原生音效实例按 audio session id 复用。越界/设备异常一律吞掉，绝不让
+    // 音效设置把播放页带崩。Equalizer 与 LoudnessEnhancer 在 onDestroy 释放。
+    private var audioFxSessionId = 0
+    private var equalizer: Equalizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+
+    // 系统媒体音量：播放页那条音量条读写 STREAM_MUSIC，实体音量键的变化再推回
+    // Flutter，两边双向同步。
+    private val audioManager: AudioManager by lazy {
+        getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+
+    // EventChannel 的出口：有监听者时才有值可推。onCancel / onDestroy 把它置空
+    // 并注销 receiver，避免 Flutter 侧已经不要了、系统广播还挂在 Activity 上。
+    private var volumeSink: EventChannel.EventSink? = null
+    private var volumeReceiverRegistered = false
+
+    // 音频输出设备：EventChannel 的出口 + AudioDeviceCallback 的注册状态。
+    // onCancel / onDestroy 里必须注销 callback，否则 Activity 销毁后系统还
+    // 握着这份 Dart 侧监听器。
+    private var audioOutputSink: EventChannel.EventSink? = null
+    private var audioDeviceCallbackRegistered = false
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) {
+            pushAudioOutputDevices()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
+            pushAudioOutputDevices()
+        }
+    }
+
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            when (action) {
+                // 媒体音量变化。广播本身不带值（各 ROM 的 extra 也不统一），
+                // 收到就回读一次当前档位。
+                VOLUME_CHANGED_ACTION -> pushMediaVolume()
+                // 「任意 stream 的音量变了」这条会连铃声/通话音量一起发：只听
+                // 媒体流，别的 stream 不该动播放页那条轨道。
+                STREAM_VOLUME_CHANGED_ACTION -> {
+                    val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
+                    if (stream == AudioManager.STREAM_MUSIC) pushMediaVolume()
+                }
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // 必须早于 AudioService 第一次建通知通道：Android 的 NotificationChannel
+        // 只在首次创建时确定 importance，之后应用再传不同等级一律无效。
+        MiuiIsland.ensureMediaChannel(applicationContext)
+        super.onCreate(savedInstanceState)
+        requestNotificationPermission()
+        requestAudioReadPermissionIfNeeded()
+    }
+
+    private fun audioReadPermission(): String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
+    private fun hasAudioReadPermission(): Boolean = try {
+        checkSelfPermission(audioReadPermission()) == PackageManager.PERMISSION_GRANTED
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun requestAudioReadPermissionIfNeeded() {
+        if (hasAudioReadPermission()) return
+        try {
+            requestPermissions(arrayOf(audioReadPermission()), 1002)
+        } catch (e: Exception) {
+            // 权限弹窗失败只是让扫描返回 permissionDenied，不能让启动崩溃。
+        }
+    }
+
+    /// 当前活跃网络的传输类型：wifi / cellular / other。
+    /// 用 NetworkCapabilities（API 21+）而不是旧的 NetworkInfo —— 后者从
+    /// Android 10 起被废弃，在多网络并存的机型上还会给出过时的结果。
+    private fun currentNetworkTransport(): String = try {
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val network = connectivity?.activeNetwork
+        val capabilities = if (network != null) {
+            connectivity?.getNetworkCapabilities(network)
+        } else {
+            null
+        }
+        when {
+            capabilities == null -> "other"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            else -> "other"
+        }
+    } catch (e: Exception) {
+        "other"
+    }
+
+    private fun queryMediaStore(): List<Map<String, Any>> {
+        val rows = mutableListOf<Map<String, Any>>()
+        if (!hasAudioReadPermission()) return rows
+        val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.MIME_TYPE,
+        )
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 5000"
+        var cursor: Cursor? = null
+        try {
+            cursor = contentResolver.query(uri, projection, selection, null, "${MediaStore.Audio.Media.DATE_ADDED} DESC")
+                ?: return rows
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+            val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+            val albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+            val durationCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+            val sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+            val dateCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+            val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idCol)
+                val itemUri = AndroidUri.withAppendedPath(uri, id.toString()).toString()
+                rows += mapOf(
+                    "id" to id.toString(),
+                    "uri" to itemUri,
+                    "title" to (if (titleCol >= 0) cursor.getString(titleCol) ?: "" else ""),
+                    "artist" to (if (artistCol >= 0) cursor.getString(artistCol) ?: "" else ""),
+                    "album" to (if (albumCol >= 0) cursor.getString(albumCol) ?: "" else ""),
+                    "durationSec" to ((if (durationCol >= 0) cursor.getLong(durationCol) else 0L) / 1000L),
+                    "sizeBytes" to (if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L),
+                    "dateAddedMs" to ((if (dateCol >= 0) cursor.getLong(dateCol) else 0L) * 1000L),
+                    "mimeType" to (if (mimeCol >= 0) cursor.getString(mimeCol) ?: "" else ""),
+                )
+            }
+        } catch (e: Exception) {
+            // MediaStore 被 ROM 限制 / 查询抛错时给空表，不让扫描把 App 带崩。
+        } finally {
+            try { cursor?.close() } catch (e: Exception) {}
+        }
+        return rows
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val widgetChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            HOME_WIDGET_CHANNEL,
+        )
+        widgetChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "update" -> {
+                    try {
+                        MusicAppWidgetProvider.updateAll(
+                            applicationContext,
+                            call.argument<String>("title") ?: "",
+                            call.argument<String>("artist") ?: "",
+                            call.argument<Boolean>("playing") ?: false,
+                            (call.argument<Number>("accentColor") ?: 0).toInt(),
+                            call.argument<String>("coverPath") ?: "",
+                            call.argument<Boolean>("hasTrack") ?: false,
+                        )
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("widget_update_failed", e.message, null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        MusicAppWidgetProvider.actionListener = { action ->
+            try {
+                widgetChannel.invokeMethod("action", action)
+            } catch (e: Exception) {
+                // 引擎已经不在了：小组件那边会自动回落媒体键。
+            }
+        }
+        // 网络类型探测：移动网络省流音质用。只读当前活跃网络的 transport，
+        // 全部 try/catch —— 探测失败不该把播放链路带崩（Dart 侧也会回退 Wi-Fi）。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NETWORK_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "transport" -> result.success(currentNetworkTransport())
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LOCAL_MUSIC_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "scan" -> {
+                        try {
+                            if (!hasAudioReadPermission()) {
+                                requestAudioReadPermissionIfNeeded()
+                                result.success(
+                                    mapOf(
+                                        "permissionDenied" to true,
+                                        "tracks" to emptyList<Map<String, Any>>(),
+                                    )
+                                )
+                            } else {
+                                result.success(
+                                    mapOf(
+                                        "permissionDenied" to false,
+                                        "tracks" to queryMediaStore(),
+                                    )
+                                )
+                            }
+                        } catch (e: Exception) {
+                            result.success(
+                                mapOf(
+                                    "permissionDenied" to false,
+                                    "tracks" to emptyList<Map<String, Any>>(),
+                                    "error" to (e.message ?: "扫描失败"),
+                                )
+                            )
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ISLAND_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "diagnose" -> result.success(
+                        MiuiIsland.diagnose(
+                            applicationContext,
+                            call.argument<Boolean>("playing") ?: false,
+                        )
+                    )
+                    "openNotificationSettings" -> {
+                        MiuiIsland.openNotificationSettings(applicationContext)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        // 下载进度通知：整本 / 单集下载都要在应用外看得到。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DOWNLOAD_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "progress" -> {
+                        MiuiIsland.showDownload(
+                            applicationContext,
+                            call.argument<String>("text") ?: "",
+                            (call.argument<Number>("percent") ?: 0).toInt(),
+                            call.argument<Boolean>("indeterminate") ?: false,
+                        )
+                        result.success(true)
+                    }
+                    "done" -> {
+                        MiuiIsland.showDownloadDone(
+                            applicationContext,
+                            call.argument<String>("text") ?: "",
+                        )
+                        result.success(true)
+                    }
+                    "clear" -> {
+                        MiuiIsland.clearDownload(applicationContext)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        // 登录态加密：密钥在 AndroidKeyStore 里，Dart 侧只经手明文/密文。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SECRET_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "encrypt" -> try {
+                        result.success(SecretBox.encrypt(call.argument<String>("plain") ?: ""))
+                    } catch (e: Exception) {
+                        result.error("encrypt_failed", e.message, null)
+                    }
+                    "decrypt" -> try {
+                        result.success(SecretBox.decrypt(call.argument<String>("blob") ?: ""))
+                    } catch (e: Exception) {
+                        result.error("decrypt_failed", e.message, null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        // 液体主题切换同步提示音：独立 AudioTrack 通道，不触碰媒体焦点和通知栏。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LIQUID_SFX_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "unlock" -> result.success(liquidSfx.unlock())
+                    "playOneShot" -> {
+                        val pcm = call.argument<ByteArray>("pcm") ?: ByteArray(0)
+                        val sr = (call.argument<Number>("sampleRate") ?: 22050).toInt()
+                        val vol = (call.argument<Number>("volume") ?: 0.65).toFloat()
+                        liquidSfx.playOneShot(pcm, sr, vol)
+                        result.success(true)
+                    }
+                    "startFlow" -> {
+                        val pcm = call.argument<ByteArray>("pcm") ?: ByteArray(0)
+                        val sr = (call.argument<Number>("sampleRate") ?: 22050).toInt()
+                        val vol = (call.argument<Number>("volume") ?: 0.65).toFloat()
+                        liquidSfx.startFlow(pcm, sr, vol)
+                        result.success(true)
+                    }
+                    "updateFlow" -> {
+                        val vol = (call.argument<Number>("volume") ?: 0.65).toFloat()
+                        liquidSfx.updateFlow(vol)
+                        result.success(true)
+                    }
+                    "stopFlow" -> {
+                        val fadeOut = call.argument<Boolean>("fadeOut") ?: true
+                        liquidSfx.stopFlow(fadeOut)
+                        result.success(true)
+                    }
+                    "stopAll" -> {
+                        liquidSfx.stopAll()
+                        result.success(true)
+                    }
+                    "dispose" -> {
+                        liquidSfx.stopAll()
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        // 系统媒体音量：读 / 写 / 监听 STREAM_MUSIC。播放页那条无拇指音量条
+        // 走这里，而不是去衰减播放器自己的音量 —— Android 上用户按的是实体
+        // 音量键，两条路必须是同一个值。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VOLUME_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getVolume" -> result.success(currentMediaVolume())
+                    "setVolume" -> {
+                        val v = (call.argument<Number>("volume") ?: 1.0)
+                            .toDouble()
+                            .coerceIn(0.0, 1.0)
+                        result.success(applyMediaVolume(v))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        // 原生 EQ / Sound Check：只在调用方给出有效 audio session id（> 0）时
+        // 创建 AudioEffect，所有 audiofx 调用都包在 try/catch(Throwable) 里。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_FX_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "applyEq" -> {
+                        val sid = (call.argument<Number>("sessionId") ?: 0).toInt()
+                        val bands = call.argument<List<Number>>("bands") ?: emptyList()
+                        // 预设 id 里 "off" 表示用户关掉了 EQ。以前这里只读 bands，
+                        // 于是选「关闭」时仍然把 5 段全设成 0 dB 并 eq.enabled = true，
+                        // 效果器一直挂在音频链路上（部分 ROM 会因此变闷/变小声）。
+                        val preset = call.argument<String>("preset") ?: "off"
+                        val enabled = call.argument<Boolean>("enabled")
+                        result.success(applyEq(sid, bands, preset, enabled))
+                    }
+                    "applySoundCheck" -> {
+                        val sid = (call.argument<Number>("sessionId") ?: 0).toInt()
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        result.success(applySoundCheck(sid, enabled))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, VOLUME_EVENTS_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    volumeSink = events
+                    registerVolumeReceiver()
+                    // 先推一次当前值：Flutter 侧挂上就能对齐，不用再多打一次
+                    // getVolume（也避开了两帧之间档位已经变了的窗口）。
+                    events?.success(currentMediaVolume())
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    // 页面关掉 / 桥 dispose：立刻注销 receiver，别留到 Activity 销毁。
+                    volumeSink = null
+                    unregisterVolumeReceiver()
+                }
+            })
+        // 音频输出设备（Android 版 AirPlay）：列举已连接设备、唤起系统输出面板、
+        // 尝试切换设备；热插拔经 AudioDeviceCallback 实时推给 Dart。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_OUTPUT_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "listDevices" -> result.success(listAudioOutputDevices())
+                    "openSystemPicker" -> result.success(openSystemOutputPicker())
+                    "selectDevice" -> {
+                        val deviceId = call.argument<String>("deviceId") ?: ""
+                        result.success(selectAudioOutputDevice(deviceId))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_OUTPUT_EVENTS_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    audioOutputSink = events
+                    registerAudioDeviceCallback()
+                    events?.success(listAudioOutputDevices())
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    audioOutputSink = null
+                    unregisterAudioDeviceCallback()
+                }
+            })
+        // 歌词海报系统分享：把 PNG 写进 MediaStore.Pictures/GTListen 拿到 content://
+        // URI 再起 ACTION_SEND chooser。整条链路吞掉所有异常，失败只返回 false，
+        // Dart 侧据此回落到「写临时目录 + toast」，绝不把 App 带崩。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "shareImage" -> {
+                        val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
+                        val title = call.argument<String>("title") ?: "gt_music"
+                        val text = call.argument<String>("text") ?: ""
+                        result.success(shareImage(bytes, title, text))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /// 把 PNG 字节存进相册并唤起系统分享面板。任何一步失败都返回 false。
+    private fun shareImage(bytes: ByteArray, title: String, text: String): Boolean = try {
+        if (bytes.isEmpty()) return false
+        val uri: AndroidUri
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = android.content.ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "GTListen_${System.currentTimeMillis()}.png")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/GTListen")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = contentResolver
+            val inserted = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return false
+            try {
+                resolver.openOutputStream(inserted)?.use { it.write(bytes) } ?: return false
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(inserted, values, null, null)
+            } catch (e: Exception) {
+                resolver.delete(inserted, null, null)
+                return false
+            }
+            uri = inserted
+        } else {
+            // 老设备：回落到应用私有缓存目录 + FileProvider（这里简单写 filesDir，
+            // 若未配置 FileProvider 则分享会失败并返回 false，Dart 侧照常回落）。
+            val file = java.io.File(cacheDir, "GTListen_${System.currentTimeMillis()}.png")
+            file.writeBytes(bytes)
+            uri = androidx.core.content.FileProvider.getUriForFile(
+                this, "$packageName.fileprovider", file
+            )
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TEXT, text)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(sendIntent, title))
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    /// 切换 audio session：session id 变了就释放旧效果器，避免旧 session 上的
+    /// Equalizer 抢着处理新曲目。
+    private fun ensureFxSession(sessionId: Int): Boolean {
+        if (sessionId <= 0) return false
+        try {
+            if (audioFxSessionId != sessionId) {
+                releaseAudioFx()
+                audioFxSessionId = sessionId
+            }
+            return true
+        } catch (t: Throwable) {
+            return false
+        }
+    }
+
+    /// 应用 5 段 EQ。Dart 侧已夹到 ±12 dB，这里再按设备 bandLevelRange 夹一次，
+    /// 并把 dB × 100 转成 millibels。设备频段数可能多于 5，多出来的补 0。
+    ///
+    /// [preset] == "off"（或显式 [enabled] == false）时只把已有实例禁用，
+    /// **不**新建 Equalizer、也**不**置 enabled = true —— 「关闭」必须真的是关闭。
+    private fun applyEq(
+        sessionId: Int,
+        bands: List<Number>,
+        preset: String,
+        enabled: Boolean? = null,
+    ): Boolean = try {
+        if (!ensureFxSession(sessionId)) false else {
+            val off = preset == "off" || enabled == false
+            val existing = equalizer
+            if (off) {
+                // 还没建过效果器：本来就没开，直接成功返回，别为「关闭」创建它。
+                existing?.enabled = false
+                true
+            } else {
+                val eq = existing ?: Equalizer(0, sessionId).also { equalizer = it }
+                val range = eq.bandLevelRange
+                val min = range?.get(0)?.toInt() ?: -1200
+                val max = range?.get(1)?.toInt() ?: 1200
+                val count = eq.numberOfBands.toInt().coerceAtLeast(1)
+                for (band in 0 until count) {
+                    val db = bands.getOrNull(band)?.toDouble() ?: 0.0
+                    val milli = (db * 100).toInt().coerceIn(min, max).toShort()
+                    eq.setBandLevel(band.toShort(), milli)
+                }
+                eq.enabled = true
+                true
+            }
+        }
+    } catch (t: Throwable) {
+        false
+    }
+
+    /// Sound Check：LoudnessEnhancer 只做温和补偿（默认 0 / 负值轻压），
+    /// 具体响度归一化在 Dart 侧乘到播放器音量上。
+    private fun applySoundCheck(sessionId: Int, enabled: Boolean): Boolean = try {
+        if (!ensureFxSession(sessionId)) false else {
+            val le = loudnessEnhancer
+                ?: LoudnessEnhancer(sessionId).also { loudnessEnhancer = it }
+            // 0 = 不做额外放大；关闭时禁用效果器。Dart 侧已按响度乘好音量。
+            le.setTargetGain(0)
+            le.enabled = enabled
+            true
+        }
+    } catch (t: Throwable) {
+        false
+    }
+
+    private fun releaseAudioFx() {
+        try { equalizer?.release() } catch (t: Throwable) {}
+        try { loudnessEnhancer?.release() } catch (t: Throwable) {}
+        equalizer = null
+        loudnessEnhancer = null
+        audioFxSessionId = 0
+    }
+
+    /// 当前媒体音量，归一化到 0.0..1.0。
+    ///
+    /// 取不到最大档（max <= 0，个别 ROM 在音频服务还没起来时会这样）时返回
+    /// 1.0：宁可让 UI 显示满格，也不要除零或画成 0（那会让用户以为静音了）。
+    private fun currentMediaVolume(): Double {
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return 1.0
+        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        return (current.toDouble() / max.toDouble()).coerceIn(0.0, 1.0)
+    }
+
+    /// 按 0.0..1.0 写媒体音量，返回是否成功。
+    ///
+    /// `flags = 0`：拖动时**不要**弹系统音量 OSD —— 播放页自己的音量条就是
+    /// 反馈，系统那条浮层正好盖在被拖的轨道上。
+    private fun applyMediaVolume(volume: Double): Boolean {
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return false
+        val index = Math.round(volume * max).toInt().coerceIn(0, max)
+        return try {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
+            true
+        } catch (e: Exception) {
+            // 勿扰模式 / 部分 ROM 会拒绝改音量：返回 false，Dart 侧静默降级
+            // 到 player.setVolume，页面不崩。
+            false
+        }
+    }
+
+    private fun pushMediaVolume() {
+        volumeSink?.success(currentMediaVolume())
+    }
+
+    private fun registerVolumeReceiver() {
+        if (volumeReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(VOLUME_CHANGED_ACTION)
+            addAction(STREAM_VOLUME_CHANGED_ACTION)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                // Android 13+ 注册广播必须显式声明导出性。音量广播由 system_server
+                // 发出，NOT_EXPORTED 照样收得到，也不把这条通道暴露给别的应用。
+                registerReceiver(volumeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(volumeReceiver, filter)
+            }
+            volumeReceiverRegistered = true
+        } catch (e: Exception) {
+            // 极少数 ROM 限制注册：不该让播放页挂掉，音量条退回本地值。
+            volumeReceiverRegistered = false
+        }
+    }
+
+    private fun unregisterVolumeReceiver() {
+        if (!volumeReceiverRegistered) return
+        volumeReceiverRegistered = false
+        try {
+            unregisterReceiver(volumeReceiver)
+        } catch (e: IllegalArgumentException) {
+            // 已经注销过（Activity 重建 / onCancel 与 onDestroy 先后到）：忽略。
+        }
+    }
+
+    // ── 音频输出设备（Android 版 AirPlay） ──────────────────────────────────
+
+    /// 把 AudioDeviceInfo.TYPE_* 归到 Dart 侧认识的那一档。
+    private fun classifyOutputType(type: Int): String = when (type) {
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_BLE_HEADSET,
+        AudioDeviceInfo.TYPE_BLE_SPEAKER -> "bluetooth"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wiredHeadset"
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_USB_DEVICE -> "usb"
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+        else -> "other"
+    }
+
+    /// 当前活跃输出类型：有外接设备（蓝牙 / 有线 / USB）时优先，否则内置扬声器。
+    private fun activeOutputType(devices: List<AudioDeviceInfo>): String {
+        val types = devices.map { classifyOutputType(it.type) }
+        return when {
+            types.contains("bluetooth") -> "bluetooth"
+            types.contains("wiredHeadset") -> "wiredHeadset"
+            types.contains("usb") -> "usb"
+            else -> "speaker"
+        }
+    }
+
+    /// 列举已连接的输出设备，去重并标记活跃项。
+    private fun listAudioOutputDevices(): List<Map<String, Any>> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return listOf(
+                mapOf(
+                    "id" to "speaker",
+                    "name" to "手机扬声器",
+                    "type" to "speaker",
+                    "active" to true,
+                ),
+            )
+        }
+        return try {
+            val all = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+            val active = activeOutputType(all)
+            val seen = HashSet<String>()
+            val result = mutableListOf<Map<String, Any>>()
+            for (device in all) {
+                val type = classifyOutputType(device.type)
+                // 只保留认识的类型；其它（如 HDMI / 电话听筒）先不摆进面板。
+                if (type == "other") continue
+                val id = "$type:${device.id}"
+                if (!seen.add(id)) continue
+                val label = when (type) {
+                    "speaker" -> "手机扬声器"
+                    "bluetooth" -> device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "蓝牙设备"
+                    "wiredHeadset" -> "有线耳机"
+                    "usb" -> "USB 音频设备"
+                    else -> "音频设备"
+                }
+                result += mapOf(
+                    "id" to id,
+                    "name" to label,
+                    "type" to type,
+                    "active" to (type == active),
+                )
+            }
+            // 某些 ROM 连内置扬声器都不报：补一条，别让面板空着。
+            if (result.none { it["active"] == true }) {
+                result += mapOf(
+                    "id" to "speaker",
+                    "name" to "手机扬声器",
+                    "type" to "speaker",
+                    "active" to true,
+                )
+            }
+            result
+        } catch (e: Exception) {
+            listOf(
+                mapOf(
+                    "id" to "speaker",
+                    "name" to "手机扬声器",
+                    "type" to "speaker",
+                    "active" to true,
+                ),
+            )
+        }
+    }
+
+    /// 唤起系统媒体输出切换面板。Android 11+ 先发 SystemUI 的广播，失败再回退
+    /// 到系统音量面板 / 蓝牙设置 / 声音设置。全部 try/catch，绝不崩。
+    private fun openSystemOutputPicker(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val intent = Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG")
+                    .setPackage("com.android.systemui")
+                    .putExtra("package_name", packageName)
+                sendBroadcast(intent)
+                return true
+            } catch (e: Exception) {
+                // 部分 ROM 不接受这条隐式广播，继续往下试。
+            }
+            try {
+                val intent = Intent(Settings.Panel.ACTION_VOLUME)
+                startActivity(intent)
+                return true
+            } catch (e: Exception) {
+                // 没有 Activity 能处理：继续回退。
+            }
+        }
+        val fallbacks = listOf(Settings.ACTION_BLUETOOTH_SETTINGS, Settings.ACTION_SOUND_SETTINGS)
+        for (action in fallbacks) {
+            try {
+                startActivity(Intent(action))
+                return true
+            } catch (e: Exception) {
+                // 继续试下一档。
+            }
+        }
+        Toast.makeText(this, "请在系统设置中选择音频输出设备", Toast.LENGTH_SHORT).show()
+        return false
+    }
+
+    /// 切换设备。Android 12+ 支持 setCommunicationDevice 时对蓝牙/SCO 设备直接切换；
+    /// 其余情况回退到系统输出面板（由系统决定路由）。返回是否真的发起过切换。
+    private fun selectAudioOutputDevice(deviceId: String): Boolean {
+        if (deviceId.isEmpty()) return openSystemOutputPicker()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                val wantedType = classifyOutputTypeFromId(deviceId)
+                val target = audioManager.availableCommunicationDevices
+                    .firstOrNull { classifyOutputType(it.type) == wantedType }
+                if (target != null && audioManager.setCommunicationDevice(target)) {
+                    pushAudioOutputDevices()
+                    return true
+                }
+            } catch (e: Exception) {
+                // 不支持 / 被 ROM 拒绝：回退系统面板。
+            }
+        }
+        return openSystemOutputPicker()
+    }
+
+    private fun classifyOutputTypeFromId(deviceId: String): String =
+        deviceId.substringBefore(":", deviceId)
+
+    private fun pushAudioOutputDevices() {
+        audioOutputSink?.success(listAudioOutputDevices())
+    }
+
+    private fun registerAudioDeviceCallback() {
+        if (audioDeviceCallbackRegistered) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            audioManager.registerAudioDeviceCallback(audioDeviceCallback, null)
+            audioDeviceCallbackRegistered = true
+        } catch (e: Exception) {
+            audioDeviceCallbackRegistered = false
+        }
+    }
+
+    private fun unregisterAudioDeviceCallback() {
+        if (!audioDeviceCallbackRegistered) return
+        audioDeviceCallbackRegistered = false
+        try {
+            audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+        } catch (e: Exception) {
+            // 已经注销过：忽略。
+        }
+    }
+
+    override fun onPause() {
+        liquidSfx.stopAll()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        // 音量广播是注册在 Activity 上的：不在这里注销，Activity 销毁后
+        // system_server 还拿着这个 receiver（以及它背后的 Dart 侧回调）。
+        volumeSink = null
+        audioOutputSink = null
+        MusicAppWidgetProvider.actionListener = null
+        unregisterVolumeReceiver()
+        unregisterAudioDeviceCallback()
+        liquidSfx.dispose()
+        releaseAudioFx()
+        super.onDestroy()
+    }
+
+    // Android 13 起通知要运行时授权，媒体通知也不例外。用 Activity 自带的
+    // 方法而不引 androidx.core，少一个依赖。
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) return
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+    }
+
+    private companion object {
+        const val NETWORK_CHANNEL = "com.yg.gt_listen/network"
+        const val LOCAL_MUSIC_CHANNEL = "com.yg.gt_listen/local_music"
+        const val HOME_WIDGET_CHANNEL = "com.yg.gt_listen/home_widget"
+        const val ISLAND_CHANNEL = "com.yg.gt_listen/island"
+        const val DOWNLOAD_CHANNEL = "com.yg.gt_listen/downloads"
+        const val SECRET_CHANNEL = "com.yg.gt_listen/secretbox"
+        const val LIQUID_SFX_CHANNEL = "com.yg.gt_listen/liquid_sfx"
+        const val VOLUME_CHANNEL = "com.yg.gt_listen/volume"
+        const val VOLUME_EVENTS_CHANNEL = "com.yg.gt_listen/volume_events"
+        const val AUDIO_FX_CHANNEL = "com.yg.gt_listen/audio_fx"
+        const val AUDIO_OUTPUT_CHANNEL = "com.yg.gt_listen/audio_output"
+        const val AUDIO_OUTPUT_EVENTS_CHANNEL = "com.yg.gt_listen/audio_output_events"
+        const val SHARE_CHANNEL = "com.yg.gt_listen/share"
+
+        // AudioManager 里没有公开的常量可引用（VOLUME_CHANGED_ACTION 一直是
+        // 平台内部字符串），所以照系统源码写死。
+        const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+        const val STREAM_VOLUME_CHANGED_ACTION =
+            "android.media.STREAM_VOLUME_CHANGED_ACTION"
+        const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+    }
+}

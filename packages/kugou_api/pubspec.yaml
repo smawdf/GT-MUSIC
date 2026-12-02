@@ -1,0 +1,20 @@
+name: kugou_api
+description: "KuGou Music API in pure Dart (vendored copy of pub.dev kugou_api 0.2.0; pointycastle pinned to 3.x to match the app)."
+version: 0.2.0
+repository: https://github.com/SakuraCake/ku_gou_music_api
+topics:
+  - music
+  - api
+  - kugou
+  - audio
+
+environment:
+  sdk: ^3.11.4
+
+dependencies:
+  http: ^1.2.0
+  pointycastle: ^3.9.1
+  json_annotation: ^4.9.0
+
+dev_dependencies:
+  lints: ^5.0.0

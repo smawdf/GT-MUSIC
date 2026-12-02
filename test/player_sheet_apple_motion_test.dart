@@ -1,0 +1,212 @@
+// Apple Music 展开/收起动效精修的回归线：
+// * 交互下拉走「两阶段厚卡片」而不是线性缩窄；
+// * 共享封面起飞后立刻藏掉迷你条里的那张，消除双影，但 artworkKey 仍在树上可量；
+// * 静止态 / 既有 collapse 契约逐像素不受影响。
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gt_listen/models.dart';
+import 'package:gt_listen/state.dart';
+import 'package:gt_listen/ui/common.dart';
+import 'package:gt_listen/ui/player_sheet.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  group('playerInteractiveDragRect', () {
+    const source = Rect.fromLTWH(20, 1100, 320, 64);
+    const target = Rect.fromLTWH(0, 0, 360, 1280);
+
+    test('端点精确：0 → 胶囊 source，1 → 满屏 target', () {
+      expect(playerInteractiveDragRect(source, target, 0), source);
+      expect(playerInteractiveDragRect(source, target, 1), target);
+      // 越界也夹到端点。
+      expect(playerInteractiveDragRect(source, target, -1), source);
+      expect(playerInteractiveDragRect(source, target, 2), target);
+    });
+
+    test('在 pivot 处连续：两阶段共用同一个矩形', () {
+      final at = playerInteractiveDragRect(
+        source,
+        target,
+        kPlayerInteractiveCardPivot,
+      );
+      final below = playerInteractiveDragRect(
+        source,
+        target,
+        kPlayerInteractiveCardPivot - 1e-7,
+      );
+      final above = playerInteractiveDragRect(
+        source,
+        target,
+        kPlayerInteractiveCardPivot + 1e-7,
+      );
+      expect(below.left, closeTo(at.left, 0.001));
+      expect(below.top, closeTo(at.top, 0.001));
+      expect(below.right, closeTo(at.right, 0.001));
+      expect(below.bottom, closeTo(at.bottom, 0.001));
+      expect(above.left, closeTo(at.left, 0.001));
+      expect(above.top, closeTo(at.top, 0.001));
+      expect(above.right, closeTo(at.right, 0.001));
+      expect(above.bottom, closeTo(at.bottom, 0.001));
+    });
+
+    test('p=0.85 时比线性容器更高、更接近满屏（厚卡片下拉感）', () {
+      const p = 0.85;
+      final drag = playerInteractiveDragRect(source, target, p);
+      final linear = playerContainerRect(source, target, p);
+      // 顶边更靠近满屏（更小 y）、底边更靠下：卡片还没被拉扁，
+      // 这就是手指下拉第一眼看到的「厚卡片」；容器面积也明显更大。
+      expect(drag.top, lessThan(linear.top - 30));
+      expect(drag.bottom, greaterThan(linear.bottom + 3));
+      expect(drag.height, greaterThan(linear.height + 30));
+    });
+
+    test('top 单调不增、宽度单调不减（0..1 全程无回跳）', () {
+      Rect? prev;
+      for (var i = 0; i <= 200; i++) {
+        final p = i / 200;
+        final r = playerInteractiveDragRect(source, target, p);
+        if (prev != null) {
+          expect(
+            r.top,
+            lessThanOrEqualTo(prev.top + 1e-9),
+            reason: 'top 在 p=$p 回跳',
+          );
+          expect(
+            r.width,
+            greaterThanOrEqualTo(prev.width - 1e-9),
+            reason: 'width 在 p=$p 回跳',
+          );
+        }
+        prev = r;
+      }
+    });
+  });
+
+  group('miniCoverFlightOpacity', () {
+    test('静止态 1.0，一动就 0.0（阈值 0.01）', () {
+      expect(miniCoverFlightOpacity(0.0), 1.0);
+      expect(miniCoverFlightOpacity(0.01), 1.0);
+      for (final p in <double>[0.02, 0.2, 0.5, 1.0]) {
+        expect(miniCoverFlightOpacity(p), 0.0, reason: 'p=$p');
+      }
+    });
+  });
+
+  testWidgets('MiniPlayerCapsule(sheetProgress) 封面藏起来但 artworkKey 仍可量', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final state = AppState();
+    state.db['b1'] = BookAudio(
+      id: 'b1',
+      albumId: 1,
+      title: '歌',
+      artist: '歌手',
+      total: 1,
+      cover: '',
+      palette: null,
+      episodes: const [
+        Episode(index: 1, rid: 'kw:1', name: '歌', duration: 215),
+      ],
+    );
+    state.bookId = 'b1';
+    state.epIndex = 1;
+    addTearDown(state.dispose);
+
+    final controller = AnimationController(vsync: tester, value: 0);
+    addTearDown(controller.dispose);
+    const artworkKey = ValueKey<String>('test-mini-artwork');
+
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        theme: const GlassThemeData(
+          light: GlassThemeVariant.minimal,
+          dark: GlassThemeVariant.minimal,
+        ),
+        child: MaterialApp(
+          home: Scaffold(
+            body: MiniPlayerCapsule(
+              state: state,
+              bookId: 'b1',
+              compact: const AlwaysStoppedAnimation<double>(0),
+              sheetProgress: controller,
+              artworkKey: artworkKey,
+              onOpen: () {},
+              onToggle: () {},
+              onNext: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // 静止时 artworkKey 在树上， bounds 可测，封面不透明。
+    expect(find.byKey(artworkKey), findsOneWidget);
+    final cover = find.byKey(artworkKey);
+    final initialBox = tester.getSize(cover);
+    expect(initialBox.width, greaterThan(0));
+
+    // 飞起来：Opacity 变 0，但同一个 CoverArt 仍挂载、bounds 仍可测。
+    controller.value = 0.2;
+    await tester.pump();
+    expect(find.byKey(artworkKey), findsOneWidget);
+    expect(tester.getSize(cover), initialBox);
+    final hiding = tester.widget<Opacity>(
+      find.ancestor(
+        of: cover,
+        matching: find.byType(Opacity),
+      ).first,
+    );
+    expect(hiding.opacity, 0.0);
+
+    // 落回去：Opacity 回到 1.0。
+    controller.value = 0;
+    await tester.pump();
+    expect(find.byKey(artworkKey), findsOneWidget);
+    final showing = tester.widget<Opacity>(
+      find.ancestor(
+        of: cover,
+        matching: find.byType(Opacity),
+      ).first,
+    );
+    expect(showing.opacity, 1.0);
+  });
+
+  testWidgets('PlayerSheetTransition(interactiveDrag:true) 的裁切卡片更高', (
+    tester,
+  ) async {
+    final controller = AnimationController(vsync: tester, value: 0.85);
+    addTearDown(controller.dispose);
+    const source = Rect.fromLTWH(20, 1100, 320, 64);
+    const target = Rect.fromLTWH(0, 0, 360, 640);
+    const pageKey = ValueKey<String>('motion-page');
+
+    Future<Rect> pumpClipRect({required bool interactiveDrag}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlayerSheetTransition(
+            progress: controller,
+            source: source,
+            target: target,
+            backdrop: const Color(0xFF101318),
+            reduced: false,
+            interactiveDrag: interactiveDrag,
+            child: const SizedBox(key: pageKey, width: 360, height: 640),
+          ),
+        ),
+      );
+      await tester.pump();
+      final clipper = tester.widget<ClipPath>(find.byType(ClipPath)).clipper!;
+      // _PlayerViewportClipper 的 rect 就是当前容器矩形（size 恒为全屏）。
+      final path = clipper.getClip(const Size(360, 640));
+      return path.getBounds();
+    }
+
+    final linear = await pumpClipRect(interactiveDrag: false);
+    final drag = await pumpClipRect(interactiveDrag: true);
+    // 厚卡片在下拉早期仍铺满大部分屏幕高度，比线性缩窄的容器高出一截。
+    expect(drag.height, greaterThan(linear.height + 30));
+  });
+}

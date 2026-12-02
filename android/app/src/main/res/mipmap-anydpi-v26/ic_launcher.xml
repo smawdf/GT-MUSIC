@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 8+ 自适应图标：纯白背景 + 抠出来的透明前景。
+     以前的 ic_launcher.png 是「白底圆角卡 + 四角深色三角」的位图，
+     被桌面按圆角遮罩再裁一次时四角就露出深色。改成 adaptive icon 后
+     圆角/圆形由系统自己裁，四角只会露出这里声明的白色背景。 -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>

@@ -1,0 +1,1 @@
+(() => JSON.stringify({ library: Object.keys(window.api.library || {}), streaming: Object.keys(window.api.streaming || {}), config: Object.keys(window.api.config || {}).slice(0,30) }, null, 1))()

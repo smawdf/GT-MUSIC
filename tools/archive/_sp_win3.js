@@ -1,0 +1,1 @@
+(async () => { const w = window.api.window; const keys = Object.keys(w).join(','); let r = 'none'; try { if (w.setFullScreen) r = await w.setFullScreen(false); } catch (e) { r = 'err:' + e.message; } return JSON.stringify({ keys, r }); })()

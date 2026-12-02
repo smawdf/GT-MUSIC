@@ -1,0 +1,1 @@
+(async () => JSON.stringify({ expr: await (window.api.library.isScanning()) }))()

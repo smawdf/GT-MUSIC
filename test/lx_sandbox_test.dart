@@ -1,0 +1,377 @@
+// LX 沙箱的协议层契约（不真起 JS 引擎）。
+//
+// 四条不许悄悄变坏的：
+//   1. 脚本只拿得到「自己声明过的平台与档位」—— 没声明的档必须被宿主拦在门外；
+//   2. 脚本要的 HTTP 一定经过宿主，头/方法一个字不改地送出去；
+//   3. 脚本不给话时宿主必须自己超时收场，不能把播放链路吊死；
+//   4. 释放之后的调用一律 closed，不允许半死状态继续接活。
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gt_listen/lx_script.dart';
+import 'package:gt_listen/lx_sandbox.dart';
+
+const String kUserRaw = '''
+globalThis.lx.on('request', async () => 'http://from-script.test/a.mp3')
+''';
+
+LxScript userScript() =>
+    LxScript.parse('/* @name 测试源\n * @author 本地 */\n$kUserRaw')!;
+
+/// 记账用的假引擎：把宿主发进来的指令当消息处理，并按模式回话。
+///
+/// 它不执行任何 JS —— 被测的是 lx_sandbox 的协议与时序，不是 QuickJS。
+final class FakeEngine implements LxEngine {
+  FakeEngine({
+    this.sources = const <String, Object?>{
+      'kg': {
+        'actions': ['musicUrl'],
+        'qualitys': ['128k', '320k', 'flac', 'hires', 'master'],
+      },
+    },
+    this.initStatus = true,
+    this.mode = 'direct',
+    this.failMessage = '平台没有版权',
+  });
+
+  /// 由 engineFactory 在造沙箱时接上（真实实现里这是 flutter_js 的通道）。
+  late void Function(Map<String, Object?> message) onMessage;
+  final Map<String, Object?> sources;
+  final bool initStatus;
+
+  /// direct：脚本直接给链；http：脚本先发一次 HTTP 再给链；
+  /// error：脚本报错；never：永不回话。
+  final String mode;
+  final String failMessage;
+
+  final List<String> evaluated = <String>[];
+  final List<Map<String, Object?>> requests = <Map<String, Object?>>[];
+  bool destroyed = false;
+  int pumps = 0;
+
+  @override
+  String evaluate(String code) {
+    evaluated.add(code);
+    if (code.startsWith('lx_setup(')) return 'undefined';
+    final call = RegExp(r'^__lx_native__\("(.*?)", "(.*?)", "(.*)"\)$')
+        .firstMatch(code);
+    if (call == null) {
+      // 用户脚本：跑起来的第一件事就是上报能力表。
+      onMessage(<String, Object?>{
+        'action': 'init',
+        'data': initStatus
+            ? <String, Object?>{
+                'status': true,
+                'info': <String, Object?>{'sources': sources},
+              }
+            : <String, Object?>{'status': false, 'errorMessage': '脚本拒绝初始化'},
+      });
+      return 'undefined';
+    }
+    final action = call.group(2)!;
+    final payload = jsonDecode(jsonDecode('"${call.group(3)!}"') as String);
+    switch (action) {
+      case 'request':
+        _onRequest(
+          payload is Map
+              ? Map<String, Object?>.from(payload)
+              : const <String, Object?>{},
+        );
+        break;
+      case 'response':
+        _onHttpResult(
+          payload is Map
+              ? Map<String, Object?>.from(payload)
+              : const <String, Object?>{},
+        );
+        break;
+      case 'destroy':
+        destroyed = true;
+        break;
+    }
+    return 'undefined';
+  }
+
+  void _onRequest(Map<String, Object?> payload) {
+    requests.add(payload);
+    final requestKey = (payload['requestKey'] ?? '').toString();
+    switch (mode) {
+      case 'direct':
+        final info = payload['info'] is Map
+            ? Map<String, Object?>.from(payload['info'] as Map)
+            : const <String, Object?>{};
+        _answer(
+          requestKey,
+          'http://cdn.test/${payload['source']}/${info['type']}',
+          type: (info['type'] ?? '').toString(),
+        );
+        break;
+      case 'http':
+        // 脚本要先问一次接口。
+        onMessage(<String, Object?>{
+          'action': 'request',
+          'data': <String, Object?>{
+            'requestKey': 'h-$requestKey',
+            'url': 'http://api.test/play',
+            'options': <String, Object?>{
+              'method': 'post',
+              'headers': <String, Object?>{'x-src': 'lx'},
+              'form': <String, Object?>{'id': '42'},
+              'timeout': 3000,
+            },
+          },
+        });
+        break;
+      case 'error':
+        onMessage(<String, Object?>{
+          'action': 'response',
+          'data': <String, Object?>{
+            'requestKey': requestKey,
+            'status': false,
+            'errorMessage': failMessage,
+          },
+        });
+        break;
+      case 'never':
+        break;
+    }
+  }
+
+  void _onHttpResult(Map<String, Object?> payload) {
+    final requestKey = (payload['requestKey'] ?? '').toString();
+    final response = payload['response'];
+    if (response is! Map) return; // 出错分支：脚本会自己抛
+    final body = (response['body'] ?? '').toString().trim();
+    _answer(requestKey.replaceFirst('h-', ''), body);
+  }
+
+  void _answer(String requestKey, String url, {String type = 'flac'}) {
+    onMessage(<String, Object?>{
+      'action': 'response',
+      'data': <String, Object?>{
+        'requestKey': requestKey,
+        'status': true,
+        'result': <String, Object?>{
+          'source': 'kg',
+          'action': 'musicUrl',
+          'data': <String, Object?>{'url': url, 'type': type},
+        },
+      },
+    });
+  }
+
+  @override
+  void pump() => pumps++;
+
+  @override
+  void dispose() => destroyed = true;
+}
+
+void main() {
+  test('跑起来后拿到脚本声明的能力表，并把档位原样递进去', () async {
+    final engine = FakeEngine();
+    final box = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+    );
+    expect(box.capabilities.keys, <String>['kg']);
+    final capability = box.capabilities['kg']!;
+    expect(capability.canMusicUrl, isTrue);
+    expect(capability.qualitys, contains('master'));
+
+    final link = await box.musicUrl(
+      source: 'kg',
+      quality: 'master',
+      info: <String, Object?>{'hash': 'ABC'},
+    );
+    final url = link.url;
+    expect(url, 'http://cdn.test/kg/master');
+    expect(link.type, 'master');
+
+    final sent = engine.requests.single;
+    expect(sent['source'], 'kg');
+    expect(sent['action'], 'musicUrl');
+    final info = sent['info'] as Map;
+    expect(info['hash'], 'ABC');
+    expect(info['type'], 'master');
+    // LX 脚本读的是 info.musicInfo.xxx，顶层那份只是兼容。
+    final musicInfo = info['musicInfo'] as Map;
+    expect(musicInfo['hash'], 'ABC');
+    box.dispose();
+    expect(engine.destroyed, isTrue);
+  });
+
+  test('脚本要的 HTTP 经宿主发出，回包再灌回脚本', () async {
+    final engine = FakeEngine(mode: 'http');
+    final seen = <LxHttpRequest>[];
+    final box = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+      fetch: (request) async {
+        seen.add(request);
+        return const LxHttpResponse(
+          statusCode: 200,
+          body: ' http://real.test/a.flac ',
+        );
+      },
+    );
+
+    final url = (await box.musicUrl(source: 'kg', quality: 'flac')).url;
+    expect(url, 'http://real.test/a.flac');
+    expect(seen.length, 1);
+    expect(seen.single.url, 'http://api.test/play');
+    expect(seen.single.method, 'post');
+    expect(seen.single.headers['x-src'], 'lx');
+    expect(seen.single.form, <String, String>{'id': '42'});
+    expect(seen.single.timeout, const Duration(milliseconds: 3000));
+    box.dispose();
+  });
+
+  test('没声明的档位被宿主拦在门外，一次请求都不发', () async {
+    final engine = FakeEngine(
+      sources: const <String, Object?>{
+        'kg': {
+          'actions': ['musicUrl'],
+          'qualitys': ['128k'],
+        },
+      },
+    );
+    final box = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+    );
+    await expectLater(
+      box.musicUrl(source: 'kg', quality: 'master'),
+      throwsA(
+        isA<LxScriptError>().having((e) => e.kind, 'kind', LxErrorKind.script),
+      ),
+    );
+    expect(engine.requests, isEmpty);
+    box.dispose();
+  });
+
+  test('脚本说没有版权时，错误原样透传', () async {
+    final engine = FakeEngine(mode: 'error', failMessage: '该曲目为付费歌曲');
+    final box = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+    );
+    await expectLater(
+      box.musicUrl(source: 'kg', quality: 'flac'),
+      throwsA(
+        isA<LxScriptError>()
+            .having((e) => e.kind, 'kind', LxErrorKind.script)
+            .having((e) => e.message, 'message', '该曲目为付费歌曲'),
+      ),
+    );
+    box.dispose();
+  });
+
+  test('脚本不给话时自己超时收场', () async {
+    final engine = FakeEngine(mode: 'never');
+    final box = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+    );
+    final watch = Stopwatch()..start();
+    await expectLater(
+      box.musicUrl(
+        source: 'kg',
+        quality: 'flac',
+        timeout: const Duration(milliseconds: 200),
+      ),
+      throwsA(
+        isA<LxScriptError>().having((e) => e.kind, 'kind', LxErrorKind.timeout),
+      ),
+    );
+    watch.stop();
+    expect(watch.elapsedMilliseconds, lessThan(2000));
+    box.dispose();
+  });
+
+  test('脚本不上报能力表就是 init 失败', () async {
+    final engine = FakeEngine(initStatus: false);
+    await expectLater(
+      LxSandbox.create(
+        script: userScript(),
+        preload: '/* preload */',
+        engineFactory: (onMessage) => engine..onMessage = onMessage,
+      ),
+      throwsA(
+        isA<LxScriptError>().having((e) => e.kind, 'kind', LxErrorKind.init),
+      ),
+    );
+    expect(engine.destroyed, isTrue, reason: '半死的沙箱要当场拆掉');
+  });
+
+  test('检查更新：showUpdateAlert 事件收成 updateUrl / updateLog', () async {
+    final engine = FakeEngine();
+    final box = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+    );
+    engine.onMessage(<String, Object?>{
+      'action': 'showUpdateAlert',
+      'data': <String, Object?>{
+        'log': '版本: v8.9.3',
+        'updateUrl': 'https://cdn.test/new.js',
+        'name': '聆澜',
+      },
+    });
+    expect(box.updateUrl, 'https://cdn.test/new.js');
+    expect(box.updateLog, '版本: v8.9.3');
+    box.dispose();
+  });
+
+  test('检查更新：checkUpdate 回包里的 data.updateUrl 也能收上来（ikun 不发事件）', () async {
+    final engine = FakeEngine(mode: 'http');
+    final box = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+      fetch: (request) async => const LxHttpResponse(
+        statusCode: 200,
+        body: '{"code":200,"data":{"updateUrl":"https://cdn.test/ik.js"}}',
+      ),
+    );
+    await box.musicUrl(source: 'kg', quality: 'flac');
+    expect(box.updateUrl, 'https://cdn.test/ik.js');
+    box.dispose();
+  });
+
+  test('lxUpdateUrlOfBody 认 data.updateUrl 与顶层 updateUrl', () {
+    expect(
+      lxUpdateUrlOfBody('{"code":200,"data":{"updateUrl":"https://x/a.js"}}'),
+      'https://x/a.js',
+    );
+    expect(
+      lxUpdateUrlOfBody('{"updateUrl":"https://x/b.js"}'),
+      'https://x/b.js',
+    );
+    expect(lxUpdateUrlOfBody('not json'), isNull);
+    expect(lxUpdateUrlOfBody('{"data":{}}'), isNull);
+  });
+
+  test('释放之后的调用一律 closed', () async {
+    final engine = FakeEngine();
+    final box = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+    );
+    box.dispose();
+    expect(box.isClosed, isTrue);
+    await expectLater(
+      box.musicUrl(source: 'kg', quality: 'flac'),
+      throwsA(
+        isA<LxScriptError>().having((e) => e.kind, 'kind', LxErrorKind.closed),
+      ),
+    );
+  });
+}

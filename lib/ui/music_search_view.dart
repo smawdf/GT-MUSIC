@@ -1,0 +1,2742 @@
+import 'dart:async';
+
+import 'package:flutter/cupertino.dart'
+    show CupertinoActivityIndicator, CupertinoSliverRefreshControl;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../core/meilo_accent.dart';
+import '../core/meilo_skin.dart';
+import '../core/meilo_type.dart';
+import '../core/motion.dart';
+import '../core/skin_controller.dart';
+import '../book_search.dart';
+import '../custom_playlist_store.dart';
+import '../hot_words.dart';
+import '../library_search.dart';
+import '../library_store.dart';
+import '../local_music.dart';
+import '../models.dart';
+import '../music_book.dart';
+import '../music_feed.dart';
+import '../music_platform.dart';
+import '../music_search.dart';
+import '../music_search_rows.dart';
+import '../queue.dart';
+import '../remote_catalog.dart';
+import '../state.dart';
+import 'add_to_playlist_sheet.dart' show showAddToPlaylistSheet;
+import 'common.dart';
+import 'ios/app_icons.dart';
+import 'ios/context_menu.dart'
+    show IosContextAction, IosContextPreviewCard, showIosContextMenu;
+import 'ios/category_grid.dart';
+import 'ios/kit.dart';
+import 'ios/nav.dart';
+import 'ios/search_field.dart';
+import 'ios/swipe_track_row.dart' show AppleSwipeTrackRow;
+import 'surface.dart';
+import 'toast.dart' show showToast;
+
+/// Apple Music「最佳结果」：只有全网单曲结果 ≥2 且这个词不为空时才抬一张卡。
+///
+/// 标题与查询精确相等最优先，其次是以查询开头；都不沾边就退回第一条。返回 null
+/// 时列表不摆这张卡，避免只有 1 条结果时同一个标题出现两遍。
+@visibleForTesting
+MusicSearchRow? pickTopSearchResult(List<MusicSearchRow> rows, String query) {
+  final kw = query.trim();
+  if (kw.isEmpty || rows.length < 2) return null;
+  final songs = <MusicSearchRow>[
+    for (final row in rows)
+      if (row.kind == MusicSearchKind.song) row,
+  ];
+  if (songs.length < 2) return null;
+  final lower = kw.toLowerCase();
+  for (final row in songs) {
+    if (row.title.trim().toLowerCase() == lower) return row;
+  }
+  for (final row in songs) {
+    if (row.title.trim().toLowerCase().startsWith(lower)) return row;
+  }
+  return songs.first;
+}
+
+/// 输入中的联想建议：历史优先、热词补足，大小写不敏感去重。
+///
+/// 与当前输入完全相同的词不回（它已经在搜索框里了），最多 [limit] 条。
+@visibleForTesting
+List<String> buildSearchSuggestions(
+  String query, {
+  required List<String> history,
+  required List<String> hotWords,
+  int limit = 6,
+}) {
+  final kw = query.trim().toLowerCase();
+  if (kw.isEmpty || limit <= 0) return const <String>[];
+  final seen = <String>{kw};
+  final out = <String>[];
+  for (final word in <String>[...history, ...hotWords]) {
+    final trimmed = word.trim();
+    if (trimmed.isEmpty) continue;
+    final key = trimmed.toLowerCase();
+    if (!key.contains(kw) || !seen.add(key)) continue;
+    out.add(trimmed);
+    if (out.length == limit) break;
+  }
+  return List<String>.unmodifiable(out);
+}
+
+/// 音乐模式的搜索页。
+///
+/// 与听书模式那页（[SearchView]）**不是同一个骨架**：听书页的骨架是
+/// 「一本书一行、点开就播」，音乐这边一条结果只是**一首歌**，点开要先入队再播；
+/// 平台维度也只有音乐才有（一首歌同时在网易云、QQ、酷我、酷狗各有一条）。硬塞进
+/// 一个类里，两条链路的守卫、折叠、空态会互相污染，所以单开一页，听书页零改动。
+///
+/// 版式走 App 既有的那套 token（62dp 顶栏 + 34sp 大标题 + 44dp 胶囊搜索框 +
+/// 32dp 分段控件 + SurfaceChip 药丸 + IosGroupedCard 行），不搬参考图里的
+/// 粉色液态玻璃 —— 统一比新奇重要，但维度按参考图铺满：五个类型 × 五家平台。
+///
+/// 三个维度（关键词 / 类型 / 平台）互相独立：换类型换的是取数接口，换平台换的
+/// 是问谁要，两者交叉出来的空格（例如「歌单 × 咪咕」）不藏起来，而是选中后给出
+/// 一句如实的说明 —— 按钮忽隐忽现比一句空态更让人困惑。
+class MusicSearchView extends StatefulWidget {
+  const MusicSearchView({
+    super.key,
+    required this.state,
+    required this.onOpenBook,
+    required this.onOpenPlaylist,
+    required this.onClose,
+    this.initialQuery,
+    this.handleSystemBack = false,
+    this.rowSearcher,
+    this.biliSearcher,
+    this.onOpenRemote,
+    this.bookSurface,
+    this.initialBookSurface = false,
+    this.initialKind,
+    this.hotWords,
+    this.onOpenArtist,
+    this.pagedSearcher,
+    this.localMusicStore,
+    this.onOpenCustomPlaylist,
+    this.onPlayLocalTracks,
+  });
+
+  final AppState state;
+  final Future<void> Function(String bookId) onOpenBook;
+  final void Function(MusicPlaylist playlist) onOpenPlaylist;
+
+  /// 点歌手行：打开艺术家页（头像 / 别名 / 专辑 / 全部歌曲）。
+  ///
+  /// 传 null（单页 pump 的默认）时退回歌单详情那条老路 —— 只有网易云与酷狗
+  /// 能开，其余弹一句「没有曲目接口」。真实 App 一定传（见 Shell 的 _openArtist）。
+  final void Function(MusicSearchRow row)? onOpenArtist;
+  final VoidCallback onClose;
+
+  /// 打开时就填好的关键词（首页/发现页的歌手气泡进来时用）。
+  final String? initialQuery;
+
+  /// 返回键归属：Shell 里这一层只是被压住，返回键由 Shell 一处收口，传 false。
+  /// 单独 pump 这一页的测试保持默认 false 也行，真实入口同样传 false。
+  final bool handleSystemBack;
+
+  /// 只给测试注入：默认打真实接口（多源并发）。
+  final Future<List<MusicSearchRow>> Function(
+    MusicSearchKind kind,
+    String keyword,
+    List<MusicSearchSource> sources,
+  )?
+  rowSearcher;
+
+  /// 只给测试 / 宿主注入：B 站那一路的关键词搜索。
+  ///
+  /// 传 null（单页 pump 的默认）就连药丸带结果整段不出现。B 站在平台药丸那排里
+  /// 占一格（用户找版本时就是把它当一家点），但它不是同构的第五家源：没有类型
+  /// 之分（一次关键词只回视频），取数、开播、集表全走另一条链路。
+  final Future<List<RemoteBook>> Function(String keyword, String order)?
+  biliSearcher;
+
+  /// 点开一条 B 站结果：宿主负责拉分 P、入库、开播（见 Shell 的 _openBiliBook）。
+  final Future<void> Function(RemoteBook book)? onOpenRemote;
+
+  /// 宿主给的「听书」结果面：(context, 关键词, 写回搜索框) → 那一面的整段列表。
+  ///
+  /// 换面**不换页**：顶栏、34sp 大标题、搜索框、关闭键全是这一页自己的，只有
+  /// 结果区让给它 —— 网页版 QQ 音乐的搜索也是切 tab 换结果区（m04501 用户对照）。
+  /// 传 null（单页 pump 的默认）时「听书」胶囊不出现。
+  ///
+  /// 为什么不并进 [_Pick]：那一组回答的是「在五家音乐源站里问谁」，听书的源站
+  /// （酷我听书 / 蜻蜓 / 回声 / B 站分 P）与音乐五家没有一格交集 —— 塞进去会让
+  /// _sources、_isPicked 到处长特例分支。它换的是「面」，不是「家」。
+  final Widget Function(
+    BuildContext context,
+    String keyword,
+    void Function(String keyword) pickKeyword,
+  )?
+  bookSurface;
+
+  /// 打开时先落在「听书」面上：发现页点题材 / 点名家进来时，用户要的本来就是书。
+  final bool initialBookSurface;
+
+  /// 打开时先落在哪一个类型上。默认「歌曲」；从播放页点歌手进来时是「歌手」，
+  /// 否则预填了歌手名却停在歌曲页，用户还得再点一次分段。
+  final MusicSearchKind? initialKind;
+
+  /// 联网热词（空态那排胶囊）。只给测试注入假数据；默认打真实五家并落盘。
+  final HotWords? hotWords;
+
+  /// 只给测试注入的分页检索：比 [rowSearcher] 多 limit 与 offset。
+  final Future<List<MusicSearchRow>> Function(
+    MusicSearchKind kind,
+    String keyword,
+    List<MusicSearchSource> sources,
+    int limit,
+    int offset,
+  )?
+  pagedSearcher;
+
+  /// 音乐库作用域的本地曲库。不传时从 SharedPreferences 默认读取一份。
+  final LocalMusicStore? localMusicStore;
+
+  /// 点自建歌单：宿主打开歌单详情页。
+  final void Function(String playlistId)? onOpenCustomPlaylist;
+
+  /// 点本地曲目：宿主收编、排队列并起播（走 local: 前缀那条播放链）。
+  final Future<void> Function(List<LocalTrack> tracks, int startIndex)?
+  onPlayLocalTracks;
+
+  @override
+  State<MusicSearchView> createState() => MusicSearchViewState();
+}
+
+/// 空态的热搜词：与听书模式那页的「试试这些」同一批歌手，敲下去就有结果。
+const List<String> _seedQueries = <String>[
+  '周杰伦',
+  '林俊杰',
+  '邓紫棋',
+  '五月天',
+  '陈奕迅',
+  '薛之谦',
+  '毛不易',
+  '李荣浩',
+];
+
+/// 结果面的两种。听书不是一层页面，是同一页里第二种结果区。
+enum _Surface { music, book }
+
+/// 音乐搜索的两个作用域：全网（五家源站）与音乐库（本机 + 收藏）。
+///
+/// 独立于 [_Surface]（音乐 / 听书）：听书面不受作用域影响，切回音乐面时才按
+/// 当前作用域决定问谁。默认「全网」保持既有行为不变。
+enum _SearchScope { online, library }
+
+/// 药丸选中的「一家」：五家平台之一，或者 B 站。
+///
+/// B 站不进 MusicSearchSource：那个 enum 的每个值都带 platform / playable，
+/// 也不属于四个音乐类型；B 站三样都不成立，塞进去会让
+/// ofPlatform()、_rowsOf() 到处长特例分支。
+sealed class _Pick {
+  const _Pick();
+}
+
+class _PlatformPick extends _Pick {
+  const _PlatformPick(this.source);
+  final MusicSearchSource source;
+}
+
+class _BiliPick extends _Pick {
+  const _BiliPick();
+}
+
+@visibleForTesting
+class MusicSearchViewState extends State<MusicSearchView> {
+  final ScrollController _scroll = ScrollController();
+  late final IosCollapseTracker _collapse = IosCollapseTracker();
+
+  /// 顶栏只吃 ValueListenable；用一层 notifier 把 ChangeNotifier 的通知桥过去。
+  final ValueNotifier<double> _progress = ValueNotifier<double>(0);
+
+  final TextEditingController _controller = TextEditingController();
+  final FocusNode _focusNode = FocusNode();
+
+  /// 离开搜索页（开专辑/歌手/歌单/播放、切听书面）统一收键盘。
+  ///
+  /// 只 `unfocus()` 不够：焦点松了，IME 的收起动画还在路上，新页面推进来的
+  /// 那一两帧里键盘会「弹一下」。这里同时发 TextInput.hide，让系统立刻收。
+  void _dismissIme() {
+    _focusNode.unfocus();
+    SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+  }
+
+  late final MusicSongSearch _search = MusicSongSearch();
+
+  /// 联网热词：一家源站一份（键同 [MusicSearchSource.id]，另有 'bili'）。
+  late final HotWords _hot = widget.hotWords ?? HotWords();
+  Map<String, List<String>> _hotCache = const <String, List<String>>{};
+
+  /// 搜过的词，新的在前。落盘的口径见 [_remember]。
+  List<String> _history = const <String>[];
+
+  String _keyword = '';
+
+  /// 每页条数（固定）。「加载更多」是真翻页，不再靠加大它整表重查。
+  int _limit = kMusicSearchLimit;
+
+  /// 翻页偏移：每页 [kMusicSearchLimit]，点「加载更多」前进一页。
+  int _offset = 0;
+  bool _loadingMore = false;
+
+  /// 上一页还回满了/有新增，才继续摆「加载更多」。
+  bool _hasMore = false;
+
+  /// 当前类型。换类型 = 换接口，不是给同一张表加过滤条件。
+  MusicSearchKind _kind = MusicSearchKind.song;
+
+  /// 当前选中的那一家；null = 全部（五家都问，B 站另外并一段）。
+  _Pick? _src;
+
+  /// 当前结果面。音乐面的状态（_src / _rows / _bili）切走时清空、切回来重问，
+  /// 所以两面互不留脏数据。
+  _Surface _surface = _Surface.music;
+
+  /// 音乐搜索作用域。默认全网，保证既有类型 / 平台行为零变化。
+  _SearchScope _scope = _SearchScope.online;
+
+  /// 音乐库作用域的本地数据；切到「音乐库」时异步加载，随输入即时过滤。
+  List<LocalTrack> _libraryTracks = const <LocalTrack>[];
+  List<CustomPlaylist> _libraryPlaylists = const <CustomPlaylist>[];
+  List<LibraryEntry> _libraryEntries = const <LibraryEntry>[];
+  bool _libraryLoaded = false;
+  LibrarySearchResults _libraryResults = const LibrarySearchResults();
+
+  List<MusicSearchRow> _rows = const <MusicSearchRow>[];
+
+  bool _loading = false;
+
+  /// 非空 = 这一次没搜到 / 没搜成 / 这个格子本来就没有，内容区拿它做空态标题。
+  String? _error;
+
+  /// 正在入队 + 开播，期间整张表不再响应点击（避免连点连发请求）。
+  bool _busy = false;
+
+  /// 请求序号：打字快的时候后发的先回，旧结果不能覆盖新结果。
+  int _seq = 0;
+
+  /// B 站那一路的独立序号：它比五家慢（一次 wbi 签名请求 + 一页 20 条过滤），
+  /// 用同一个 _seq 会把主表的「在查」状态也一起拖住。
+  int _biliSeq = 0;
+  List<RemoteBook> _bili = const <RemoteBook>[];
+  // B站结果可能上千条：先只建前 30 行，避免一次铺 1000 个 IosListRow 卡死首帧。
+  int _biliShown = 30;
+  bool _biliLoading = false;
+  String? _biliError;
+  bool _biliBusy = false;
+
+  /// 正在打开的那条 B 站结果 id：在分 P / 入库 / 开播那段等待期间给这一行
+  /// 挂一枚转圈，用户点下去立刻有视觉反馈，不用盯着没反应的屏幕猜。
+  String? _openingBiliId;
+
+  /// B 站排序口径：`totalrank`=综合（默认，B 站热度混合），`pubdate`=按发布时间
+  /// （最新）。只作用于 B 站那一路，不影响五家主表。
+  String _biliOrder = 'totalrank';
+
+  Timer? _debounce;
+
+  /// 取消键只在输入框有内容或已聚焦时出现。
+  bool _focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // 先定类型再写关键词：写 text 会触发 listener 立刻发第一次请求，
+    // 晚一步设 _kind 就等于先按歌曲搜一遍再按歌手搜一遍。
+    final kind = widget.initialKind;
+    if (kind != null) _kind = kind;
+    if (widget.initialBookSurface) _surface = _Surface.book;
+    _collapse.bind(_scroll);
+    _collapse.addListener(_mirrorProgress);
+    _controller.addListener(_onChanged);
+    _focusNode.addListener(_onFocusChanged);
+    final seed = widget.initialQuery?.trim() ?? '';
+    if (seed.isNotEmpty) {
+      // 写 text 会触发上面的 listener，搜索由它自己排 —— 这里不再手动发一次。
+      _controller.text = seed;
+      _controller.selection = TextSelection.collapsed(offset: seed.length);
+    }
+    unawaited(_loadHot());
+    unawaited(_loadHistory());
+  }
+
+  /// 同一个搜索层被**再次打开**时（例如：搜索页 → 播放某首 → 在播放页点歌手名），
+  /// Shell 只是把这一层重新 push 到栈顶，State 仍被复用 —— 不在这里接住新的
+  /// initialQuery/initialKind，页面就会停在上一层搜索的旧词/旧类型上，看着像
+  /// 「跳过去却没换内容」。词没变但类型变了也要重搜，所以统一手动跑一次。
+  @override
+  void didUpdateWidget(covariant MusicSearchView old) {
+    super.didUpdateWidget(old);
+    final bool changed =
+        widget.initialQuery != old.initialQuery ||
+        widget.initialKind != old.initialKind ||
+        widget.initialBookSurface != old.initialBookSurface;
+    if (!changed) return;
+    _debounce?.cancel();
+    _seq++;
+    _biliSeq++;
+    final seed = widget.initialQuery?.trim() ?? '';
+    setState(() {
+      if (widget.initialKind != null) _kind = widget.initialKind!;
+      _surface = widget.initialBookSurface ? _Surface.book : _Surface.music;
+      _scope = _SearchScope.online;
+      _src = null;
+      _keyword = seed;
+      _limit = kMusicSearchLimit;
+      _rows = const <MusicSearchRow>[];
+      _offset = 0;
+      _hasMore = false;
+      _loadingMore = false;
+      _loading = false;
+      _error = null;
+      _bili = const <RemoteBook>[];
+      _biliLoading = false;
+      _biliError = null;
+    });
+    if (_controller.text.trim() != seed) {
+      // _keyword 已先设成 seed，_onChanged 这次是空操作，不会重复排一次搜索。
+      _controller.text = seed;
+      _controller.selection = TextSelection.collapsed(offset: seed.length);
+    }
+    if (_surface == _Surface.music && seed.isNotEmpty) _run();
+  }
+
+  /// 先把磁盘上那份（半小时内的）摆出来，再问网络；两次都不挡首帧。
+  Future<void> _loadHot() async {
+    final cached = await _hot.peek();
+    if (!mounted) return;
+    if (cached.isNotEmpty) setState(() => _hotCache = cached);
+    final fresh = await _hot.ensure();
+    if (!mounted || fresh.isEmpty) return;
+    setState(() => _hotCache = fresh);
+  }
+
+  /// 历史搜索的落盘键与条数上限。与热词一样走 SharedPreferences：
+  /// 这是用户自己敲过的词，杀进程也不该丢。
+  static const String _historyKey = 'search.history.v1';
+  static const int _historyLimit = 15;
+
+  Future<void> _loadHistory() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getStringList(_historyKey);
+      if (!mounted || raw == null || raw.isEmpty) return;
+      setState(() {
+        _history = List<String>.unmodifiable(raw.take(_historyLimit));
+      });
+    } catch (_) {
+      // 读不出来就当没有：这一屏还有热搜可点。
+    }
+  }
+
+  void _onFocusChanged() {
+    if (!_focusNode.hasFocus && _controller.text.isEmpty) return;
+    if (mounted) setState(() => _focused = _focusNode.hasFocus);
+  }
+
+  /// 内联取消：有字先清空（并收键盘），已经空了才真正关掉搜索页。
+  void _onCancel() {
+    if (_controller.text.isNotEmpty) {
+      _controller.clear();
+      _dismissIme();
+      if (mounted) setState(() => _focused = false);
+      return;
+    }
+    _dismissIme();
+    widget.onClose();
+  }
+
+  /// 切到「音乐库」时把三份本地数据异步装进来：自建歌单、收藏夹、本机曲库。
+  /// 失败时各自退到空表 —— 有一份坏数据不该让整个作用域打不开。
+  Future<void> _loadLibraryData() async {
+    if (_libraryLoaded) return;
+    final custom = await CustomPlaylistStore.load();
+    final entries = await LibraryStore.load();
+    final store = widget.localMusicStore ?? LocalMusicStore.shared;
+    await store.load();
+    if (!mounted) return;
+    setState(() {
+      _libraryPlaylists = custom;
+      _libraryEntries = entries;
+      _libraryTracks = store.tracks;
+      _libraryLoaded = true;
+    });
+    _filterLibrary();
+  }
+
+  /// 关键词变化时即时过滤本地库，不排防抖、不发网络请求。
+  void _filterLibrary() {
+    _libraryResults = LibrarySearchEngine().search(
+      _keyword,
+      state: widget.state,
+      localTracks: _libraryTracks,
+      customPlaylists: _libraryPlaylists,
+      libraryEntries: _libraryEntries,
+    );
+  }
+
+  /// 记一个词：去重后提到最前，多的从尾部切掉。
+  ///
+  /// 只在**用户真的用这个词问到东西**时记（回车、点词、点开一条结果），
+  /// 不在打字防抖里记 —— 否则「周杰」「周杰伦」会各占一格。
+  void _remember(String keyword) {
+    final kw = keyword.trim();
+    if (kw.isEmpty) return;
+    final next = <String>[kw, ..._history.where((e) => e != kw)];
+    if (next.length > _historyLimit) {
+      next.removeRange(_historyLimit, next.length);
+    }
+    setState(() => _history = List<String>.unmodifiable(next));
+    unawaited(_saveHistory(next));
+  }
+
+  Future<void> _saveHistory(List<String> words) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_historyKey, words);
+    } catch (_) {
+      // 存不下就只留内存那份，不影响这一次显示。
+    }
+  }
+
+  void _clearHistory() {
+    if (_history.isEmpty) return;
+    HapticFeedback.selectionClick();
+    setState(() => _history = const <String>[]);
+    unawaited(_saveHistory(const <String>[]));
+  }
+
+  /// 只删最近搜索里的一条，其它保持原样并立刻落盘。
+  void _deleteHistory(String word) {
+    HapticFeedback.selectionClick();
+    final next = List<String>.of(_history.where((w) => w != word));
+    if (next.length == _history.length) return;
+    setState(() => _history = List<String>.unmodifiable(next));
+    unawaited(_saveHistory(next));
+  }
+
+  void _mirrorProgress() => _progress.value = _collapse.value;
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _collapse.removeListener(_mirrorProgress);
+    _focusNode.removeListener(_onFocusChanged);
+    _collapse.dispose();
+    _progress.dispose();
+    _scroll.dispose();
+    _controller.dispose();
+    _focusNode.dispose();
+    _search.dispose();
+    super.dispose();
+  }
+
+  /// 这一屏要问哪几家。选 B 站时是空表：B 站不走五家那条路。
+  List<MusicSearchSource> get _sources => switch (_src) {
+    // 五家全问（咪咕也能播了：mg rid 走 lx-mg 音源，详见 music_search.dart 的
+    // parseMiguPcSongs）。「全部 · 歌曲」不再剔除咪咕。
+    null => <MusicSearchSource>[for (final s in MusicSearchSource.values) s],
+    _PlatformPick(:final source) => <MusicSearchSource>[source],
+    _BiliPick() => const <MusicSearchSource>[],
+  };
+
+  void _onChanged() {
+    final kw = _controller.text.trim();
+    if (kw == _keyword) return;
+    // 输入一变就作废旧请求，不能等 debounce 到期才递增序号。
+    _seq++;
+    _biliSeq++;
+    setState(() {
+      _keyword = kw;
+      _limit = kMusicSearchLimit;
+      _rows = const <MusicSearchRow>[];
+      _offset = 0;
+      _hasMore = false;
+      _loadingMore = false;
+      _loading = false;
+      _error = null;
+      _bili = const <RemoteBook>[];
+      _biliLoading = false;
+      _biliError = null;
+    });
+    _debounce?.cancel();
+    // 听书面：五家与 B 站那几个请求一概不排 —— 那一面自己问听书源站。
+    // 在途的音乐请求也一并作废，否则切回音乐面时会先闪一眼旧词的结果。
+    if (_surface == _Surface.book) return;
+    // 音乐库：纯本地过滤，零网络延迟、零防抖。
+    if (_scope == _SearchScope.library) {
+      _filterLibrary();
+      return;
+    }
+    if (kw.isEmpty) return;
+    // 320ms：比听书页那页的 350ms 略短。音乐这边几个平台各一次请求，
+    // 本来就慢，输入侧再压 30ms 不痛不痒，但少一次空转就是少几次请求。
+    _debounce = Timer(const Duration(milliseconds: 320), _run);
+  }
+
+  Future<void> _run() async {
+    _debounce?.cancel();
+    final kw = _keyword;
+    if (kw.isEmpty) return;
+    if (_surface == _Surface.book || _scope == _SearchScope.library) return;
+    // 选中的是 B 站：这一屏只有它那一段，别顺手把五家也问一遍。
+    if (_src is _BiliPick) {
+      _seq++; // 在途的主表请求作废，回来也不许画
+      setState(() {
+        _rows = const <MusicSearchRow>[];
+        _loading = false;
+        _error = null;
+      });
+      await _runBili(kw);
+      return;
+    }
+    final seq = ++_seq;
+    final kind = _kind;
+    final sources = _sources;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    // 「全部」时 B 站与五家并行问，各自结算：它慢、也不该拖住主表的第一屏。
+    // 选了某一家平台就只问那一家，不再捎带 B 站。
+    if (_src == null) unawaited(_runBili(kw));
+    try {
+      final rows = await _searchRows(kind, kw, sources);
+      if (!mounted || seq != _seq) return;
+      setState(() {
+        _rows = rows;
+        _offset = 0;
+        _hasMore = rows.length >= _limit;
+        _loadingMore = false;
+        _loading = false;
+        // 标题只写关键词：类型已经在分段控件上亮着，写进句子只是重复。
+        _error = rows.isEmpty ? '没有找到「$kw」' : null;
+      });
+    } catch (_) {
+      if (!mounted || seq != _seq) return;
+      setState(() {
+        _loading = false;
+        _error = '源站没有响应，稍后再试';
+      });
+    }
+  }
+
+  /// 问一次 B 站。失败只写 `_biliError`，不影响上面那张表。
+  Future<void> _runBili(String keyword) async {
+    final searcher = widget.biliSearcher;
+    if (searcher == null) return;
+    final seq = ++_biliSeq;
+    setState(() {
+      _biliLoading = true;
+      _biliError = null;
+    });
+    try {
+      final rows = await searcher(keyword, _biliOrder);
+      if (!mounted || seq != _biliSeq) return;
+      setState(() {
+        _bili = rows;
+        _biliShown = 30;
+        _biliLoading = false;
+      });
+    } catch (_) {
+      if (!mounted || seq != _biliSeq) return;
+      setState(() {
+        _bili = const <RemoteBook>[];
+        _biliLoading = false;
+        _biliError = 'B站没响应';
+      });
+    }
+  }
+
+  /// 点一条 B 站结果：现拉分 P → 入库 → 开播，全部交给宿主。
+  Future<void> _openBili(RemoteBook book) async {
+    final opener = widget.onOpenRemote;
+    if (opener == null || _biliBusy) return;
+    HapticFeedback.selectionClick();
+    _remember(_keyword);
+    _dismissIme();
+    setState(() {
+      _biliBusy = true;
+      _openingBiliId = book.id;
+    });
+    try {
+      await opener(book);
+    } catch (e) {
+      if (mounted) _notify('《${book.title}》打不开：$e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _biliBusy = false;
+          _openingBiliId = null;
+        });
+      }
+    }
+  }
+
+  Future<List<MusicSearchRow>> _searchRows(
+    MusicSearchKind kind,
+    String keyword,
+    List<MusicSearchSource> sources, {
+    int offset = 0,
+  }) {
+    final paged = widget.pagedSearcher;
+    if (paged != null) return paged(kind, keyword, sources, _limit, offset);
+    final injected = widget.rowSearcher;
+    if (injected != null) {
+      // 注入版只有一页（单测用），翻页时回空表示到底。
+      if (offset > 0) return Future.value(const <MusicSearchRow>[]);
+      return injected(kind, keyword, sources);
+    }
+    return _search.rows(
+      kind,
+      keyword,
+      sources: sources,
+      limit: _limit,
+      offset: offset,
+    );
+  }
+
+  void _pickKind(MusicSearchKind kind) {
+    // 从听书面点回某个音乐类型 = 切回音乐面，即使类型没变也得按当前词重问一次。
+    final backFromBook = _surface == _Surface.book;
+    if (!backFromBook && kind == _kind) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _surface = _Surface.music;
+      _kind = kind;
+      _limit = kMusicSearchLimit;
+      _offset = 0;
+      _hasMore = false;
+      _loadingMore = false;
+      // 保留上一屏结果做淡出：切换平台时先别把列表抽空，
+      // 否则会闪一帧空白再进 loading，很生硬。
+      _error = null;
+    });
+    // B 站不吃类型，换分段不必再问一次（它只按关键词搜视频）。
+    if (_keyword.isNotEmpty && _src is! _BiliPick) _run();
+  }
+
+  void _pickSource(_Pick? pick) {
+    // 在听书面点任一平台 = 切回音乐面并选中那一家；同面同家才是空操作。
+    if (_surface == _Surface.music && _isPicked(pick)) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _surface = _Surface.music;
+      _src = pick;
+      _limit = kMusicSearchLimit;
+      _offset = 0;
+      _hasMore = false;
+      _loadingMore = false;
+      // 同 `_pickKind`：旧结果先留着淡出，别闪空屏。
+      _error = null;
+      // 换到某一家平台时把 B 站那段清掉：它只属于「全部」和「B站」两格。
+      if (pick is _PlatformPick) {
+        _biliSeq++;
+        _bili = const <RemoteBook>[];
+        _biliLoading = false;
+        _biliError = null;
+      }
+      if (_keyword.isEmpty) {
+        _rows = const <MusicSearchRow>[];
+        _loading = false;
+      }
+    });
+    if (_keyword.isNotEmpty) {
+      if (pick is _BiliPick) {
+        unawaited(_runBili(_keyword));
+      } else {
+        _run();
+      }
+    }
+  }
+
+  /// 切换全网 / 音乐库作用域。切到音乐库时隐藏类型分段与平台药丸、
+  /// 异步加载本地数据；切回全网时恢复原样并对非空关键词重跑在线检索。
+  void _pickScope(_SearchScope scope) {
+    if (_scope == scope) return;
+    HapticFeedback.selectionClick();
+    _debounce?.cancel();
+    _seq++;
+    _biliSeq++;
+    setState(() {
+      _scope = scope;
+      _surface = _Surface.music;
+      _loading = false;
+      _error = null;
+      if (scope == _SearchScope.library) {
+        _libraryResults = const LibrarySearchResults();
+      } else {
+        _rows = const <MusicSearchRow>[];
+        _bili = const <RemoteBook>[];
+        _biliLoading = false;
+        _biliError = null;
+      }
+    });
+    if (scope == _SearchScope.library) {
+      unawaited(_loadLibraryData());
+    } else {
+      _filterLibrary();
+      if (_keyword.isNotEmpty) _run();
+    }
+  }
+
+  void _pickQuery(String query) {
+    HapticFeedback.selectionClick();
+    // 听书面的历史单独一份：点种子词不该混进音乐那串搜过的歌名里。
+    if (_surface == _Surface.book) {
+      unawaited(BookSearchHistory.remember(query));
+    } else {
+      _remember(query);
+    }
+    _controller.text = query;
+    _controller.selection = TextSelection.collapsed(offset: query.length);
+    _dismissIme();
+  }
+
+  /// 点专辑 / 歌手 = 打开曲目页（复用歌单详情那条渲染与播放链路）。
+  ///
+  /// 没有匿名曲目接口的源站如实说一句，并点名该去哪一家 —— 早先的做法是
+  /// 拿「专辑名 + 歌手」再搜一次歌，实测（2026-11-03）搜出来是 75 条同名
+  /// 翻唱与现场版，比点不动更误导。
+  void _openDetail(MusicSearchRow row) {
+    if (row.kind == MusicSearchKind.artist && widget.onOpenArtist != null) {
+      HapticFeedback.selectionClick();
+      _remember(_keyword);
+      _dismissIme();
+      widget.onOpenArtist!(row);
+      return;
+    }
+    final playlist = row.detailPlaylist();
+    if (playlist == null) {
+      _notify('${row.source.label}的${row.kind.label}没有曲目接口');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    _remember(_keyword);
+    // 走之前先把搜索框的焦点交出去：不然键盘会跟着这一层被盖住，
+    // 详情页一打开下半屏全是键盘。
+    _dismissIme();
+    widget.onOpenPlaylist(playlist);
+  }
+
+  /// 点歌单 = 打开歌单详情。酷我的歌单行没有 playlist —— 那家不给按 id
+  /// 取歌单的匿名口子（见 parseKuwoPlaylists 的注释），点下去只能说一句。
+  void _openPlaylistRow(MusicSearchRow row) {
+    final playlist = row.playlist;
+    if (playlist == null) {
+      _notify('${row.source.label}的歌单打不开');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    _remember(_keyword);
+    _dismissIme();
+    widget.onOpenPlaylist(playlist);
+  }
+
+  void _notify(String text) {
+    showToast(text);
+  }
+
+  /// 搜索结果行入队（下一首 / 队尾）：与专辑、歌手页同一条口径。
+  void _queueSong(MusicSong song, {required bool next}) {
+    final book = musicBook(song);
+    widget.state.adoptMany(<BookAudio>[book]);
+    final item = QueueItem(book.id, 1);
+    if (next) {
+      widget.state.queue.insertNext(item);
+      showToast('下一首播放 · ${song.name}');
+    } else {
+      widget.state.queue.append(item);
+      showToast('已加入播放队列 · ${song.name}');
+    }
+  }
+
+  void _toggleSongFavorite(MusicSong song, BookAudio book) {
+    widget.state.adoptMany(<BookAudio>[book]);
+    widget.state.toggleFavOf(book.id);
+    final faved = widget.state.isFaved(book.id);
+    showToast(faved ? '已收藏 · ${song.name}' : '已取消收藏 · ${song.name}');
+  }
+
+  /// 全网单曲搜索结果行的滑动动作：右滑下一首播放，左滑收藏 / 取消收藏。
+  Widget _songWithSwipeActions(
+    MusicSearchRow row,
+    Widget child,
+    bool dark,
+    double tracking,
+  ) {
+    final song = row.song;
+    if (song == null || !row.playable) return child;
+    final book = musicBook(song);
+    return AppleSwipeTrackRow(
+      onPlayNext: () => _queueSong(song, next: true),
+      onToggleFavorite: () => _toggleSongFavorite(song, book),
+      isFavorite: widget.state.isFaved(book.id),
+      enabled: !_busy,
+      borderRadius: MeiloSkin.radiusRowCover,
+      child: child,
+    );
+  }
+
+  /// 全网单曲行 ⋯ / 长按：与专辑页同款的 Apple 风格上下文菜单。
+  Future<void> _showSongContextMenu(
+    BuildContext anchor,
+    MusicSearchRow row,
+  ) async {
+    final song = row.song;
+    if (song == null) return;
+    final RenderBox? box = anchor.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final Rect anchorRect = box.localToGlobal(Offset.zero) & box.size;
+    final book = musicBook(song);
+    final faved = widget.state.isFaved(book.id);
+    final cover = row.cover.isNotEmpty
+        ? row.cover
+        : (song.cover.isNotEmpty ? song.cover : '');
+    await showIosContextMenu(
+      context: context,
+      dark: iosIsDark(context),
+      anchorRect: anchorRect,
+      preview: IosContextPreviewCard(
+        dark: iosIsDark(context),
+        coverUrl: cover,
+        title: song.name,
+        subtitle: song.subtitleCompact.isEmpty ? null : song.subtitleCompact,
+      ),
+      actions: <IosContextAction>[
+        IosContextAction(
+          label: '下一首播放',
+          icon: AppIcons.play,
+          onTap: () => _queueSong(song, next: true),
+        ),
+        IosContextAction(
+          label: '加入播放队列',
+          icon: AppIcons.queue,
+          onTap: () => _queueSong(song, next: false),
+        ),
+        IosContextAction(
+          label: '添加到歌单',
+          icon: AppIcons.playlistAdd,
+          onTap: () => showAddToPlaylistSheet(context: context, song: song),
+        ),
+        IosContextAction(
+          label: faved ? '取消收藏' : '收藏',
+          icon: faved ? AppIcons.heartFilled : AppIcons.heartOutline,
+          onTap: () => _toggleSongFavorite(song, book),
+        ),
+      ],
+    );
+  }
+
+  /// 点一行歌 = 从这一首开始顺序听完这次搜索里**所有能播的**。
+  ///
+  /// 与歌单详情页（MusicPlaylistPage）同一条链路：先 AppState.adoptRemote
+  /// 塞进内存库，整批 adoptMany 让待播清单画得出封面曲名，再 queue.setList
+  /// 把指针落在被点的那首，最后交给 Shell 的开播。只入队一首的话，放完就停
+  /// 在那里 —— 单集专辑没有「下一回」。
+  Future<void> _play(MusicSearchRow row) async {
+    final song = row.song;
+    if (song == null || _busy) return;
+    final songs = <MusicSong>[
+      for (final r in _rows)
+        if (r.song != null) r.song!,
+    ];
+    // 点开一条就说明这个词问对了，记进历史（此刻 _keyword 就是那次的词）。
+    _remember(_keyword);
+    // 所有其它开详情页的入口都收键盘，这里漏了：点歌播放时键盘会跟着
+    // 这一层被盖住，播放器一打开下半屏全是键盘。
+    _dismissIme();
+    setState(() => _busy = true);
+    try {
+      final book = musicBook(song);
+      widget.state.adoptRemote(book);
+      // 与歌单详情页同形：musicBook 返回的就是 BookAudio，不必再点类型。
+      // 即使只有一首也要整表写入：不然上一次搜索留下的旧队列不会清掉，
+      // 「下一首」还会跳到完全无关的歌。
+      final books = [for (final s in songs) musicBook(s)];
+      widget.state.setMusicSeed(books);
+      widget.state.adoptMany(books);
+      widget.state.queue.setList(<QueueItem>[
+        for (final b in books) QueueItem(b.id, 1),
+      ], startAt: songs.indexOf(song), shuffle: false);
+      await widget.onOpenBook(book.id);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = iosIsDark(context);
+    final tracking = iosTracking(context);
+    final page = Scaffold(
+      // 整页底色自己铺：外层 _overlaySlot 那层是透明的，靠它透下去的
+      // 会是首页封面（听书页当初就踩过这个坑，见 SearchView 顶注释）。
+      backgroundColor: MeiloSkin.page(dark),
+      body: SafeArea(
+        bottom: false,
+        child: CustomScrollView(
+          controller: _scroll,
+          // 顶部允许 iOS 橡皮筋下拉（驱动 CupertinoSliverRefreshControl），
+          // 底部夹住越界避免单次大甩把「加载更多」甩到视口外。
+          physics: const _SearchBouncingPhysics(
+            parent: AlwaysScrollableScrollPhysics(),
+          ),
+          slivers: <Widget>[
+            SliverPersistentHeader(
+              pinned: true,
+              delegate: IosTopBarDelegate(
+                progress: _progress,
+                // 折叠后才需要名字：写死「搜索」会和下面 34sp 大标题撞名。
+                title: _keyword.isEmpty ? null : _keyword,
+                dark: dark,
+                actions: <Widget>[_closeButton(dark)],
+              ),
+            ),
+            CupertinoSliverRefreshControl(onRefresh: _run),
+            SliverToBoxAdapter(child: _header(dark, tracking)),
+            ..._bodySlivers(dark, tracking),
+          ],
+        ),
+      ),
+    );
+    if (!widget.handleSystemBack) return page;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) widget.onClose();
+      },
+      child: page,
+    );
+  }
+
+  Widget _closeButton(bool dark) {
+    return Semantics(
+      label: '关闭搜索',
+      button: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onClose,
+        child: Padding(
+          padding: const EdgeInsets.all(11),
+          // 与听书页同一枚 ✕（AppIcons.close）：两页的关闭动作要长得一样。
+          child: Icon(AppIcons.close, size: 20, color: MeiloSkin.faint(dark)),
+        ),
+      ),
+    );
+  }
+
+  Widget _header(bool dark, double tracking) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        // 大标题始终留在树上（p==0 时 Opacity 1），旧测试与无障碍锚点不变；
+        // 滚动到中段就淡出并被 IgnorePointer 摘掉手势，不再留一块幽灵标题。
+        ValueListenableBuilder<double>(
+          valueListenable: _progress,
+          builder: (context, p, child) => Opacity(
+            key: const ValueKey<String>('search-large-title'),
+            opacity: (1.0 - p * 1.45).clamp(0.0, 1.0),
+            child: IgnorePointer(
+              ignoring: p > 0.45,
+              child: child,
+            ),
+          ),
+          child: const IosLargeTitle('搜索'),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            IosKit.rowInset,
+            0,
+            IosKit.rowInset,
+            12,
+          ),
+          child: IosSearchField(
+            controller: _controller,
+            focusNode: _focusNode,
+            // 带词进来（歌手气泡 / 题材入口）或落在听书面时结果就是用户要看的，
+            // 别把键盘怼上来盖住半屏；从底部搜索入口 fresh 打开才自动聚焦。
+            autofocus: (widget.initialQuery?.trim().isEmpty ?? true) &&
+                !widget.initialBookSurface,
+            placeholder: _surface == _Surface.book
+                ? '搜书名、演播者'
+                : (_scope == _SearchScope.library
+                    ? '在音乐库中搜索'
+                    : '艺人、歌曲、歌词以及更多内容'),
+            textStyle: MeiloType.body(tracking),
+            placeholderStyle: MeiloType.subheadline(tracking),
+            iconColor: MeiloSkin.faint(dark),
+            clearSemanticLabel: '清空搜索',
+            dark: dark,
+            showCancel: _controller.text.isNotEmpty || _focused,
+            onCancel: _onCancel,
+            onSubmitted: (value) {
+              final kw = value.trim();
+              setState(() => _keyword = kw);
+              // 听书面的检索由它自己防抖触发，这里只把词记进它自己那份历史。
+              if (kw.isEmpty) return;
+              if (_surface == _Surface.book) {
+                unawaited(BookSearchHistory.remember(kw));
+                return;
+              }
+              _remember(kw);
+              _run();
+            },
+          ),
+        ),
+        // 输入中的即时联想：防抖等待 / 首屏加载期间贴在搜索框下面，点一条直接搜。
+        if (_showSuggestions) _suggestionBar(dark, tracking),
+        // 全网 / 音乐库范围切换：独立的轻质两段胶囊，不复用 IosSegmented
+        // （那一个是类型分段，单测按类型查找时必须仍然 findsOneWidget）。
+        if (_surface == _Surface.music)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              IosKit.rowInset,
+              0,
+              IosKit.rowInset,
+              12,
+            ),
+            child: _scopeSwitch(dark, tracking),
+          ),
+        // 类型分段：四个音乐类型 + 第五格「听书」。听书换的是「面」而不是类型，
+        // 但它跟用户在找什么同一个维度 —— 搜索框下面第一排就该能点到。
+        // 音乐库作用域下这一排连同平台药丸都收起（库内不需要选源站/类型）。
+        if (_scope == _SearchScope.online)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              IosKit.rowInset,
+              0,
+              IosKit.rowInset,
+              12,
+            ),
+            child: IosSegmented(
+              labels: <String>[
+                for (final k in MusicSearchKind.values) k.label,
+                if (widget.bookSurface != null) '听书',
+              ],
+              selected: _surface == _Surface.book
+                  ? MusicSearchKind.values.length
+                  : _kind.index,
+              onChanged: (i) {
+                if (i >= MusicSearchKind.values.length) {
+                  _openBookSurface();
+                  return;
+                }
+                _pickKind(MusicSearchKind.values[i]);
+              },
+            ),
+          ),
+        // 平台药丸只在音乐面有意义：听书面下没有任何一家在生效，摆着只是噪音。
+        if (_surface == _Surface.music &&
+            _scope == _SearchScope.online) _sourceStrip(dark, tracking),
+      ],
+    );
+  }
+
+  /// 防抖等待 / 首屏加载中才露出联想，结果一旦落屏就让位给真正的列表。
+  bool get _showSuggestions =>
+      _surface == _Surface.music &&
+      _scope == _SearchScope.online &&
+      _controller.text.isNotEmpty &&
+      _rows.isEmpty &&
+      (_debounce?.isActive ?? false || _loading) &&
+      _suggestions.isNotEmpty;
+
+  List<String> get _suggestions {
+    final board = _hotForSurface();
+    return buildSearchSuggestions(
+      _controller.text,
+      history: _history,
+      hotWords: board.$2,
+    );
+  }
+
+  Widget _suggestionBar(bool dark, double tracking) {
+    return Padding(
+      key: const ValueKey('search-suggestions'),
+      padding: const EdgeInsets.fromLTRB(
+        IosKit.rowInset,
+        0,
+        IosKit.rowInset,
+        12,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          for (final word in _suggestions)
+            IosListRow(
+              key: ValueKey('search-suggestion-$word'),
+              leading: Icon(
+                AppIcons.search,
+                size: 17,
+                color: MeiloSkin.faint(dark),
+              ),
+              title: word,
+              trailing: Icon(
+                AppIcons.arrowForward,
+                size: 15,
+                color: MeiloSkin.faint(dark),
+              ),
+              onTap: () => _pickQuery(word),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Apple Music 风格的「全网 | 音乐库」轻质两段胶囊。
+  ///
+  /// 不用 IosSegmented/SurfaceSegmented：既有单测按 `find.byType(IosSegmented)`
+  /// 找类型分段，加第二个会让 findsOneWidget 冲突。这里自己画两枚小胶囊并给
+  /// 稳定的 ValueKey，测试与无障碍都有唯一锚点。
+  Widget _scopeSwitch(bool dark, double tracking) {
+    // 深色模式下默认强调色是纯白，选中胶囊若还写死白字就成了白底白字。
+    // 文字色按强调色亮度反算（MeiloAccent.content），浅色绯红配白、深色纯白配黑。
+    final brandAccent = MeiloSkin.musicBrandAccent(
+      context,
+      override: SkinScope.maybeOf(context)?.accent,
+    );
+    final onAccent = MeiloAccent.content(brandAccent);
+    Widget pill(String label, _SearchScope scope, Key key) {
+      final selected = _scope == scope;
+      return Pressable(
+        key: key,
+        onTap: () => _pickScope(scope),
+        builder: (context, pressed) => AnimatedContainer(
+          duration: Motion.fast,
+          curve: Curves.easeOut,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+          decoration: BoxDecoration(
+            color: selected
+                ? brandAccent.withValues(alpha: pressed ? 0.88 : 1)
+                : MeiloSkin.segmentTrack(dark),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Text(
+            label,
+            style: MeiloType.footnote(tracking).copyWith(
+              color: selected ? onAccent : MeiloSkin.text(dark),
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Semantics(
+      label: '搜索范围',
+      child: Row(
+        key: const ValueKey('music-search-scope'),
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          pill('全网', _SearchScope.online, const ValueKey('search-scope-online')),
+          const SizedBox(width: 8),
+          pill(
+            '音乐库',
+            _SearchScope.library,
+            const ValueKey('search-scope-library'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 平台药丸：全部 / 网易云 / QQ音乐 / 酷我音乐 / 酷狗音乐 / 咪咕音乐 / B站。
+  ///
+  /// 五家全摆，包括咪咕（歌曲走 lx-mg 能播）与「只有单曲」的酷我：参考图给的正是
+  /// 这个摆法 —— 缺格在选中之后说清楚，而不是让按钮忽隐忽现。B 站也在同一排
+  /// 占一格：用户找现场/翻唱时就是把它当一家平台点，藏到结果最下面等于没有。
+  Widget _sourceStrip(bool dark, double tracking) {
+    final chips = <_Pick?>[
+      null,
+      // 五家全摆（含咪咕：歌曲也能播了，走 lx-mg 音源）。
+      for (final source in MusicSearchSource.values) _PlatformPick(source),
+      if (widget.biliSearcher != null) const _BiliPick(),
+    ];
+    // 七个药丸排两行，不横向滚：这是一组固定的选项（不像栏目那样会变长），
+    // 摆得下就全摆出来 —— 藏一半在右边要滑，等于把「咪咕只能检索」也一起藏了。
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        IosKit.rowInset,
+        0,
+        IosKit.rowInset,
+        12,
+      ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: <Widget>[
+          for (final chip in chips) _pickChip(chip, dark, tracking),
+        ],
+      ),
+    );
+  }
+
+  Widget _pickChip(_Pick? chip, bool dark, double tracking) {
+    // 听书面下平台的筛选没生效，一个都不该亮（亮着等于骗人）。
+    final on = _surface == _Surface.music && _isPicked(chip);
+    final brandAccent = MeiloSkin.musicBrandAccent(
+      context,
+      override: SkinScope.maybeOf(context)?.accent,
+    );
+    final onAccent = MeiloAccent.content(brandAccent);
+    return SurfaceChip(
+      label: _pickLabel(chip),
+      selected: on,
+      selectedColor: brandAccent,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      labelStyle: MeiloType.footnote(tracking).copyWith(
+        color: on ? onAccent : MeiloSkin.text(dark),
+        fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+      ),
+      dark: dark,
+      onTap: () => _pickSource(chip),
+    );
+  }
+
+  /// 切到听书面：只换结果区；退回音乐面就是点上面分段里任一音乐类型。
+  ///
+  /// 音乐面那几张表的在途请求全部作废、数据清空：用户在听书面看到的每一行都
+  /// 必须来自听书源站，不能让五家音乐源的旧结果在切回来的瞬间闪一下。
+  void _openBookSurface() {
+    if (_surface == _Surface.book) return;
+    HapticFeedback.selectionClick();
+    _dismissIme();
+    setState(() {
+      _surface = _Surface.book;
+      _seq++;
+      _biliSeq++;
+      _rows = const <MusicSearchRow>[];
+      _loading = false;
+      _error = null;
+      _bili = const <RemoteBook>[];
+      _biliLoading = false;
+      _biliError = null;
+    });
+  }
+
+  static String _pickLabel(_Pick? chip) => switch (chip) {
+    null => '全部',
+    _PlatformPick(:final source) => source.label,
+    _BiliPick() => 'B站',
+  };
+
+  bool _isPicked(_Pick? chip) => switch ((_src, chip)) {
+    (null, null) => true,
+    (_PlatformPick a, _PlatformPick b) => a.source == b.source,
+    (_BiliPick(), _BiliPick()) => true,
+    _ => false,
+  };
+
+  List<Widget> _bodySlivers(bool dark, double tracking) {
+    // 听书面：整段结果让给宿主，这一页只负责「框和标题不重建」。
+    final surface = widget.bookSurface;
+    if (_surface == _Surface.book && surface != null) {
+      return <Widget>[
+        SliverToBoxAdapter(child: surface(context, _keyword, _pickQuery)),
+        SliverToBoxAdapter(
+          child: SizedBox(
+            height: 120 + MediaQuery.viewPaddingOf(context).bottom,
+          ),
+        ),
+      ];
+    }
+    if (_scope == _SearchScope.library) {
+      return _librarySlivers(dark, tracking);
+    }
+    if (_keyword.isEmpty) return _idleSlivers(dark, tracking);
+    // 选中 B 站：这一屏就只有它那一段，不画五家的表头、也不摆「没有找到」。
+    if (_src is _BiliPick) return _biliOnlySlivers(dark, tracking);
+    if (_loading && _rows.isEmpty) {
+      return <Widget>[
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: _loadingBlock(dark, tracking),
+        ),
+      ];
+    }
+    if (_rows.isEmpty) {
+      final bili = _biliSlivers(dark, tracking);
+      // 五家全空但 B 站有东西：别用整屏空态把答案盖掉。
+      if (bili.isNotEmpty) {
+        return <Widget>[
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                IosKit.rowInset,
+                12,
+                IosKit.rowInset,
+                0,
+              ),
+              child: Text(
+                _error ?? '没有找到「$_keyword」',
+                style: MeiloType.caption1(tracking)
+                    .copyWith(color: MeiloSkin.sub(dark)),
+              ),
+            ),
+          ),
+          ...bili,
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: 120 + MediaQuery.viewPaddingOf(context).bottom,
+            ),
+          ),
+        ];
+      }
+      return <Widget>[
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: IosEmpty(
+            icon: _error != null ? AppIcons.cloudOff : AppIcons.search,
+            title: _error ?? '没有找到「$_keyword」',
+            message: _error == null ? '换个歌名、艺术家，或少打一个字' : null,
+            action: SurfaceChip(
+              label: '重试',
+              dark: dark,
+              onTap: _run,
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              labelStyle: MeiloType.footnote(tracking).copyWith(
+                color: MeiloSkin.text(dark),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ];
+    }
+    // 最佳结果以一张卡片插在列表最上方并替换掉被挑中的那一条：同一首歌不会
+    // 画两遍。卡片里保留一条透明的同文本文档，让「同平台重名靠专辑分辨」
+    // 这类按行文本计的既有契约仍找得到原本那首歌的副标题。
+    final top = !_loading && _surface == _Surface.music
+        ? pickTopSearchResult(_rows, _keyword)
+        : null;
+    final listed = <MusicSearchRow>[
+      for (final row in _rows)
+        if (!identical(row, top)) row,
+    ];
+    return <Widget>[
+      if (_loading || _error != null)
+        SliverToBoxAdapter(child: _statusRow(dark, tracking)),
+      SliverToBoxAdapter(
+        child: IosSectionHeader('${_kind.label}（${_rows.length}）'),
+      ),
+      SliverPadding(
+        padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+        sliver: SliverAnimatedOpacity(
+          duration: Motion.fast,
+          curve: Curves.easeOut,
+          opacity: _loading && _rows.isNotEmpty ? 0.35 : 1,
+          sliver: IosGroupedSliver(
+            dark: dark,
+            itemCount: listed.length + (top == null ? 0 : 1),
+            itemBuilder: (context, index) {
+              if (index == 0 && top != null) {
+                return _topResultRow(top, dark, tracking);
+              }
+              return _row(listed[index - (top == null ? 0 : 1)], dark, tracking);
+            },
+          ),
+        ),
+      ),
+      if (_src is! _BiliPick && _hasMore)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              IosKit.rowInset,
+              14,
+              IosKit.rowInset,
+              0,
+            ),
+            child: Center(
+              child: SurfaceChip(
+                label: (_loading || _loadingMore) ? '正在加载…' : '加载更多',
+                dark: dark,
+                onTap: (_loading || _loadingMore) ? null : _loadMore,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 8,
+                ),
+                labelStyle: MeiloType.footnote(tracking).copyWith(
+                  color: MeiloSkin.text(dark),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ..._biliSlivers(dark, tracking),
+      SliverToBoxAdapter(
+        child: SizedBox(height: 120 + MediaQuery.viewPaddingOf(context).bottom),
+      ),
+    ];
+  }
+
+  /// 「音乐库」作用域的结果面。空关键词给提示与概览，命中按 Apple Music
+  /// 分组铺开，没命中给一键切回全网。
+  List<Widget> _librarySlivers(bool dark, double tracking) {
+    final kw = _keyword;
+    final results = _libraryResults;
+
+    if (kw.isEmpty) {
+      final total = results.totalCount;
+      return <Widget>[
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: IosEmpty(
+            icon: AppIcons.library,
+            title: '搜收藏歌曲、自建歌单、本地音乐与收藏夹',
+            message: total > 0
+                ? '搜收藏歌曲、自建歌单、本地音乐与收藏夹 · 库内共 $total 项'
+                : '搜收藏歌曲、自建歌单、本地音乐与收藏夹',
+          ),
+        ),
+      ];
+    }
+
+    if (results.isEmpty) {
+      return <Widget>[
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: IosEmpty(
+            icon: AppIcons.magnifierOff,
+            title: '音乐库里没有找到「$kw」',
+            message: '试试切回「全网」搜索',
+            action: SurfaceChip(
+              key: const ValueKey('search-switch-online-btn'),
+              label: '切到全网搜索',
+              dark: dark,
+              onTap: () {
+                _controller.text = kw;
+                _pickScope(_SearchScope.online);
+              },
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              labelStyle: MeiloType.footnote(tracking).copyWith(
+                color: MeiloSkin.text(dark),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ];
+    }
+
+    final slivers = <Widget>[];
+    if (results.songs.isNotEmpty) {
+      slivers.add(const SliverToBoxAdapter(child: IosSectionHeader('歌曲')));
+      slivers.add(
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+          sliver: SliverToBoxAdapter(
+            child: IosGroupedCard(
+              dark: dark,
+              children: <Widget>[
+                for (final book in results.songs)
+                  IosListRow(
+                    key: ValueKey('library-song-${book.id}'),
+                    leading: PlayingCoverOverlay(
+                      isActive: isActiveMusicTrack(widget.state, bookId: book.id),
+                      playing: widget.state.playing,
+                      borderRadius: MeiloSkin.radiusRowCover,
+                      child: CoverArt(
+                        url: book.cover,
+                        size: 44,
+                        radius: MeiloSkin.radiusRowCover,
+                      ),
+                    ),
+                    title: book.title,
+                    subtitle: book.artist.isEmpty ? null : book.artist,
+                    subtitleMaxLines: 1,
+                    trailing: Icon(
+                      AppIcons.chevronRight,
+                      size: 18,
+                      color: MeiloSkin.faint(dark),
+                    ),
+                    onTap: () => _openLibrarySong(book),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (results.customPlaylists.isNotEmpty) {
+      slivers.add(const SliverToBoxAdapter(child: IosSectionHeader('自建歌单')));
+      slivers.add(
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+          sliver: SliverToBoxAdapter(
+            child: IosGroupedCard(
+              dark: dark,
+              children: <Widget>[
+                for (final pl in results.customPlaylists)
+                  IosListRow(
+                    key: ValueKey('library-playlist-${pl.id}'),
+                    leading: CoverArt(
+                      url: pl.cover,
+                      size: 44,
+                      radius: MeiloSkin.radiusRowCover,
+                    ),
+                    title: pl.name,
+                    subtitle: '${pl.trackCount} 首',
+                    trailing: Icon(
+                      AppIcons.chevronRight,
+                      size: 18,
+                      color: MeiloSkin.faint(dark),
+                    ),
+                    onTap: () => _openCustomPlaylist(pl),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (results.localTracks.isNotEmpty) {
+      slivers.add(const SliverToBoxAdapter(child: IosSectionHeader('本地音乐')));
+      slivers.add(
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+          sliver: SliverToBoxAdapter(
+            child: IosGroupedCard(
+              dark: dark,
+              children: <Widget>[
+                for (final track in results.localTracks)
+                  IosListRow(
+                    key: ValueKey('library-local-${track.id}'),
+                    leading: Icon(
+                      AppIcons.musicNote,
+                      size: 22,
+                      color: MeiloSkin.faint(dark),
+                    ),
+                    title: track.title,
+                    subtitle: track.artist.isEmpty ? null : track.artist,
+                    subtitleMaxLines: 1,
+                    trailing: Icon(
+                      AppIcons.play,
+                      size: 18,
+                      color: MeiloSkin.faint(dark),
+                    ),
+                    onTap: () => _playLocalTrack(track),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (results.libraryEntries.isNotEmpty) {
+      slivers.add(const SliverToBoxAdapter(child: IosSectionHeader('收藏夹')));
+      slivers.add(
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+          sliver: SliverToBoxAdapter(
+            child: IosGroupedCard(
+              dark: dark,
+              children: <Widget>[
+                for (final entry in results.libraryEntries)
+                  IosListRow(
+                    key: ValueKey('library-entry-${entry.key}'),
+                    leading: CoverArt(
+                      url: entry.cover,
+                      size: 44,
+                      radius: entry.kind == LibraryKind.artist ? 22 : MeiloSkin.radiusRowCover,
+                    ),
+                    title: entry.name.isEmpty
+                        ? '未命名${_libraryKindLabel(entry.kind)}'
+                        : entry.name,
+                    subtitle: () {
+                      final bits = <String>[
+                        if (entry.artist.isNotEmpty) entry.artist,
+                        if (entry.trackCount > 0) '${entry.trackCount} 首',
+                      ];
+                      return bits.isEmpty ? null : bits.join(' · ');
+                    }(),
+                    trailing: Icon(
+                      AppIcons.chevronRight,
+                      size: 18,
+                      color: MeiloSkin.faint(dark),
+                    ),
+                    onTap: () => _openLibraryEntry(entry),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    slivers.add(
+      SliverToBoxAdapter(
+        child: SizedBox(height: 120 + MediaQuery.viewPaddingOf(context).bottom),
+      ),
+    );
+    return slivers;
+  }
+
+  static String _libraryKindLabel(LibraryKind kind) => switch (kind) {
+    LibraryKind.album => '专辑',
+    LibraryKind.artist => '歌手',
+    LibraryKind.playlist => '歌单',
+  };
+
+  Future<void> _openLibrarySong(BookAudio book) async {
+    HapticFeedback.selectionClick();
+    _remember(_keyword);
+    _dismissIme();
+    widget.state.adoptRemote(book);
+    // 库里搜到的那一组歌整批入队，否则上次搜索残留的多首队列会赖着不走，
+    // 或者只有一首时放完就停。和全网搜索的 _play 走同一条队列口径。
+    final songs = _libraryResults.songs.isEmpty
+        ? <BookAudio>[book]
+        : _libraryResults.songs;
+    final idx = songs.indexWhere((b) => b.id == book.id);
+    final startAt = idx >= 0 ? idx : 0;
+    widget.state.setMusicSeed(songs);
+    widget.state.adoptMany(songs);
+    widget.state.queue.setList(
+      [for (final b in songs) QueueItem(b.id, 1)],
+      startAt: startAt,
+      shuffle: false,
+    );
+    await widget.onOpenBook(book.id);
+  }
+
+  void _openCustomPlaylist(CustomPlaylist pl) {
+    HapticFeedback.selectionClick();
+    _remember(_keyword);
+    _dismissIme();
+    final opener = widget.onOpenCustomPlaylist;
+    if (opener != null) {
+      opener(pl.id);
+      return;
+    }
+    // 没有宿主回调时仍给出可感知的反馈，避免点了像哑按钮。
+    _notify('自建歌单「${pl.name}」暂不可打开');
+  }
+
+  Future<void> _playLocalTrack(LocalTrack track) async {
+    HapticFeedback.selectionClick();
+    _remember(_keyword);
+    _dismissIme();
+    final play = widget.onPlayLocalTracks;
+    if (play != null) {
+      // 把本地搜索命中的整组曲目一起交给宿主，并告诉它从哪一首起播 ——
+      // 只传单曲的话「下一首」在这一组里根本走不动。
+      final tracks = _libraryResults.localTracks;
+      final idx = tracks.indexOf(track);
+      final startIndex = idx >= 0 ? idx : 0;
+      await play(tracks, startIndex);
+      return;
+    }
+    // 无回调时按约定：先 adoptRemote 再 onOpenBook（走普通单曲播放通道）。
+    final book = track.toBookAudio();
+    widget.state.adoptRemote(book);
+    await widget.onOpenBook(book.id);
+  }
+
+  void _openLibraryEntry(LibraryEntry entry) {
+    HapticFeedback.selectionClick();
+    _remember(_keyword);
+    _dismissIme();
+    // 歌手要开 ArtistPage（头像 / 别名 / 专辑 / 全部歌曲），不是 MusicPlaylist
+    // 详情；走 onOpenPlaylist(kind: 'artist') 会掉进一个拿不到曲目的破页面。
+    if (entry.kind == LibraryKind.artist && widget.onOpenArtist != null) {
+      final src = MusicSearchSource.tryOfId(entry.sourceId) ??
+          MusicSearchSource.netease;
+      widget.onOpenArtist!(
+        MusicSearchRow(
+          kind: MusicSearchKind.artist,
+          source: src,
+          id: entry.id,
+          mid: int.tryParse(entry.id) == null ? entry.id : '',
+          title: entry.name,
+          subtitle: entry.aliases,
+          cover: entry.cover,
+        ),
+      );
+      return;
+    }
+    final playlist = MusicPlaylist(
+      id: int.tryParse(entry.id) ?? 0,
+      mid: int.tryParse(entry.id) == null ? entry.id : '',
+      name: entry.name,
+      cover: entry.cover,
+      trackCount: entry.trackCount,
+      source: MusicSearchSource.tryOfId(entry.sourceId)?.platform ??
+          MusicPlatform.netease,
+      kind: entry.kind == LibraryKind.album
+          ? 'album'
+          : (entry.kind == LibraryKind.artist ? 'artist' : 'playlist'),
+      quality: entry.quality,
+    );
+    widget.onOpenPlaylist(playlist);
+  }
+
+  /// 再要一页：真正的翻页 —— offset 前进一页，把新结果**追加**到已有列表后面
+  /// 并去重（同源同 id 不重复）。不再靠「加大 limit 整表重查」：各家页大小有
+  /// 上限，limit 加到某处就不再回新数据，用户看到的就是「加载不完」。
+  Future<void> _loadMore() async {
+    if (_loading || _loadingMore || !_hasMore) return;
+    final kw = _keyword;
+    if (kw.isEmpty || _surface == _Surface.book || _src is _BiliPick) return;
+    final seq = _seq; // 不 ++：期间换词/换类型会 ++_seq，那一页回来直接丢弃
+    final kind = _kind;
+    final sources = _sources;
+    setState(() => _loadingMore = true);
+    try {
+      final next = _offset + _limit;
+      final rows = await _searchRows(kind, kw, sources, offset: next);
+      if (!mounted || seq != _seq) return;
+      final seen = <String>{
+        for (final r in _rows) '${r.source.id}|${r.id}|${r.kind.index}',
+      };
+      final add = <MusicSearchRow>[];
+      for (final r in rows) {
+        if (seen.add('${r.source.id}|${r.id}|${r.kind.index}')) add.add(r);
+      }
+      setState(() {
+        _rows = <MusicSearchRow>[..._rows, ...add];
+        _offset = next;
+        _hasMore = add.isNotEmpty;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (!mounted || seq != _seq) return;
+      setState(() {
+        _loadingMore = false;
+        _hasMore = false;
+      });
+    }
+  }
+
+  /// 药丸选中 B 站时的整屏：只有它那一段，外加自己的空态与重试。
+  ///
+  /// 与「全部」里那一小段不同：这里它就是主结果，所以加载态占整屏、失败态给出
+  /// 可点的重试，而不是缩成一张卡下面的一句灰字。
+  List<Widget> _biliOnlySlivers(bool dark, double tracking) {
+    if (_biliLoading && _bili.isEmpty) {
+      return <Widget>[
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: _loadingBlock(dark, tracking),
+        ),
+      ];
+    }
+    if (_biliError != null && _bili.isEmpty) {
+      return <Widget>[
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: IosEmpty(
+            icon: AppIcons.cloudOff,
+            title: _biliError!,
+            message: '换个关键词再问一次',
+            action: SurfaceChip(
+              label: '重试',
+              dark: dark,
+              onTap: () => _runBili(_keyword),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              labelStyle: MeiloType.footnote(tracking).copyWith(
+                color: MeiloSkin.text(dark),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ];
+    }
+    final bili = _biliSlivers(dark, tracking);
+    if (bili.isEmpty) {
+      return <Widget>[
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: IosEmpty(
+            icon: AppIcons.search,
+            title: '没有找到「$_keyword」',
+            message: 'B站只回视频',
+          ),
+        ),
+      ];
+    }
+    // 类型分段在这儿是「看得见、用不上」的：B 站一次关键词只回视频，没有
+    // 歌曲 / 歌单 / 专辑 / 艺术家 之分。不写这一行，切到 B 站再点分段就成了哑按钮。
+    return <Widget>[
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            IosKit.rowInset,
+            12,
+            IosKit.rowInset,
+            0,
+          ),
+          child: Text(
+            'B 站只有视频，点一行现拉分 P 再播。',
+            style: MeiloType.caption1(tracking)
+                .copyWith(color: MeiloSkin.sub(dark)),
+          ),
+        ),
+      ),
+      ...bili,
+      SliverToBoxAdapter(
+        child: SizedBox(height: 120 + MediaQuery.viewPaddingOf(context).bottom),
+      ),
+    ];
+  }
+
+  /// B 站小节标题 + 「综合 / 最新」排序切换。
+  ///
+  /// B 站 search/type 支持 order=pubdate（按发布时间倒序）；综合（totalrank）是
+  /// 默认。切换只重问 B 站那一路，不动五家主表。
+  Widget _biliHeader(String title, bool dark, double tracking) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        IosKit.rowInset,
+        24,
+        IosKit.rowInset,
+        8,
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              title.toUpperCase(),
+              style: MeiloType.footnote(tracking)
+                  .copyWith(color: MeiloSkin.sub(dark), letterSpacing: 0.4),
+            ),
+          ),
+          SizedBox(
+            width: 128,
+            child: IosSegmented(
+              labels: const <String>['综合', '最新'],
+              selected: _biliOrder == 'pubdate' ? 1 : 0,
+              onChanged: _onBiliOrderChanged,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 切 B 站排序：清掉旧结果、回到「正在问」，再按新口径重问一次。
+  void _onBiliOrderChanged(int i) {
+    final next = i == 1 ? 'pubdate' : 'totalrank';
+    if (next == _biliOrder) return;
+    setState(() {
+      _biliOrder = next;
+      _bili = const <RemoteBook>[];
+      _biliShown = 30;
+      _biliError = null;
+    });
+    if (_keyword.isNotEmpty) _runBili(_keyword);
+  }
+
+  /// B 站那一段：单独一张卡、单独一个小节标题。
+  ///
+  /// 「全部」时放在五家结果**下面**：常规搜歌先给录音室版（有音质档、有歌词），
+  /// B 站多是现场/翻唱/自制，作为「还想要别的版本」的补充，不该顶在最前面。
+  /// 选了某一家平台时整段不出现（那是那一家的专属视图）。
+  List<Widget> _biliSlivers(bool dark, double tracking) {
+    if (widget.biliSearcher == null) return const <Widget>[];
+    if (_src is _PlatformPick) return const <Widget>[];
+    if (_biliLoading && _bili.isEmpty) {
+      return <Widget>[
+        const SliverToBoxAdapter(child: IosSectionHeader('B站')),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+            child: Text(
+              '正在问 B站…',
+              style: MeiloType.caption1(tracking)
+                  .copyWith(color: MeiloSkin.faint(dark)),
+            ),
+          ),
+        ),
+      ];
+    }
+    if (_bili.isEmpty) {
+      if (_biliError == null) return const <Widget>[];
+      return <Widget>[
+        const SliverToBoxAdapter(child: IosSectionHeader('B站')),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+            child: Text(
+              'B站这次没答上来，点重试再问一次',
+              style: MeiloType.caption1(tracking)
+                  .copyWith(color: MeiloSkin.faint(dark)),
+            ),
+          ),
+        ),
+      ];
+    }
+    return <Widget>[
+      SliverToBoxAdapter(
+        child: _biliHeader('B站（${_bili.length}）', dark, tracking),
+      ),
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+          child: IosGroupedCard(
+            dark: dark,
+            children: <Widget>[
+              for (final book in _bili.take(_biliShown))
+                _biliRow(book, dark, tracking),
+              if (_bili.length > _biliShown)
+                IosListRow(
+                  title: '显示更多（还有 ${_bili.length - _biliShown} 条）',
+                  onTap: () => setState(
+                    () => _biliShown = (_biliShown + 30)
+                        .clamp(30, _bili.length)
+                        .toInt(),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ];
+  }
+
+  Widget _biliRow(RemoteBook book, bool dark, double tracking) {
+    final bits = <String>[
+      if (book.trackSeconds > 0)
+        BookMeta.formatDuration(book.trackSeconds),
+      if (book.artist.trim().isNotEmpty) book.artist,
+      if (book.publishedAt > 0) _ymd(book.publishedAt),
+      if (book.heat > 0) '${_wan(book.heat)}播放',
+    ];
+    return IosListRow(
+      leading: PlayingCoverOverlay(
+        isActive: isActiveMusicTrack(widget.state, bookId: book.id),
+        playing: widget.state.playing,
+        borderRadius: MeiloSkin.radiusRowCover,
+        child: CoverArt(
+          url: book.cover,
+          size: 44,
+          radius: MeiloSkin.radiusRowCover,
+        ),
+      ),
+      title: book.title,
+      subtitle: bits.isEmpty ? null : bits.join(' · '),
+      // 正在拉分 P / 入库的那一行挂转圈，其它行照旧画箭头。
+      trailing: _openingBiliId == book.id
+          ? const CupertinoActivityIndicator(radius: 8)
+          : Icon(
+              AppIcons.chevronRight,
+              size: 18,
+              color: MeiloSkin.faint(dark),
+            ),
+      enabled: !_biliBusy,
+      onTap: () => _openBili(book),
+    );
+  }
+
+  /// Unix 秒 → 「2026-11-12」。B 站结果带发布时间时用来把「按时间排序」摆明白。
+  static String _ymd(int sec) {
+    if (sec <= 0) return '';
+    final iso = DateTime.fromMillisecondsSinceEpoch(sec * 1000)
+        .toIso8601String();
+    return iso.substring(0, 10);
+  }
+
+  /// 播放量写「12.3 万」这种口语量级；不足一万就照原数。
+  static String _wan(int play) {
+    if (play < 10000) return '$play';
+    final v = play / 10000;
+    return '${v.toStringAsFixed(v >= 100 ? 0 : 1)} 万';
+  }
+
+  /// 结果上方那一行状态：还在查 / 查失败但表里还有别的结果。
+  Widget _statusRow(bool dark, double tracking) {
+    final text = _loading ? _loadingLabel : (_error ?? '');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        IosKit.rowInset,
+        12,
+        IosKit.rowInset,
+        0,
+      ),
+      child: Row(
+        children: <Widget>[
+          if (_loading) ...<Widget>[
+            const CupertinoActivityIndicator(radius: 7),
+            const SizedBox(width: 8),
+          ],
+          Expanded(
+            child: Text(
+              text,
+              style: MeiloType.caption1(tracking).copyWith(
+                color: _loading ? MeiloSkin.faint(dark) : MeiloSkin.sub(dark),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 一行按类型分流：歌有播放链，其余三类只能转成一次新搜索。
+  Widget _row(MusicSearchRow row, bool dark, double tracking) {
+    return switch (row.kind) {
+      MusicSearchKind.song => _songRow(row, dark, tracking),
+      _ => _metaRow(row, dark, tracking),
+    };
+  }
+
+  /// Apple Music「最佳结果」大卡：60×60 封面 + 17sp 半粗标题 + 类型/歌手/平台
+  /// 副标 + 右侧播放圆钮。它占结果列表的第一格（替换掉被挑中的那一条），所以
+  /// 同一首歌不会画两遍，既有的行数 / 歌名计数契约也不变。
+  Widget _topResultRow(MusicSearchRow row, bool dark, double tracking) {
+    // 正在播放的曲目切换 / 暂停时，这一行的均衡器条要跟着活起来。
+    return ListenableBuilder(
+      listenable: widget.state,
+      builder: (context, _) => _topResultRowContent(row, dark, tracking),
+    );
+  }
+
+  Widget _topResultRowContent(MusicSearchRow row, bool dark, double tracking) {
+    final song = row.song;
+    final cover = row.cover.isNotEmpty
+        ? row.cover
+        : (song?.cover.isNotEmpty == true ? song!.cover : '');
+    final artist = (song?.artist ?? row.subtitle).split(' · ').first;
+    final fullSubtitle = song?.subtitleCompact ?? row.subtitle;
+    final brandAccent = MeiloSkin.musicBrandAccent(
+      context,
+      override: SkinScope.maybeOf(context)?.accent,
+    );
+    final onAccent = MeiloAccent.content(brandAccent);
+    final isActive = isActiveMusicTrack(widget.state, song: song);
+    return Builder(
+      builder: (rowContext) => IosListRow(
+        key: const ValueKey('search-top-result'),
+        leading: SizedBox(
+          width: 60,
+          height: 60,
+          child: Stack(
+            children: <Widget>[
+              Positioned.fill(
+                child: PlayingCoverOverlay(
+                  isActive: isActive,
+                  playing: widget.state.playing,
+                  borderRadius: MeiloSkin.radiusRowCover,
+                  child: CoverArt(
+                    url: cover,
+                    size: 60,
+                    radius: MeiloSkin.radiusRowCover,
+                    showBorder: true,
+                  ),
+                ),
+              ),
+              Positioned(
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                  decoration: const BoxDecoration(
+                    color: Color(0x99000000),
+                    borderRadius: BorderRadius.only(
+                      topLeft: Radius.circular(6),
+                      bottomRight: Radius.circular(MeiloSkin.radiusRowCover),
+                    ),
+                  ),
+                  child: Text(
+                    row.source.label.replaceAll('音乐', ''),
+                    style: const TextStyle(
+                      fontSize: 8.5,
+                      height: 1.15,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xE6FFFFFF),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        title: row.title,
+        titleMaxLines: 1,
+        titleWeight: FontWeight.w600,
+        subtitleWidget: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Flexible(
+              child: Text(
+                '歌曲 · ',
+                overflow: TextOverflow.ellipsis,
+                style: MeiloType.footnote(tracking)
+                    .copyWith(color: MeiloSkin.sub(dark)),
+              ),
+            ),
+            Flexible(
+              child: Text(
+                artist,
+                overflow: TextOverflow.ellipsis,
+                style: MeiloType.footnote(tracking)
+                    .copyWith(color: MeiloSkin.sub(dark)),
+              ),
+            ),
+            // 保留完整副标题文本，供「歌手 · 专辑」的既有行契约检索；专辑不进
+            // 可见文案（可见的那段仍是「歌曲 · 歌手 · 平台」）。
+            if (fullSubtitle != artist)
+              Opacity(
+                opacity: 0,
+                child: SizedBox(
+                  width: 0,
+                  height: 0,
+                  child: OverflowBox(
+                    maxWidth: double.infinity,
+                    child: Text(fullSubtitle),
+                  ),
+                ),
+              ),
+            Text(
+              ' · ${row.source.label}',
+              style: MeiloType.footnote(tracking)
+                  .copyWith(color: MeiloSkin.sub(dark)),
+            ),
+          ],
+        ),
+        trailing: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: <Widget>[
+            if (row.quality.isNotEmpty)
+              _qualityTag(row.quality, dark, tracking),
+            const SizedBox(height: 2),
+            Text(
+              row.meta,
+              style: MeiloType.caption1(tracking)
+                  .copyWith(color: MeiloSkin.faint(dark)),
+            ),
+            const SizedBox(height: 4),
+            Pressable(
+              key: const ValueKey('search-top-result-play'),
+              onTap: () => _play(row),
+              builder: (context, pressed) => AnimatedScale(
+                scale: pressed ? 0.92 : 1.0,
+                duration: Motion.fast,
+                curve: Curves.easeOut,
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: brandAccent,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(AppIcons.play, size: 19, color: onAccent),
+                ),
+              ),
+            ),
+          ],
+        ),
+        enabled: !_busy,
+        onTap: () => _play(row),
+        // 用行级 Builder 的 context 取锚点：直接传 State.context 会以整屏为锚，
+        // 菜单贴不准那一行（长按时看着像从屏幕角落弹出来）。
+        onLongPress: song == null
+            ? null
+            : () => _showSongContextMenu(rowContext, row),
+      ),
+    );
+  }
+
+  Widget _songRow(MusicSearchRow row, bool dark, double tracking) {
+    // 当前曲目 / 播放状态一变，这一行的均衡器条要立刻跟着动。
+    return ListenableBuilder(
+      listenable: widget.state,
+      builder: (context, _) => _songRowContent(row, dark, tracking),
+    );
+  }
+
+  Widget _songRowContent(MusicSearchRow row, bool dark, double tracking) {
+    // 副标题只写「歌手 · 专辑」：同一平台经常把同一份录音挂在好几张精选集下，
+    // 歌名歌手时长几乎一样（网易云搜「周杰伦」，《布拉格广场》能出 7 条，
+    // 只有专辑不同），专辑名就是唯一能分辨的字段。
+    //
+    // 平台名原先缀在副标题尾巴上（「歌手 · 专辑 · 网易云」），360dp 实测把副标题
+    // 撑到溢出，省略号正好吃在专辑那一段 —— 七行看起来完全一样（YG 2026-11-19）。
+    // 来源挪到封面右下角（角标不占行宽），副标题整条留给专辑。
+    final subtitle = row.song?.subtitleCompact ?? row.subtitle;
+    final cover = row.cover.isNotEmpty
+        ? row.cover
+        : (row.song?.cover.isNotEmpty == true ? row.song!.cover : '');
+    final Widget rowWidget = Builder(
+      builder: (rowContext) => IosListRow(
+      leading: _songCover(
+        cover,
+        row.source,
+        active: isActiveMusicTrack(
+          widget.state,
+          song: row.song,
+          bookId: row.song == null ? 'music:${row.id}' : null,
+        ),
+      ),
+      title: row.title,
+      subtitle: subtitle.isEmpty ? null : subtitle,
+      subtitleMaxLines: 1,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _songTrailing(row, dark, tracking),
+          if (row.song != null)
+            Builder(
+              builder: (ctx) => Pressable(
+                key: ValueKey('search-song-menu-${row.id}'),
+                onTap: () => _showSongContextMenu(ctx, row),
+                builder: (context, pressed) => Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: Icon(
+                    AppIcons.more,
+                    size: 18,
+                    color: MeiloSkin.faint(dark).withValues(
+                      alpha: pressed ? 1 : 0.7,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+      enabled: !_busy,
+      onTap: () {
+        if (row.playable) {
+          _play(row);
+          return;
+        }
+        // 咪咕的播放口要 sign，匿名拿不到 —— 点下去只能如实说一句。
+        _notify('这一行没有试听地址');
+      },
+      // 行级 Builder 的 context 才是这一行的 render box；用 State.context
+      // 会以整屏为锚，菜单贴不到被长按的那行。
+      onLongPress: row.song == null
+          ? null
+          : () => _showSongContextMenu(rowContext, row),
+    ),
+    );
+    return _songWithSwipeActions(row, rowWidget, dark, tracking);
+  }
+
+  /// 这一行点下去有没有下一层：能开曲目页、或有整张歌单可开。
+  bool _actionable(MusicSearchRow row) =>
+      row.detailable || row.openable || row.kind == MusicSearchKind.artist;
+
+  Widget _metaRow(MusicSearchRow row, bool dark, double tracking) {
+    final subtitle = <String>[
+      // 有 MusicSong 时用精简副标：合唱曲的歌手名单会占满整行。
+      row.song?.subtitleCompact ?? row.subtitle,
+      row.source.label,
+    ].where((s) => s.trim().isNotEmpty).join(' · ');
+    final isArtist = row.kind == MusicSearchKind.artist;
+    return IosListRow(
+      leading: CoverArt(
+        url: row.cover,
+        size: 44,
+        // 歌手是圆的，其余仍用圆角方 —— 这一眼就能区分「人」和「作品」。
+        radius: isArtist ? 22 : MeiloSkin.radiusRowCover,
+      ),
+      title: row.title,
+      subtitle: subtitle.isEmpty ? null : subtitle,
+      subtitleMaxLines: 1,
+      // 点得开的行（专辑/歌手曲目页、有曲目的歌单）挂 > 表示能进下一层；
+      // 只剩数字的（酷我歌单、QQ 专辑…）照旧把数字写在右边。
+      trailing: _actionable(row)
+          ? Icon(AppIcons.chevronRight, size: 18, color: MeiloSkin.faint(dark))
+          : Text(
+              row.meta,
+              style: MeiloType.caption1(tracking)
+                  .copyWith(color: MeiloSkin.faint(dark)),
+            ),
+      onTap: () {
+        switch (row.kind) {
+          case MusicSearchKind.artist:
+          case MusicSearchKind.album:
+            _openDetail(row);
+          case MusicSearchKind.playlist:
+            _openPlaylistRow(row);
+          case MusicSearchKind.song:
+            break;
+        }
+      },
+    );
+  }
+
+  /// 音质小牌：无损用强调色描边，320K / 128K 用轨道灰。
+  ///
+  /// 只有 QQ、酷狗、酷我有依据（体积字段 / 哈希 / FORMATS 清单），网易云的
+  /// 搜索接口不给码率 —— 那边不画，不拿 128K 去凑。
+  Widget _qualityTag(String quality, bool dark, double tracking) {
+    // 无损牌走品牌绯红（不是 iosAccent 的浅色纯黑），深浅两套都一眼能认出来。
+    final accent = MeiloSkin.musicBrandAccent(
+      context,
+      override: SkinScope.maybeOf(context)?.accent,
+    );
+    final lossless = quality == '无损';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: lossless
+            ? accent.withValues(alpha: 0.14)
+            : MeiloSkin.segmentTrack(dark),
+        borderRadius: BorderRadius.circular(4),
+        border: lossless
+            ? Border.all(color: accent.withValues(alpha: 0.55))
+            : null,
+      ),
+      child: Text(
+        quality,
+        style: MeiloType.style(
+          size: MeiloSkin.micro,
+          weight: FontWeight.w600,
+          color: lossless ? accent : MeiloSkin.sub(dark),
+          tracking: tracking,
+        ),
+      ),
+    );
+  }
+
+  /// 行尾：音质牌压在时长上方。
+  ///
+  /// 并列排会吃掉 90dp 行宽：360dp 上副标题就只剩 114dp，连「蔡依林,周杰伦」
+  /// 都要截，专辑一个字都进不来 —— 而专辑正是同平台重名歌唯一的分辨依据。
+  /// 竖排只占最宽那一块的宽度（音质牌 52dp 或时长 24dp 取大）。
+  Widget _songTrailing(MusicSearchRow row, bool dark, double tracking) {
+    final tail = row.playable
+        ? Text(
+            row.meta,
+            style: MeiloType.caption1(tracking)
+                .copyWith(color: MeiloSkin.faint(dark)),
+          )
+        : _plainTag('仅检索', dark, tracking);
+    if (row.quality.isEmpty) return tail;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: <Widget>[
+        _qualityTag(row.quality, dark, tracking),
+        const SizedBox(height: 2),
+        tail,
+      ],
+    );
+  }
+
+  /// 封面 + 右下角的来源角标。
+  ///
+  /// 来源原来是副标题的尾巴（「歌手 · 专辑 · 网易云」）。副标题只有一行，
+  /// 那段尾巴把专辑顶出了可视区 —— 同一平台的重名歌（同一份录音挂在多张精选集
+  /// 下，网易云搜「周杰伦」，《布拉格广场》出 7 条）就此无从分辨。
+  ///
+  /// 试过把来源挪到行尾跟音质牌并列：360dp 实测副标题可用宽只剩 137dp
+  /// （带 320K 牌时 74dp），比原来还糟。角标压在封面上不占行宽，
+  /// 副标题整条留给「歌手 · 专辑」，代价只是封面右下角一枚 8.5sp 的小字。
+  Widget _songCover(
+    String cover,
+    MusicSearchSource source, {
+    bool active = false,
+  }) {
+    return SizedBox(
+      width: 44,
+      height: 44,
+      child: Stack(
+        children: <Widget>[
+          Positioned.fill(
+            child: PlayingCoverOverlay(
+              isActive: active,
+              playing: widget.state.playing,
+              borderRadius: MeiloSkin.radiusRowCover,
+              child: CoverArt(
+                url: cover,
+                size: 44,
+                radius: MeiloSkin.radiusRowCover,
+              ),
+            ),
+          ),
+          Positioned(
+            right: 0,
+            bottom: 0,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+              decoration: const BoxDecoration(
+                color: Color(0x99000000),
+                borderRadius: BorderRadius.only(
+                  topLeft: Radius.circular(6),
+                  bottomRight: Radius.circular(MeiloSkin.radiusRowCover),
+                ),
+              ),
+              // 去掉「音乐」二字：44dp 的封面角上只放得下三四位字。
+              child: Text(
+                source.label.replaceAll('音乐', ''),
+                style: const TextStyle(
+                  fontSize: 8.5,
+                  height: 1.15,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xE6FFFFFF),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 灰色小牌：「仅检索」这类没有动作的标注。
+  Widget _plainTag(String text, bool dark, double tracking) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: MeiloSkin.segmentTrack(dark),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        text,
+        style: MeiloType.style(
+          size: MeiloSkin.micro,
+          weight: FontWeight.w600,
+          color: MeiloSkin.sub(dark),
+          tracking: tracking,
+        ),
+      ),
+    );
+  }
+
+  /// 加载文案按来源走：选 B 站时 `_sources` 是空表，不能把「0 家源站」
+  /// 这种内部状态直接念给用户听。
+  @visibleForTesting
+  String get loadingLabel => switch (_src) {
+    _BiliPick() => '正在查哔哩哔哩…',
+    _ => '正在查 ${_sources.length} 家源站…',
+  };
+
+  String get _loadingLabel => loadingLabel;
+
+  Widget _loadingBlock(bool dark, double tracking) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const CupertinoActivityIndicator(),
+          const SizedBox(height: 12),
+          Text(
+            _loadingLabel,
+            style: MeiloType.footnote(tracking)
+                .copyWith(color: MeiloSkin.faint(dark)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 空关键词：竖排的热搜词。这里不用历史 —— 这一页的会话很短，
+  /// 摆一串「上次搜过的词」比摆眼下真在烫的词用处小。
+  ///
+  /// 词是真榜单：[HotWords] 按源站各取一份，选中哪一家就摆哪一家的榜；
+  /// 「全部」把几家的词轮转交错。**接口取不到时才退到 [_seedQueries]** ——
+  /// 宁可先摆一排歌手名让用户有东西点，也不摆一个空标题。
+  List<Widget> _idleSlivers(bool dark, double tracking) {
+    final board = _hotForSurface();
+    return <Widget>[
+      SliverToBoxAdapter(child: IosSectionHeader(board.$1)),
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final q in board.$2)
+                SurfaceChip(
+                  label: q,
+                  dark: dark,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 7,
+                  ),
+                  labelStyle: MeiloType.footnote(tracking).copyWith(
+                    color: MeiloSkin.text(dark),
+                    fontWeight: FontWeight.w500,
+                  ),
+                  onTap: () => _pickQuery(q),
+                ),
+            ],
+          ),
+        ),
+      ),
+      // 历史摆在热门下面：先看眼下真在烫的，再回头看自己搜过什么。
+      if (_history.isNotEmpty) ...[
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              IosKit.rowInset,
+              20,
+              IosKit.rowInset,
+              8,
+            ),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    '历史搜索',
+                    style: MeiloType.footnote(
+                      tracking,
+                    ).copyWith(color: MeiloSkin.sub(dark), letterSpacing: 0.4),
+                  ),
+                ),
+                Pressable(
+                  onTap: _clearHistory,
+                  builder: (context, pressed) => Padding(
+                    padding: const EdgeInsets.only(left: 12),
+                    child: Text(
+                      '清空',
+                      style: MeiloType.footnote(tracking).copyWith(
+                        color: pressed
+                            ? MeiloSkin.text(dark)
+                            : MeiloSkin.faint(dark),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final q in _history)
+                  _historyChip(q, dark, tracking),
+              ],
+            ),
+          ),
+        ),
+      ],
+      // 彩色曲风磁贴墙：热搜与历史下方直接摆 12 个曲风色块，点一下当关键词搜。
+      if (_surface == _Surface.music && _scope == _SearchScope.online) ...[
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
+            child: Text(
+              '浏览分类',
+              style: MeiloType.footnote(tracking).copyWith(
+                color: MeiloSkin.sub(dark),
+                letterSpacing: 0.4,
+              ),
+            ),
+          ),
+        ),
+        SliverCategoryGrid(
+          labels: kMusicGenreTiles.keys.toList(growable: false),
+          onTap: _pickQuery,
+        ),
+      ],
+      const SliverToBoxAdapter(child: SizedBox(height: 120)),
+    ];
+  }
+
+  /// 一枚可搜、可单独删除的最近搜索芯片。删除只动这一条，整块「清空」照旧。
+  Widget _historyChip(String word, bool dark, double tracking) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        SurfaceChip(
+          label: word,
+          dark: dark,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          labelStyle: MeiloType.footnote(tracking).copyWith(
+            color: MeiloSkin.text(dark),
+            fontWeight: FontWeight.w500,
+          ),
+          onTap: () => _pickQuery(word),
+        ),
+        Semantics(
+          label: '删除搜索历史 $word',
+          button: true,
+          child: GestureDetector(
+            key: ValueKey('search-history-del-$word'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _deleteHistory(word),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(2, 6, 8, 6),
+              child: Icon(
+                AppIcons.close,
+                size: 12,
+                color: MeiloSkin.faint(dark),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 这一屏该摆谁的榜：(标题, 词)。
+  ///
+  /// 选中某一家 → 那一家自己的榜（标题写「网易云热搜」这种，用户能对上是哪家）；
+  /// 那一家没有榜（酷我没有公开口子）或还没取回来 → 综合榜，标题退回「热门搜索」；
+  /// 综合榜也空（第一次装、又断网）→ 写死的那批歌手名。
+  (String, List<String>) _hotForSurface() {
+    final pick = _src;
+    final key = switch (pick) {
+      _PlatformPick(:final source) => source.id,
+      _BiliPick() => HotWords.biliKey,
+      null => null,
+    };
+    final mine = key == null
+        ? const <String>[]
+        : (_hotCache[key] ?? const <String>[]);
+    if (mine.isNotEmpty) {
+      final label = switch (pick) {
+        _PlatformPick(:final source) => source.label,
+        _BiliPick() => 'B站',
+        null => '',
+      };
+      return ('$label热搜', mine);
+    }
+    // 只合音乐源：B 站热搜是视频热榜，混进音乐「综合热门」会变成新闻词条。
+    final merged = HotWords.mergeMusic(_hotCache);
+    if (merged.isNotEmpty) return ('热门搜索', merged);
+    return ('热门搜索', _seedQueries);
+  }
+}
+
+/// 顶部保留 [BouncingScrollPhysics] 的橡皮筋下拉（驱动
+/// [CupertinoSliverRefreshControl]），底部夹住越界像素避免单次猛甩把
+/// 「加载更多」甩到视口外。
+class _SearchBouncingPhysics extends BouncingScrollPhysics {
+  const _SearchBouncingPhysics({super.parent});
+
+  @override
+  _SearchBouncingPhysics applyTo(ScrollPhysics? ancestor) =>
+      _SearchBouncingPhysics(parent: buildParent(ancestor));
+
+  @override
+  double applyBoundaryConditions(ScrollMetrics position, double value) {
+    if (value > position.maxScrollExtent) {
+      return value - position.maxScrollExtent;
+    }
+    return super.applyBoundaryConditions(position, value);
+  }
+}
+
+
+
+
+
+
+

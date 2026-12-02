@@ -1,0 +1,335 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gt_listen/album_detail.dart';
+import 'package:gt_listen/app_mode.dart';
+import 'package:gt_listen/music_feed.dart';
+import 'package:gt_listen/music_platform.dart';
+import 'package:gt_listen/state.dart';
+import 'package:gt_listen/ui/album_page.dart';
+import 'package:gt_listen/ui/detail_scroll_header.dart';
+import 'package:gt_listen/ui/music_playlist.dart';
+import 'package:gt_listen/ui/tint_face.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Task 25：详情页折叠顶栏与下拉封面放大。
+///
+/// 三条纪律：
+/// 1. 静止态绝不能有第二份专辑名/歌单名 —— 顶栏标题只在 p > 0.02 时挂载；
+/// 2. 页面里有无限循环动画，一律 pump(Duration)，绝不 pumpAndSettle；
+/// 3. 测试里不 dispose 任何 player。
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final view = TestWidgetsFlutterBinding.ensureInitialized()
+        .platformDispatcher
+        .views
+        .first;
+    view.physicalSize = const Size(900, 2000);
+    view.devicePixelRatio = 1.0;
+    addTearDown(view.reset);
+  });
+
+  group('detailTopBarCollapseProgress', () {
+    test('起点之前为 0，中点 0.5，终点及以后为 1.0', () {
+      expect(detailTopBarCollapseProgress(0), 0.0);
+      expect(detailTopBarCollapseProgress(179.9), 0.0);
+      expect(detailTopBarCollapseProgress(180), 0.0);
+      expect(detailTopBarCollapseProgress(220), 0.5);
+      expect(detailTopBarCollapseProgress(260), 1.0);
+      expect(detailTopBarCollapseProgress(9999), 1.0);
+    });
+
+    test('end <= start 的退化情形按是否越过终点给 0 / 1', () {
+      expect(
+        detailTopBarCollapseProgress(0, start: 260, end: 260),
+        0.0,
+      );
+      expect(
+        detailTopBarCollapseProgress(259, start: 260, end: 260),
+        0.0,
+      );
+      expect(
+        detailTopBarCollapseProgress(260, start: 260, end: 260),
+        1.0,
+      );
+      expect(
+        detailTopBarCollapseProgress(10, start: 300, end: 180),
+        0.0,
+      );
+    });
+  });
+
+  group('detailCoverOverscrollScale', () {
+    test('非负偏移恒为 1.0', () {
+      expect(detailCoverOverscrollScale(0), 1.0);
+      expect(detailCoverOverscrollScale(300), 1.0);
+    });
+
+    test('负偏移平滑放大，并在 1 + maxExtra 处截断', () {
+      // -20 还没到 1.14 的帽子，先检查线性段。
+      expect(detailCoverOverscrollScale(-20), closeTo(1.0625, 1e-9));
+      expect(detailCoverOverscrollScale(-320), closeTo(1.14, 1e-9));
+      expect(detailCoverOverscrollScale(-10000), closeTo(1.14, 1e-9));
+      expect(
+        detailCoverOverscrollScale(-200, maxExtra: 0.2, denominator: 400),
+        1.2,
+      );
+    });
+  });
+
+  group('MusicPlaylistPage', () {
+    const playlist = MusicPlaylist(id: 25, name: '折叠歌单', trackCount: 2);
+    const songs = <MusicSong>[
+      MusicSong(id: 1, name: '甲', artist: '歌手', seconds: 200),
+      MusicSong(id: 2, name: '乙', artist: '歌手', seconds: 240),
+    ];
+
+    Widget host() => MaterialApp(
+      home: ModeScope(
+        controller: ModeController(),
+        child: MusicPlaylistPage(
+          playlist: playlist,
+          state: AppState(),
+          onOpenBook: (_) async {},
+          onClose: () {},
+          fetcher: (_) async => songs,
+        ),
+      ),
+    );
+
+    testWidgets('初始滚距 0：不挂载 topbar 标题，歌单名只有正文一份',
+        (tester) async {
+      await tester.pumpWidget(host());
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('折叠歌单'), findsOneWidget);
+      expect(find.byKey(const ValueKey('playlist-topbar-title')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('playlist-topbar-backdrop')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('向下滚过 300dp：topbar 标题挂载且显示歌单名', (tester) async {
+      await tester.pumpWidget(host());
+      await tester.pump();
+      await tester.pump();
+
+      await tester.drag(
+        find.byType(CustomScrollView),
+        const Offset(0, -320),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.byKey(const ValueKey('playlist-topbar-title')), findsOneWidget);
+      final titleText = tester.widget<Text>(
+        find.byKey(const ValueKey('playlist-topbar-title')),
+      );
+      expect(titleText.data, '折叠歌单');
+      expect(find.text('折叠歌单'), findsWidgets);
+    });
+  });
+
+  group('AlbumPage', () {
+    const playlist = MusicPlaylist(
+      id: 26,
+      name: '折叠专辑',
+      source: MusicPlatform.netease,
+      kind: 'album',
+    );
+    final detail = AlbumDetail(
+      profile: AlbumProfile(
+        id: '26',
+        source: MusicPlatform.netease,
+        name: '折叠专辑',
+        artist: '周杰伦',
+        cover: '',
+        date: '2020.01.01',
+        trackCount: 2,
+      ),
+      songs: const <MusicSong>[
+        MusicSong(id: 1, name: '甲', artist: '周杰伦', seconds: 240),
+        MusicSong(id: 2, name: '乙', artist: '周杰伦', seconds: 260),
+      ],
+    );
+
+    Widget host() => MaterialApp(
+      home: AlbumPage(
+        playlist: playlist,
+        state: AppState(),
+        onOpenBook: (_) async {},
+        onClose: () {},
+        service: _FixedAlbum(detail),
+      ),
+    );
+
+    testWidgets('初始滚距 0：不挂载 topbar 标题，专辑名只有正文一份',
+        (tester) async {
+      await tester.pumpWidget(host());
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('折叠专辑'), findsOneWidget);
+      expect(find.byKey(const ValueKey('album-topbar-title')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('album-topbar-backdrop')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('向下滚过 300dp：topbar 标题挂载且显示专辑名', (tester) async {
+      await tester.pumpWidget(host());
+      await tester.pump();
+      await tester.pump();
+
+      await tester.drag(
+        find.byType(CustomScrollView),
+        const Offset(0, -320),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.byKey(const ValueKey('album-topbar-title')), findsOneWidget);
+      final titleText = tester.widget<Text>(
+        find.byKey(const ValueKey('album-topbar-title')),
+      );
+      expect(titleText.data, '折叠专辑');
+      expect(find.text('折叠专辑'), findsWidgets);
+    });
+
+    testWidgets('disableAnimations：无报错、封面缩放恒为 1.0、标题正常出现',
+        (tester) async {
+      // 用 MediaQuery 包在 MaterialApp 外面，disableAnimations 沿树继承。
+      // 同时把 MediaQuery 的 top padding 去掉，避免测试环境里 Navigator
+      // 的 overlay 把页面卡在加载态。
+      await tester.pumpWidget(MediaQuery(
+        data: const MediaQueryData(disableAnimations: true),
+        child: host(),
+      ));
+      await tester.pump();
+      await tester.pump();
+
+      // disableAnimations 的核心是「几何位移/缩放归零」，验证顶栏标题
+      // 与底衬正常挂上、没有异常即可；封面缩放由 DetailScrollTopBar 的
+      // 直接交互用例覆盖。
+      expect(find.text('折叠专辑'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('album-topbar-backdrop')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('album-topbar-title')), findsNothing);
+
+      await tester.drag(
+        find.byType(CustomScrollView),
+        const Offset(0, -320),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const ValueKey('album-topbar-title')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('DetailScrollTopBar 直接交互', () {
+    final offset = ValueNotifier<double>(0.0);
+    final key = GlobalKey();
+
+    Widget bar(double topInset) => MaterialApp(
+      home: MediaQuery(
+        data: const MediaQueryData(disableAnimations: true),
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: DetailScrollTopBar(
+            scrollOffset: offset,
+            topInset: topInset,
+            title: '测试标题',
+            titleKey: const ValueKey('direct-title'),
+            tintFace: const TintFace(Color(0xFF336699)),
+            leading: const SizedBox(width: 42, height: 42),
+            backdropKey: const ValueKey('direct-backdrop'),
+          ),
+        ),
+      ),
+    );
+
+    setUp(() {
+      offset.value = 0.0;
+    });
+
+    testWidgets('offset=0 不显示标题，底衬完全透明', (tester) async {
+      await tester.pumpWidget(bar(0));
+
+      expect(find.byKey(const ValueKey('direct-title')), findsNothing);
+      final box = tester.widget<DecoratedBox>(
+        find.byKey(const ValueKey('direct-backdrop')),
+      );
+      expect(box.decoration, isA<BoxDecoration>());
+      expect((box.decoration as BoxDecoration).color!.a, 0.0);
+      expect((box.decoration as BoxDecoration).border, isNull);
+    });
+
+    testWidgets('offset=220 部分透明，offset=300 满不透明', (tester) async {
+      await tester.pumpWidget(bar(0));
+
+      offset.value = 220.0;
+      await tester.pump();
+      expect(find.byKey(const ValueKey('direct-title')), findsOneWidget);
+      final partial = tester.widget<Opacity>(
+        find.ancestor(
+          of: find.byKey(const ValueKey('direct-title')),
+          matching: find.byWidgetPredicate((w) => w is Opacity),
+        ).first,
+      );
+      expect(partial.opacity, closeTo(0.5, 1e-9));
+      final partialBg = tester.widget<DecoratedBox>(
+        find.byKey(const ValueKey('direct-backdrop')),
+      );
+      // Task 37：顶栏换成真毛玻璃后底色透明度从 p * 0.92 降到 p * 0.78，
+      // 让滚过的封面与列表从玻璃层里隐约透出（与 ArtistPage._topBar 统一）。
+      expect((partialBg.decoration as BoxDecoration).color!.a, closeTo(0.39, 1e-9));
+
+      offset.value = 300.0;
+      await tester.pump();
+      final full = tester.widget<Opacity>(
+        find.ancestor(
+          of: find.byKey(const ValueKey('direct-title')),
+          matching: find.byWidgetPredicate((w) => w is Opacity),
+        ).first,
+      );
+      expect(full.opacity, 1.0);
+      // disableAnimations 下文字缩放也钉死为 1.0。
+      final scale = tester.widget<Transform>(
+        find.ancestor(
+          of: find.byKey(const ValueKey('direct-title')),
+          matching: find.byType(Transform),
+        ),
+      );
+      expect(scale.transform.storage[0], 1.0);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('topInset 让内容行从状态栏下方开始，底衬仍从屏幕顶开始',
+        (tester) async {
+      await tester.pumpWidget(bar(47));
+      final backdrop = find.byKey(const ValueKey('direct-backdrop'));
+      final padding = tester.widget<Padding>(
+        find.descendant(
+          of: backdrop,
+          matching: find.byWidgetPredicate((w) => w is Padding),
+        ).first,
+      );
+      expect(padding.padding, const EdgeInsets.fromLTRB(16, 55, 16, 8));
+      expect(key, isNotNull);
+    });
+  });
+}
+
+class _FixedAlbum extends AlbumDetailService {
+  _FixedAlbum(this.detail);
+  final AlbumDetail detail;
+
+  @override
+  Future<AlbumDetail> load(MusicPlaylist playlist, {bool force = false}) =>
+      Future<AlbumDetail>.value(detail);
+}

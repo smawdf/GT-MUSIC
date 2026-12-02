@@ -1,0 +1,7 @@
+{
+  "_note": "声明式音源规则。每条规则 = 一条独立链路，排在写死链路之后按权重参与调度。字段说明见 docs/audio-sources.md「规则源」一节；改这里的 JSON 不必碰 Dart 代码，但仍需重新打包（assets 打进 APK）。当前没有启用任何规则源。",
+  "version": 0,
+  "hosts": [],
+  "_remote_note": "version 是远程下发的比较基准：只有比它高的远程规则才会被采用。hosts 是唯一允许远程规则指向的域名白名单（只从这里读，远程文件改不动它）；留空 = 远程下发一律拒绝（fail closed）。启用远程下发：把要放行的域名写进 hosts、把 version 调到 1，构建时加 --dart-define=SRC_RULES_URL=https://…/rules.json。",
+  "rules": []
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 自适应图标的底板色：取 GT Music 图标卡片边缘的实测中位色（近白偏冷），
+         前景就是从那枚图标里拆出来的艺术层（见 tools/build_launcher_icons.py）。 -->
+    <color name="ic_launcher_background">#F6F8FA</color>
+</resources>

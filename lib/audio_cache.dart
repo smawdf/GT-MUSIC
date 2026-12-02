@@ -1,0 +1,308 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+
+/// 音频边缘缓存：播过一集就留一份文件，回听 / 切回 / 断网都能直接放。
+///
+/// 目录口径跟 [CoverCache] 一致 —— 应用临时目录下的自建子目录。它是加速层，
+/// 不是离线库：系统清缓存时被一起清掉也不影响播放，下次重新拉一遍而已。
+///
+/// 缓存键刻意不用 URL：直链带签名，酷我二十分钟就换一版，按 URL 命名等于每
+/// 播一次存一份。[fileNameFor] 用 `bookId + rid` 的 md5 —— 内容和回目才是身份。
+class AudioCache {
+  AudioCache._();
+
+  /// 总量上限。一集评书 20–30MB，512MB 大约二十集的余量。
+  static const int budgetBytes = 512 << 20;
+
+  /// **当前生效**的总量上限（设置页「缓存上限」写它：0 = 不限 / 手动管理）。
+  ///
+  /// 与 [budgetBytes] 的分工：那个是出厂默认值（const，测试与老调用方照用），
+  /// 这个是运行期可变的一份 —— `AppState.markAudioCacheBudgetMb` 会把用户选的
+  /// MB 数换算成字节写进来，[trim] 不带参数时就按它淘汰。
+  static int maxBudgetBytes = budgetBytes;
+
+  /// 小于这个体积的缓存文件当「没写完」，不拿去播。
+  static const int minBytes = 64 << 10;
+
+  static Directory? _dir;
+
+  /// 当前正在播放的缓存文件。trim() 不允许淘汰它 —— 正在播的文件被删掉，
+  /// just_audio 的句柄会断在半路，用户听到的是「放着放着突然没声」。
+  static String? _protectedPath;
+
+  /// 登记/取消当前正在播放的缓存文件（传 null 取消保护）。
+  static void protectFile(File? file) => _protectedPath = file?.path;
+
+  /// 测试专用：把缓存根目录换掉，传 null 复位。
+  ///
+  /// 起因是实测的串扰：`flutter test` 一起跑几十个文件，它们共用系统临时目录，
+  /// 于是 preload_test 的 setUp 里一次 `clear()` 会把 player_service_test 刚写好
+  /// 的那集删掉，后者只好去走边听边缓存，断言 `file://` 当场红 —— 报出来的错
+  /// 和真正的原因毫无关系。每个文件指一个自己的子目录，各清各的。
+  @visibleForTesting
+  static void useDirectory(Directory? dir) {
+    _dirOverride = dir;
+    _dir = null;
+  }
+
+  static Directory? _dirOverride;
+
+  static Future<Directory> _directory() async {
+    final known = _dir;
+    if (known != null) return known;
+    final dir =
+        _dirOverride ?? Directory('${Directory.systemTemp.path}/gt_audio');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    _dir = dir;
+    return dir;
+  }
+
+  /// 纯函数：bookId + rid → 文件名。给测试用，也免得各处自己拼路径。
+  static String fileNameFor(String bookId, String rid) =>
+      '${md5.convert(utf8.encode('$bookId|$rid'))}.audio';
+
+  /// 这一集的缓存文件（无论下没下完）。
+  static Future<File> fileFor(String bookId, String rid) async {
+    final dir = await _directory();
+    return File('${dir.path}/${fileNameFor(bookId, rid)}');
+  }
+
+  /// 完成标记。边播边缓存写的是一个持续增长的文件，进程被杀就留半截，
+  /// 只有这个标记在，才敢把文件当成「整集已就绪」直接播。
+  static Future<File> _markerFor(File f) async => File('${f.path}.done');
+
+  /// 已完整缓存的路径；没有就返回 null。
+  static Future<String?> ready(String bookId, String rid) async {
+    final file = await fileFor(bookId, rid);
+    final marker = await _markerFor(file);
+    if (!await marker.exists()) return null;
+    if (!await file.exists()) return null;
+    if (await file.length() < minBytes) return null;
+    return file.path;
+  }
+
+  /// 下载进度到 1.0 时补写完成标记。
+  static Future<void> markDone(File file) async {
+    try {
+      if (!await file.exists()) return;
+      if (await file.length() < minBytes) return;
+      final marker = await _markerFor(file);
+      await marker.writeAsString('ok', flush: true);
+    } catch (_) {
+      // 标记写不进去只是下次多走一次网络，不该冒到播放链路上。
+    }
+  }
+
+  /// 丢掉一集的缓存（播放失败时用，避免半截文件被当成命中）。
+  ///
+  /// [forcePart] 为 false 时，若这一集正在被写入（[isWritingPath]），`.part`
+  /// 不动 —— 下载器自己会在收尾时把它 rename 成正式文件；提前删掉只会让
+  /// 它写好的整集凭空消失。显式取消下载并自己收尾的调用方传 true。
+  static Future<void> drop(File file, {bool forcePart = false}) async {
+    try {
+      final marker = await _markerFor(file);
+      if (await marker.exists()) await marker.delete();
+      final mime = File('${file.path}.mime');
+      if (await mime.exists()) await mime.delete();
+      final part = File('${file.path}.part');
+      if (await part.exists() && (forcePart || !isWritingPath(file.path))) {
+        await part.delete();
+      }
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // 删不掉也无所谓：下次命中前还有体积和标记两道判断。
+    }
+  }
+
+  /// 当前缓存占用：多少集、多少字节。
+  ///
+  /// 判定口径与 [ready] 完全一致（有完成章 + 体积达标），所以数出来的每一集
+  /// 都是能离线直接播的。读不出来就当没有 —— 这一页是只读统计，
+  /// 不该把设置页带崩。
+  static Future<CacheUsage> usage() async {
+    var bytes = 0;
+    var count = 0;
+    try {
+      final dir = await _directory();
+      await for (final entity in dir.list()) {
+        if (entity is! File || !entity.path.endsWith('.audio')) continue;
+        if (!await (await _markerFor(entity)).exists()) continue;
+        final length = await entity.length();
+        if (length < minBytes) continue;
+        bytes += length;
+        count += 1;
+      }
+    } catch (_) {
+      return const CacheUsage(0, 0);
+    }
+    return CacheUsage(bytes, count);
+  }
+
+  /// 半截文件多久算「没人要了」。
+  ///
+  /// 正在预加载的那一集也是 `.part`，所以孤儿判定不能只看「没有同名正式文件」，
+  /// 还得看岁数 —— 进程被杀留下的半截停在旧时间上，在写的那个刚摸过。
+  static const Duration stalePartAfter = Duration(hours: 1);
+
+  /// 清空整个缓存目录。
+  ///
+  /// 正式文件走 [drop]，连完成章与 `.mime` 一起删；没有同名 `.audio` 的孤儿
+  /// `.part`（进程被杀时留下的）由 [_sweepStaleParts] 按岁数收走。正在写的
+  /// `.part` 和它对应的 `.done`/`.mime` 不动 —— 写手还在，删了就前功尽弃。
+  static Future<void> clear() async {
+    try {
+      final dir = await _directory();
+      final files = <File>[];
+      await for (final entity in dir.list()) {
+        if (entity is File) files.add(entity);
+      }
+      for (final file in files) {
+        if (file.path.endsWith('.audio')) await drop(file);
+      }
+      // 没有正式 .audio 的孤儿标记也清掉：它们本来就是上次清缓存/淘汰留下的
+      // 残渣，留着只会让下一轮 trim 误判「这一集下完了」。正在写的不能动。
+      for (final file in files) {
+        final isDone = file.path.endsWith('.done');
+        final isMime = file.path.endsWith('.mime');
+        if (!isDone && !isMime) continue;
+        final base = file.path.substring(0, file.path.length - 5);
+        if (isWritingPath(base)) continue;
+        final audio = File(base);
+        if (!await audio.exists()) await file.delete();
+      }
+      await _sweepStaleParts(files);
+    } catch (_) {
+      // 清不掉就留着，下次超预算还会自动淘汰。
+    }
+  }
+
+  /// 收走放旧了的 `.part`：孤儿不占统计口径，但确实占地方。
+  static Future<void> _sweepStaleParts(List<File> files) async {
+    final now = DateTime.now();
+    for (final file in files) {
+      if (!file.path.endsWith('.part')) continue;
+      if (!await file.exists()) continue;
+      final stat = await file.stat();
+      if (now.difference(stat.modified) >= stalePartAfter) await file.delete();
+    }
+  }
+
+  /// 超预算就按「最久没动过」删到预算以内。
+  ///
+  /// [budget] 缺省用 [maxBudgetBytes]（设置页选的档位）。`<= 0` 表示**不限**：
+  /// 用户明确选了「不自动清理」，此时连孤儿 `.part` 的岁数都不看，直接返回 ——
+  /// 淘汰这件事一律等他手动点「清空缓存」。
+  static Future<void> trim({int? budget}) async {
+    final limit = budget ?? maxBudgetBytes;
+    if (limit <= 0) return;
+    try {
+      final dir = await _directory();
+      final all = <File>[];
+      await for (final entity in dir.list()) {
+        if (entity is File) all.add(entity);
+      }
+      // 预加载每跑完一轮都会来这里：顺手把老半截文件收走，它们不会自己消失。
+      await _sweepStaleParts(all);
+      final files = all.where((f) => f.path.endsWith('.audio')).toList();
+      if (files.length < 2) return;
+
+      final entries = <({File file, DateTime at, int size})>[];
+      var total = 0;
+      for (final file in files) {
+        // 正在播的 / 正在写的都不能淘汰：前者会让播放器断流，后者会让下载器
+        // 写好后 rename 出一份「凭空复活」的旧缓存。
+        if (file.path == _protectedPath || isWritingPath(file.path)) continue;
+        final stat = await file.stat();
+        total += stat.size;
+        entries.add((file: file, at: stat.modified, size: stat.size));
+      }
+      if (total <= limit) return;
+
+      entries.sort((a, b) => a.at.compareTo(b.at));
+      for (final entry in entries) {
+        if (total <= limit) break;
+        await drop(entry.file);
+        total -= entry.size;
+      }
+    } catch (_) {
+      // 清理失败只是占点空间，不影响播放。
+    }
+  }
+
+  /// 正在被写入的「bookId|rid」。
+  ///
+  /// 预加载、边播边缓存、整本下载三条链路都往同一个 `.part` 里写，各开各的
+  /// sink：谁先 rename 谁赢，另一条收到一半的文件会把已经写好的整集盖掉
+  /// （表现为「下完了却播不动」，体积还停在中途）。进程内先登记写权，
+  /// 拿不到就等下一轮，别硬写。
+  static final Set<String> _writing = <String>{};
+
+  /// 正在写入的缓存文件名（`<md5>.audio`，与 [_writing] 同进同出）。
+  ///
+  /// 用文件名而非绝对路径：不依赖 `_dir` 是否已经异步初始化完，即使
+  /// `claimWriting` 抢在首次 `fileFor` 之前调用，`isWritingPath(file.path)`
+  /// 依然能同步命中，彻底消除「claim → release 倒序」与冷启动窗口。
+  static final Set<String> _writingNames = <String>{};
+
+  static String _writingKey(String bookId, String rid) => '$bookId|$rid';
+
+  static String _basename(String path) {
+    final norm = path.replaceAll(r'\', '/');
+    final slash = norm.lastIndexOf('/');
+    return slash < 0 ? norm : norm.substring(slash + 1);
+  }
+
+  /// 抢这一集的写权。返回 false 说明已经有人在写了。
+  static bool claimWriting(String bookId, String rid) {
+    final key = _writingKey(bookId, rid);
+    if (!_writing.add(key)) return false;
+    _writingNames.add(fileNameFor(bookId, rid));
+    return true;
+  }
+
+  static void releaseWriting(String bookId, String rid) {
+    _writing.remove(_writingKey(bookId, rid));
+    _writingNames.remove(fileNameFor(bookId, rid));
+  }
+
+  /// 这一集现在有没有人在写。
+  static bool isWriting(String bookId, String rid) =>
+      _writing.contains(_writingKey(bookId, rid));
+
+  /// 这个缓存文件路径现在有没有写手在写。
+  static bool isWritingPath(String path) =>
+      _writingNames.contains(_basename(path));
+
+  /// 这一集现在有没有人在写。
+  ///
+  /// [isWriting] 只管本进程登记过的；盘上还可能躺着新鲜的 `.part` —— 那是
+  /// 别的会话（或刚被杀的进程）留下的，岁数没到 [stalePartAfter] 之前必须当成
+  /// 「可能还在写」。宁可这一轮跳过它，也不能把两个 sink 叠到同一个文件上。
+  static Future<bool> isBusy(String bookId, String rid) async {
+    if (isWriting(bookId, rid)) return true;
+    try {
+      final file = await fileFor(bookId, rid);
+      final part = File('${file.path}.part');
+      if (!await part.exists()) return false;
+      final stat = await part.stat();
+      return DateTime.now().difference(stat.modified) < stalePartAfter;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+/// 缓存占用：一集数、一个字节数。设置页与板块摘要都读它，不各算一遍。
+class CacheUsage {
+  const CacheUsage(this.bytes, this.count);
+
+  static const CacheUsage empty = CacheUsage(0, 0);
+
+  final int bytes;
+  final int count;
+
+  bool get isEmpty => count == 0;
+}

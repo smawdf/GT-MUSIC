@@ -1,0 +1,510 @@
+/// 播放页展开动效：MeiloX 的「共享元素 + 玻璃 morph + 背景手递手」三件套。
+///
+/// 逐项对照 `ui/component/sheet/PlayerSheetMotion.kt`（235 行）与
+/// `PlayerTransitionGlass.kt`（61 行），全部由**同一个** progress 派生 ——
+/// 这是源码里反复强调的一条：不要用多个独立的 AnimatedOpacity，否则节奏散。
+///
+/// 源码口径（PlayerSheetMotion.kt:20-25）：
+///   stiffness 300 / dampingRatio NoBouncy → 临界阻尼，不弹；
+///   0 → 0.3   只有玻璃容器在形变（胶囊 → 全屏，圆角收敛到 0）；
+///   0.3 → 0.9 播放页内容 easeInCubic 淡入；
+///   0.99      背景完全接管，过渡玻璃与投影消失。
+library;
+
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+/// 弹簧刚度（PlayerSheetMotion.kt:20）。
+const double kPlayerSheetStiffness = 300;
+
+/// 背景接管的进度终点（PlayerSheetMotion.kt:21）。
+const double kPlayerBackgroundHandoffEnd = 0.99;
+
+/// 迷你条内容淡净的进度终点（PlayerSheetMotion.kt:22）。
+const double kPlayerMiniContentFadeEnd = 0.8;
+
+/// 播放页内容开始淡入的进度。
+///
+/// 源码 PlayerSheetMotion.kt:24-25 是 0.3 → 0.9，照抄会「点开后先空白」：
+/// 那一版靠**封面快照飞行**撑住前 60% 的画面，页面本身透明也看得见封面；
+/// 我们这边没有跨组件的 rect 契约（见本文件顶注释第 1 条），形变期间唯一
+/// 可见的就是这个容器，页面再淡就等于整块空地。所以把窗口提前到 0.2 起、
+/// 0.8 满，并要求曲线前重后轻（见 [playerContentAlpha]）。
+const double kPlayerContentAppearStart = 0.2;
+
+/// 播放页内容全显的进度（源码是 0.9，提前理由同上）。
+const double kPlayerContentAppearEnd = 0.8;
+
+/// 临界阻尼：c = 2 * ζ * sqrt(k * m)，ζ = 1、m = 1 → 2*sqrt(300)。
+///
+/// 写成字面量是因为 `SpringDescription` 要 const；数值由 2 * math.sqrt(300) 算得，
+/// 与源码 spring(dampingRatio = NoBouncy, stiffness = 300) 完全等价。
+const double kPlayerSheetDamping = 34.64101615137755;
+
+/// 源码同名弹簧（PlayerSheetMotion.kt:27-30）。
+SpringDescription playerSheetSpring() => const SpringDescription(
+  mass: 1,
+  stiffness: kPlayerSheetStiffness,
+  damping: kPlayerSheetDamping,
+);
+
+/// 灵动展开弹簧：更高的刚度（460）配轻度欠阻尼（ζ=0.87），起步利落、
+/// 约 320ms 落定无拖尾，末段带极轻微的弹性呼吸（容器裁切仍夹在 [0, 1]，
+/// 仅封面与层次内容吃一点自然回落）。
+SpringDescription playerSheetOpenSpring() =>
+    SpringDescription.withDampingRatio(mass: 1, stiffness: 460, ratio: 0.87);
+
+/// 利落收起弹簧：高刚度近临界阻尼（520 / ζ=0.96），松手回胶囊干脆不拖泥带水，
+/// 并且能无缝承接下拉甩动初速度。
+SpringDescription playerSheetCloseSpring() =>
+    SpringDescription.withDampingRatio(mass: 1, stiffness: 520, ratio: 0.96);
+
+/// 点按迷你条触发的默认起步初速：消除静止弹簧前两帧的滞重感。
+const double kPlayerSheetOpenLaunchVelocity = 1.15;
+
+/// 线性插值（PlayerSheetMotion.kt:168 的 mix）。
+double mix(double start, double end, double progress) =>
+    start + (end - start) * progress;
+
+/// v³（PlayerSheetMotion.kt:56）。
+double easeInCubic(double value) {
+  final v = value.clamp(0.0, 1.0);
+  return v * v * v;
+}
+
+/// 1-(1-v)³（PlayerSheetMotion.kt:57）。
+double easeOutCubic(double value) => 1 - easeInCubic(1 - value);
+
+/// 背景透明度（PlayerSheetMotion.kt:58）：0 → 0.99 之间背景逐渐接管。
+double playerBackgroundAlpha(double progress) =>
+    easeInCubic(progress / kPlayerBackgroundHandoffEnd);
+
+/// 形变期间，底下那页 Tab 要不要被 Offstage 拿掉。
+///
+/// 答案在绝大多数情况下是「要」：全屏层盖上去以后，底下的首页不该继续
+/// 重排重绘（见 lib/main.dart 里 _TabTree 的 active/TickerMode）。
+/// **唯一的例外**是播放页自己还在形变：容器从迷你条原位长出来时，底下那页
+/// 必须留着可见，由本文件的 backdrop 层按 [playerBackgroundAlpha] 在 p→0.99
+/// 时接走背景。否则中途屏幕上只剩第一层那块平色底 —— 浅色主题是一片空白
+/// （#F2F2F7），深色主题是一片黑，用户读到的就是「点开播放条先空白/黑屏」。
+bool playerHidesUnderlying(
+  bool covered, {
+  required bool playing,
+  required double progress,
+}) {
+  if (!covered) return false;
+  return !playing || progress >= 1;
+}
+
+/// 按下高亮（PlayerSheetMotion.kt:59）：随背景接管一起消隐。
+double playerPressHighlightAlpha(double progress) =>
+    1 - easeOutCubic(progress / kPlayerBackgroundHandoffEnd);
+
+/// 迷你条内容（PlayerSheetMotion.kt:61）：0.8 之前淡净。
+double playerMiniContentAlpha(double progress) =>
+    1 - easeOutCubic(progress / kPlayerMiniContentFadeEnd);
+
+/// Hand the last part of the morph back to the original glass capsule.
+double playerSurfaceAlpha(double progress) =>
+    easeOutCubic(progress / kPlayerContentAppearStart);
+
+/// 播放页内容（PlayerSheetMotion.kt:62-64）：0.2 起淡入，0.8 全显。
+///
+/// 曲线是 **easeOutCubic**，不是源码的 easeInCubic。源码的 easeIn 把 0.3–0.9
+/// 里的前一多半都压成接近 0（p=0.6 才 0.125），配合「遮罩 = 1 − content」就等于
+/// 整个中段铺一块纯色 —— 用户看到的就是「展开的时候先空白一下」。我们靠遮罩
+/// 混色做交叉淡入（不建 saveLayer），所以曲线必须前重后轻：p=0.5 时内容已
+/// 87% 可见，p=0.6 时 93%，弹簧的实际节奏里这大约是 90ms 与 130ms 处。
+double playerContentAlpha(double progress) => easeOutCubic(
+  (progress - kPlayerContentAppearStart) /
+      (kPlayerContentAppearEnd - kPlayerContentAppearStart),
+);
+
+/// 内容淡入时盖在页面上的底色不透明度（= 1 − [playerContentAlpha]）。
+///
+/// 为什么不用 `Opacity`：那会给整页（封面的 BackdropFilter、玻璃卡、长列表）
+/// 每一帧开一次 `saveLayer`，展开这半秒里等于每帧重绘整屏两次 —— m21114
+/// 用户说的「点展开很卡」就是这条链路。改成「页面照常不透明绘制，上面盖一层
+/// 底色」：遮罩是普通混合，不建层。视觉上等价 —— 内容本来就是往 backdrop
+/// 这块色里淡出去，两种做法在纯色底上给出同一张画面。
+double playerContentVeil(double content) => 1 - content.clamp(0.0, 1.0);
+
+double _intervalEaseOut(double progress, double start, double end) {
+  final t = ((progress - start) / (end - start)).clamp(0.0, 1.0);
+  return easeOutCubic(t);
+}
+
+/// 标题行展开进度（早于控制排进场，接在封面之后自然浮出）。
+double playerTitleAlpha(double progress) =>
+    _intervalEaseOut(progress, 0.18, 0.72);
+
+/// 标题行向上微滑位移（dp）：18 → 0。
+double playerTitleSlideY(double progress) =>
+    (1 - playerTitleAlpha(progress)) * 18;
+
+/// 底部控制簇（进度条 / 传输键 / 动作栏）展开进度（与标题错峰形成流动感）。
+double playerControlsAlpha(double progress) =>
+    _intervalEaseOut(progress, 0.26, 0.84);
+
+/// 控制簇向上浮入位移（dp）：30 → 0。
+double playerControlsSlideY(double progress) =>
+    (1 - playerControlsAlpha(progress)) * 30;
+
+/// 控制簇舒展缩放：0.965 → 1.0。
+double playerControlsScale(double progress) =>
+    0.965 + 0.035 * playerControlsAlpha(progress);
+
+/// 顶部抓手淡入进度：中后段轻柔浮出。
+double playerHandleAlpha(double progress) =>
+    _intervalEaseOut(progress, 0.42, 0.92);
+
+/// 展开时底层页面（首页/书库）轻微后退缩放：1.0 → 0.968，建立层次景深。
+double playerUnderlayScale(double progress) =>
+    1.0 - 0.032 * easeOutCubic(progress.clamp(0.0, 1.0));
+
+/// 展开时底层页面轻微压暗遮罩：0 → 0.16。
+double playerUnderlayDim(double progress) =>
+    0.16 * easeOutCubic(progress.clamp(0.0, 1.0));
+
+/// 弹簧末段过冲（p > 1）给封面的微弹性呼吸缩放（p ≤ 1 恒为 1.0，不破坏对齐路径）。
+double playerArtworkOvershootScale(double progress) {
+  final over = (progress - 1.0).clamp(0.0, 0.04);
+  return 1.0 + over * 1.6;
+}
+
+/// 弹簧末段过冲（p > 1）给封面的轻微上浮（dp，p ≤ 1 恒为 0）。
+double playerArtworkOvershootLift(double progress) {
+  final over = (progress - 1.0).clamp(0.0, 0.04);
+  return -over * 110;
+}
+
+/// 容器矩形：四边线性 mix（PlayerSheetMotion.kt:66-72）。
+Rect playerContainerRect(Rect source, Rect target, double progress) {
+  final p = progress.clamp(0.0, 1.0);
+  return Rect.fromLTRB(
+    mix(source.left, target.left, p),
+    mix(source.top, target.top, p),
+    mix(source.right, target.right, p),
+    mix(source.bottom, target.bottom, p),
+  );
+}
+
+/// Apple Music 两阶段下拉时「厚卡片」的锚点进度。
+///
+/// 下拉收起不是把满屏矩形线性缩回胶囊：先保持一张几乎满宽、四角 36dp 的
+/// 厚卡片跟手下沉（到 [kPlayerInteractiveCardPivot]），再在最后一段收成胶囊。
+const double kPlayerInteractiveCardPivot = 0.65;
+
+/// 交互下拉态的容器矩形：以 [kPlayerInteractiveCardPivot] 为锚点的两阶段插值。
+///
+/// - `p == 0` 精确回到 [source]（胶囊），`p == 1` 精确回到 [target]（满屏）；
+/// - 锚点处两阶段共用同一个矩形，左右 / 上下 / 宽高都连续；
+/// - 顶边严格单调上升、宽度严格单调收窄（推导见 test/player_sheet_apple_motion_test.dart）；
+/// - `p > pivot` 阶段四边留在靠近满屏的「厚卡片」上，不再是线性缩窄——
+///   这就是 Apple Music 下拉时那张 36dp 圆角大卡片的质感。
+Rect playerInteractiveDragRect(Rect source, Rect target, double progress) {
+  final p = progress.clamp(0.0, 1.0);
+  if (p <= 0) return source;
+  if (p >= 1) return target;
+
+  final pivotLeft = mix(target.left, source.left, 0.28);
+  final pivotRight = mix(target.right, source.right, 0.28);
+  final pivotTop = mix(target.top, source.top, 0.24);
+  final pivotBottom = mix(target.bottom, source.bottom, 0.14);
+
+  if (p >= kPlayerInteractiveCardPivot) {
+    // 满屏 → 厚卡片：横向用 easeOutCubic（先慢后快，卡片保持满宽更久），
+    // 顶边用线性 u（和顶部的共享封面路径同节奏，不出现突然上跳）。
+    final u = (1.0 - p) / (1.0 - kPlayerInteractiveCardPivot);
+    final e = easeOutCubic(u);
+    return Rect.fromLTRB(
+      mix(target.left, pivotLeft, e),
+      mix(target.top, pivotTop, u),
+      mix(target.right, pivotRight, e),
+      mix(target.bottom, pivotBottom, e),
+    );
+  }
+
+  // 厚卡片 → 胶囊：横向先快后慢，让最后一段有「吸回胶囊」的收束感。
+  final t = p / kPlayerInteractiveCardPivot;
+  final e = easeOutCubic(t);
+  return Rect.fromLTRB(
+    mix(source.left, pivotLeft, e),
+    mix(source.top, pivotTop, t),
+    mix(source.right, pivotRight, e),
+    mix(source.bottom, pivotBottom, e),
+  );
+}
+
+/// 容器圆角：p 到 1 直接归零，其余线性 mix（PlayerSheetMotion.kt:74-75）。
+///
+/// 注意：这个函数是旧单测钉死的纯函数契约，保持原样不动。交互下拉态使用
+/// [playerInteractiveCornerRadius]，不要在这里叠加动画曲线。
+double playerContainerCornerRadius(
+  double source,
+  double target,
+  double progress,
+) => progress >= 1 ? 0 : mix(source, target, math.max(progress, 0));
+
+/// 交互拖动时的容器圆角（Apple Music 收起手感）。
+///
+/// - `p == 0`：胶囊半高 [pillRadius]，与静止收起态逐像素一致；
+/// - `0 < p <= 0.5`：从胶囊半高平滑张开到 [kPlayerInteractiveScreenRadius]（屏幕圆角）；
+/// - `0.5 < p < 0.95`：维持屏幕圆角，拖动过程中四角始终柔和；
+/// - `0.95 <= p < 0.995`：最后 5% 收平到 0；
+/// - `p >= 0.995`：满屏静止态恒为 0（与 [playerContainerCornerRadius] 在终态一致）。
+///
+/// 这样「拖动收起播放页第一像素」就立刻脱离胶囊直上屏幕圆角，告别生硬硬切；
+/// 同时满屏帧完全兼容既有的 `playerContainerCornerRadius` 断言。
+const double kPlayerInteractiveScreenRadius = 36.0;
+const double kPlayerInteractiveFlattenStart = 0.95;
+const double kPlayerInteractiveSettled = 0.995;
+
+double playerInteractiveCornerRadius(
+  double pillRadius,
+  double progress,
+) {
+  final p = progress.clamp(0.0, 1.0);
+  if (p <= 0) return pillRadius;
+  if (p >= kPlayerInteractiveSettled) return 0;
+  if (p <= 0.5) {
+    return mix(pillRadius, kPlayerInteractiveScreenRadius, easeOutCubic(p / 0.5));
+  }
+  if (p < kPlayerInteractiveFlattenStart) {
+    return kPlayerInteractiveScreenRadius;
+  }
+  return kPlayerInteractiveScreenRadius *
+      (1 -
+          easeOutCubic(
+            (p - kPlayerInteractiveFlattenStart) /
+                (kPlayerInteractiveSettled - kPlayerInteractiveFlattenStart),
+          ));
+}
+
+/// 封面矩形（PlayerSheetMotion.kt:77-85）。
+///
+/// 源码在这里做了两件事：x 用 easeOutCubic 先归位，y 用 easeInCubic 与线性
+/// 按 0.4 混合 —— 于是展开时封面「先横向归位、纵向略滞后」，不是两个方向同时到。
+Rect playerArtworkRect(Rect source, Rect target, double progress) {
+  final p = progress.clamp(0.0, 1.0);
+  final centerX = mix(source.center.dx, target.center.dx, easeOutCubic(p));
+  final centerY = mix(
+    source.center.dy,
+    target.center.dy,
+    mix(easeInCubic(p), p, 0.4),
+  );
+  final scale = mix(1, target.width / math.max(source.width, 1), p);
+  final width = source.width * scale;
+  final height = mix(source.height, target.height, p);
+  return Rect.fromLTWH(
+    centerX - width / 2,
+    centerY - height / 2,
+    width,
+    height,
+  );
+}
+
+/// 封面在容器顶边锚定（PlayerSheetMotion.kt:87-103）。
+Rect playerTopAnchoredArtworkRect(
+  Rect source,
+  Rect target,
+  Rect sourceContainer,
+  Rect targetContainer,
+  double progress,
+) {
+  final p = progress.clamp(0.0, 1.0);
+  final artwork = playerArtworkRect(source, target, p);
+  final container = playerContainerRect(sourceContainer, targetContainer, p);
+  final top =
+      container.top +
+      mix(
+        source.top - sourceContainer.top,
+        target.top - targetContainer.top,
+        p,
+      );
+  return Rect.fromLTWH(artwork.left, top, artwork.width, artwork.height);
+}
+
+/// 拖拽方向判定（PlayerSheetMotion.kt:105-111）：
+/// 速度为负往上 → 开；为正往下 → 关；速度为 0 看最后一段位移；全零保持原状。
+bool playerDragOpens({
+  required double velocityY,
+  required double lastDeltaY,
+  required bool originOpen,
+}) {
+  if (velocityY < 0) return true;
+  if (velocityY > 0) return false;
+  if (lastDeltaY < 0) return true;
+  if (lastDeltaY > 0) return false;
+  return originOpen;
+}
+
+/// 拖拽位移（PlayerSheetMotion.kt:113-114），按密度换算回逻辑像素。
+double playerDragValue({
+  required double value,
+  required double deltaPx,
+  required double density,
+  required double collapsed,
+  required double expanded,
+}) =>
+    (value - deltaPx / density).clamp(collapsed, math.max(expanded, collapsed));
+
+/// 展开/收起用的形变容器。
+///
+/// 设计取舍（两处都不按源码照抄，理由写在下面）：
+///
+/// 1. **不搬封面快照**。MeiloX 让封面从迷你条飞进播放页，要同时量出迷你条与
+///    播放页两处封面的 rect；我们这边播放页封面尺寸由视口算、迷你条由胶囊算，
+///    任一处布局变化（换机型、字号、歌词页切换）就错位。这里改用「整页跟着容器
+///    一起长出来」：容器 rect 从胶囊插到全屏，页内布局按最终尺寸不变，视觉上
+///    封面同样是从下方升起，但没有任何跨组件的坐标约定。
+/// 2. **内容透明度只在动画期间存在**。p 到 1 立刻摘掉 Opacity —— 这一页顶着
+///    一层 44 sigma 的封面模糊，常驻 Opacity 会强制整页离屏合成（play.dart 的
+///    下拉注释里记过这条坑）。
+class PlayerSheetTransition extends StatelessWidget {
+  const PlayerSheetTransition({
+    super.key,
+    required this.progress,
+    required this.source,
+    required this.target,
+    required this.backdrop,
+    required this.reduced,
+    required this.child,
+    this.background,
+    this.childOwnsContentFade = false,
+    this.interactiveDrag = false,
+  });
+
+  /// 0..1 的展开进度。首页 → 播放页是 0→1，收起是反向。
+  final Animation<double> progress;
+
+  /// 迷你条胶囊在覆盖层坐标系里的矩形；拿不到时（没有播放条）直接硬切。
+  final Rect? source;
+
+  /// 全屏矩形。
+  final Rect target;
+
+  /// 播放页底色（playerBackdropColor）。
+  ///
+  /// 两处都用它：① 全屏「背景接管」层 —— p 到 0.99 时整屏已经是这一块色，
+  /// 于是播放页自己的背景接上时不会有色差；② 容器内部的过渡底 —— 形变期间
+  /// 胶囊里不会透出下层正文。源码这两处分别用 background 与 glassColors.container，
+  /// 我们统一成同一块色：这一页恒为暗场，玻璃色与底色本来就是一个色系。
+  final Color backdrop;
+
+  /// 系统开了「减少动态效果」：直接给整页，不做形变。
+  final bool reduced;
+
+  final Widget child;
+  final Widget? background;
+  final bool childOwnsContentFade;
+
+  /// 手指正在把播放页往回拉时走 [playerInteractiveDragRect]（两阶段厚卡片），
+  /// 其余开合动画仍走 [playerContainerRect]，保证既有像素级契约不动。
+  final bool interactiveDrag;
+
+  @override
+  Widget build(BuildContext context) {
+    final from = source;
+    if (reduced || from == null) {
+      return Stack(fit: StackFit.expand, children: [?background, child]);
+    }
+    return AnimatedBuilder(
+      animation: progress,
+      child: RepaintBoundary(child: child),
+      builder: (context, page) {
+        final p = progress.value.clamp(0.0, 1.0);
+        final rect = interactiveDrag
+            ? playerInteractiveDragRect(from, target, p)
+            : playerContainerRect(from, target, p);
+        final radius = playerInteractiveCornerRadius(
+          from.height / 2,
+          p,
+        ).clamp(0.0, rect.shortestSide / 2);
+        final content = playerContentAlpha(p);
+        final surface = playerSurfaceAlpha(p);
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color: backdrop.withValues(
+                    alpha: playerBackgroundAlpha(p) * surface,
+                  ),
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: Transform.translate(
+                offset: rect.topLeft - target.topLeft,
+                child: ClipPath(
+                  clipper: _PlayerViewportClipper(
+                    Rect.fromLTWH(0, 0, rect.width, rect.height),
+                    radius,
+                  ),
+                  child: Opacity(
+                    opacity: surface,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (background != null && childOwnsContentFade)
+                          RepaintBoundary(child: background!)
+                        else if (background != null)
+                          FadeTransition(
+                            opacity: _PlayerAlpha(playerBackgroundAlpha)
+                                .animate(progress),
+                            child: RepaintBoundary(child: background!),
+                          )
+                        else
+                          ColoredBox(color: backdrop),
+                        if (background != null && !childOwnsContentFade)
+                          FadeTransition(
+                            opacity: _PlayerAlpha(playerContentAlpha)
+                                .animate(progress),
+                            child: page,
+                          )
+                        else
+                          page!,
+                        if (background == null && content < 1)
+                          IgnorePointer(
+                            child: ColoredBox(
+                              color: backdrop.withValues(
+                                alpha: playerContentVeil(content),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _PlayerAlpha extends Animatable<double> {
+  _PlayerAlpha(this.curve);
+  final double Function(double) curve;
+  @override
+  double transform(double t) => curve(t);
+}
+
+class _PlayerViewportClipper extends CustomClipper<Path> {
+  const _PlayerViewportClipper(this.rect, this.radius);
+  final Rect rect;
+  final double radius;
+
+  @override
+  Path getClip(Size size) =>
+      Path()..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
+
+  @override
+  bool shouldReclip(_PlayerViewportClipper old) =>
+      old.rect != rect || old.radius != radius;
+}

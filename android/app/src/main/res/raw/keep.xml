@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  release 构建会做资源收缩，而这里有一批资源只在运行时按名字查（getIdentifier），
+  收缩器看不到这种引用，会一律当无用资源删掉：
+
+  1. ic_stat_gt_listen —— 通知栏小图标。丢了就退回 mipmap/ic_launcher，
+     那是自适应图标 XML，不能当小图标用。
+  2. audio_service_* —— 通知上那三个传输键（上一集/播放暂停/下一集）的图标。
+     丢了 iconId 全是 0，通知按钮等于没有图标，HyperOS 会把这种「显示异常的
+     控件」隐藏掉，媒体通知就退化成一条没有控件的普通通知，不上岛也不进媒体中心。
+  3. ic_notif_* —— 卡片两侧的自定义按钮（收藏 / 循环三态 / 随机），
+     由 lib/notif_controls.dart 拼字符串交给 MediaControl.custom，
+     同样只有运行时引用。丢了按钮还在，只是图标是空白。
+
+  这几条以前一直缺着，通知因此从来没正常出现过。
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_gt_listen,@drawable/audio_service_*,@drawable/ic_notif_*" />

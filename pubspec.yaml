@@ -1,0 +1,110 @@
+name: gt_listen
+description: "无广告评书播放器 —— 液态玻璃界面，封面取色，酷我畅听音源。"
+publish_to: 'none'
+version: 1.0.0+4048
+
+environment:
+  sdk: ^3.13.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # 液态玻璃配方：与 GTMusic / OrderDisk 同一套（Fragment Shader 实时折射）
+  liquid_glass_widgets: ^1.16.1
+
+  # 音频播放（酷我 CDN 返回 aac/mp3）
+  just_audio: ^0.10.6
+  # 音频焦点 / 中断：自己接管「别的 App 抢焦点后再还回来要不要续播」
+  audio_session: ^0.2.4
+
+  # 封面加载（取色改用 Flutter 官方 ColorScheme.fromImageProvider，
+  # 底层 material_color_utilities 已随 Flutter SDK 提供）
+  cached_network_image: ^4.0.2
+
+  # 回声听书播放地址要 md5 签名
+  crypto: ^3.0.0
+
+  # 网易云 weapi（账号收藏歌手 / 歌单）：AES-CBC-PKCS7 + textbook RSA。
+  encrypt: ^5.0.3
+  pointycastle: ^3.9.1
+
+  # 本地持久化（收藏 / 断点续听 / 上次音源）
+  shared_preferences: ^2.5.6
+
+  # 账号登录：四家平台的登录页都开在内嵌 WebView 里，登录成功后从
+  # CookieManager 读回 cookie（详见 lib/account/account_platform.dart
+  # 头部注释：为什么走网页登录而不是逆向各家签名）。
+  webview_flutter: ^4.10.0
+
+  # 酷狗登录：网页登录被站方 WAF 全封（见 account_platform.dart 的
+  # webLoginBlocked 证据），只剩登录接口能用。那套协议是 AES+RSA+md5 三段
+  # 加密加二维码轮询，不是我们自己写的 —— 用 pub.dev 的 kugou_api 0.2.0，
+  # vendored 到 packages/kugou_api，只把 pointycastle 钉回 3.x 与本仓一致。
+  kugou_api:
+    path: packages/kugou_api
+
+  cupertino_icons: ^1.0.8
+  lucide_icons:
+    path: packages/lucide_icons
+  lpinyin: ^2.0.3
+
+  # HCT 色彩空间：MeiloX 的强调色修正算法（ColorExtractionUtils）用的就是
+  # Hct.fromInt + tone 二分，这里用 Material 官方同款实现，保证公式能逐行对上。
+  # 版本由 Flutter SDK 钉死（0.13.0），写死同一个版本，别跟 SDK 抢。
+  material_color_utilities: ^0.13.0
+  just_audio_background: ^0.0.1-beta.17
+  audio_service: ^0.18.19
+  flutter_js: ^0.8.7
+  file_picker: ^13.3.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  cross_file: ^0.3.5+5
+
+# 两个包走本地补丁版：
+# 1) third_party/audio_service —— 只改了一处 Java：媒体通知补
+#    setCategory(CATEGORY_TRANSPORT)。上游自 0.18 起一直没设 category，
+#    通知在 HyperOS 上不被归类为媒体，而超级岛的「媒体通知自动上岛」
+#    正是看这个归类。
+# 2) third_party/just_audio_background —— 上游把通知卡片按钮写死成
+#    [上一集, 播放/暂停, stop, 下一集]（stop 图标还是块白方块），这里开了
+#    两侧自定义按钮 + 去掉 stop 的注入点，播放逻辑一字未改。
+dependency_overrides:
+  audio_service:
+    path: third_party/audio_service
+  just_audio_background:
+    path: third_party/just_audio_background
+
+flutter:
+  uses-material-design: true
+
+  # SF Pro —— 与 MeiloX 同一个字体文件（从 MeiloX_1.55.1.apk 的 res/uC.ttf 取，
+  # 是可变字体，这里用 fontTools 实例化出 400/500/600/700 四个静态字重，
+  # 再子集到拉丁 + 标点 + 符号（中文本来就不在这个字体里，Android 侧走系统
+  # 中文回退，和 MeiloX 的行为一致）。四个文件合计 4.0MB。
+  fonts:
+    - family: SF Pro
+      fonts:
+        - asset: assets/fonts/SFPro-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/SFPro-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/SFPro-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/SFPro-Bold.ttf
+          weight: 700
+  # 规则源：新增一条「GET 一个 JSON 接口拿地址」型链路，只需改这个目录下的
+  # JSON，不用碰 Dart 代码。只声明子目录 —— assets/audio_db.json（303KB）与
+  # assets/icon/ 是数据管线资产，仍然不进包。
+  assets:
+    - assets/sources/
+    # LX 音源脚本的运行时 preload（洛雪脚本契约的 JS 实现，纯算力，无依赖）。
+    # 单文件、约 27KB，跟着 app 走，不做远程热更。
+    - assets/lx/
+    # 随包播下的社区音源脚本（六个，首次启动导入一次，见 lib/lx_seed.dart）。
+    # 目录级声明不会递归，assets/lx/ 只含 lx-preload.js，脚本要单独列。
+    - assets/lx/scripts/
+

@@ -1,0 +1,1 @@
+(() => { location.hash = '#/library'; return location.hash; })()

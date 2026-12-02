@@ -1,0 +1,1 @@
+(async () => { const w = window.api.window; const was = await w.isFullscreen(); await w.toggleFullscreen(); return JSON.stringify({ was }); })()

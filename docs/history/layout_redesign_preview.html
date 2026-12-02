@@ -1,0 +1,1321 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GT Listen 页面布局重构预览 Demo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans+SC:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    :root {
+      --accent: #E05672;
+      --accent-glow: rgba(224, 86, 114, 0.35);
+      --bg-dark: #0D0F14;
+      --bg-light: #F7F5F2;
+      --surface-dark: rgba(255, 255, 255, 0.08);
+      --surface-border-dark: rgba(255, 255, 255, 0.14);
+      --text-dark: #FFFFFF;
+      --text-muted-dark: rgba(255, 255, 255, 0.58);
+      
+      --phone-w: 390px;
+      --phone-h: 820px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      font-family: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, sans-serif;
+      background: #080A0E;
+      color: #E6EAF2;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 30px 20px;
+      overflow-x: hidden;
+    }
+
+    /* 顶部控制台 Bar */
+    .top-panel {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      width: 100%;
+      max-width: 900px;
+      margin-bottom: 24px;
+      padding: 12px 20px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 16px;
+      backdrop-filter: blur(20px);
+    }
+
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+    }
+
+    .brand-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      background: var(--accent);
+      color: #fff;
+      border-radius: 20px;
+    }
+
+    .toggles {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn-toggle {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #E0E4EC;
+      padding: 6px 14px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .btn-toggle:hover {
+      background: rgba(255, 255, 255, 0.12);
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+    .btn-toggle.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      box-shadow: 0 0 14px var(--accent-glow);
+    }
+
+    /* 主机框体与双视图排版 */
+    .viewport-stage {
+      display: flex;
+      gap: 40px;
+      align-items: flex-start;
+      justify-content: center;
+      flex-wrap: wrap;
+      width: 100%;
+    }
+
+    /* 手机模型 */
+    .device-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      position: relative;
+    }
+
+    .device-label {
+      margin-bottom: 12px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-muted-dark);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .device-label span {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #10B981;
+    }
+
+    .phone-frame {
+      width: var(--phone-w);
+      height: var(--phone-h);
+      background: var(--bg-dark);
+      border-radius: 50px;
+      box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.8), 0 0 0 10px #1E222B, 0 0 0 12px rgba(255, 255, 255, 0.1);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: background 0.3s ease;
+    }
+
+    /* 浅色模式支持 */
+    .light-theme .phone-frame {
+      background: var(--bg-light);
+      box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.4), 0 0 0 10px #D8DCE5, 0 0 0 12px rgba(0, 0, 0, 0.08);
+    }
+
+    /* 流动极光背景 (Liquid Atmosphere) */
+    .aurora-bg {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+      z-index: 0;
+    }
+    .aurora-orb {
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(65px);
+      opacity: 0.35;
+      animation: floatBreath 12s infinite ease-in-out alternate;
+    }
+    .orb-1 {
+      width: 280px;
+      height: 280px;
+      background: #E05672;
+      top: -60px;
+      left: -60px;
+    }
+    .orb-2 {
+      width: 320px;
+      height: 320px;
+      background: #2E97E4;
+      bottom: 80px;
+      right: -80px;
+      animation-delay: -5s;
+    }
+    .orb-3 {
+      width: 220px;
+      height: 220px;
+      background: #8749E4;
+      top: 40%;
+      left: 20%;
+      animation-delay: -8s;
+    }
+
+    @keyframes floatBreath {
+      0% { transform: translate(0, 0) scale(1); opacity: 0.28; }
+      50% { transform: translate(25px, 20px) scale(1.12); opacity: 0.42; }
+      100% { transform: translate(-20px, -15px) scale(0.95); opacity: 0.25; }
+    }
+
+    /* 灵动顶栏 / 状态栏 */
+    .status-bar {
+      height: 44px;
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0 26px;
+      font-size: 13px;
+      font-weight: 700;
+      z-index: 10;
+      color: #fff;
+    }
+    .light-theme .status-bar { color: #16181F; }
+
+    .island {
+      width: 110px;
+      height: 26px;
+      background: #000;
+      border-radius: 18px;
+      margin: 0 auto;
+    }
+
+    /* 内容滚动层 */
+    .screen-scroll {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 0 18px 140px; /* 留足底部避让高度 */
+      position: relative;
+      z-index: 2;
+      scrollbar-width: none;
+    }
+    .screen-scroll::-webkit-scrollbar { display: none; }
+
+    /* 沉浸式流式标题 */
+    .page-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      padding: 10px 0 16px;
+    }
+    .page-title {
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: -0.8px;
+      color: #fff;
+    }
+    .light-theme .page-title { color: #14171F; }
+    
+    .header-actions {
+      display: flex;
+      gap: 8px;
+    }
+    .action-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      cursor: pointer;
+      backdrop-filter: blur(16px);
+      transition: all 0.2s;
+    }
+    .light-theme .action-btn {
+      background: rgba(0, 0, 0, 0.05);
+      border-color: rgba(0, 0, 0, 0.08);
+      color: #222;
+    }
+    .action-btn:hover {
+      transform: scale(1.06);
+      background: rgba(255, 255, 255, 0.16);
+    }
+
+    /* 【核心重构 1】收听座舱 Hero Cockpit (第一优先级) */
+    .cockpit-card {
+      background: linear-gradient(135deg, rgba(224, 86, 114, 0.18) 0%, rgba(46, 151, 228, 0.12) 100%), rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 24px;
+      padding: 16px;
+      backdrop-filter: blur(28px);
+      box-shadow: 0 16px 36px -10px rgba(0, 0, 0, 0.35);
+      position: relative;
+      margin-bottom: 22px;
+      cursor: pointer;
+      transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .light-theme .cockpit-card {
+      background: linear-gradient(135deg, rgba(224, 86, 114, 0.12) 0%, rgba(46, 151, 228, 0.08) 100%), rgba(255, 255, 255, 0.85);
+      border-color: rgba(0, 0, 0, 0.06);
+      box-shadow: 0 16px 30px -10px rgba(224, 86, 114, 0.15);
+    }
+    .cockpit-card:hover {
+      transform: translateY(-2px);
+    }
+
+    .cockpit-tag {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .cockpit-tag .pulse-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+      animation: pulse 1.8s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 0.4; transform: scale(0.9); }
+      50% { opacity: 1; transform: scale(1.2); }
+    }
+
+    .cockpit-content {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .cockpit-cover {
+      width: 58px;
+      height: 58px;
+      border-radius: 14px;
+      object-fit: cover;
+      box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
+      position: relative;
+    }
+
+    .cockpit-meta {
+      flex: 1;
+      min-width: 0;
+    }
+    .cockpit-title {
+      font-size: 16px;
+      font-weight: 800;
+      color: #fff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 3px;
+    }
+    .light-theme .cockpit-title { color: #16181F; }
+
+    .cockpit-sub {
+      font-size: 12px;
+      color: var(--text-muted-dark);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 8px;
+    }
+    .light-theme .cockpit-sub { color: #6E7480; }
+
+    .cockpit-progress-track {
+      height: 4px;
+      background: rgba(255, 255, 255, 0.12);
+      border-radius: 2px;
+      overflow: hidden;
+      position: relative;
+    }
+    .light-theme .cockpit-progress-track { background: rgba(0, 0, 0, 0.08); }
+    .cockpit-progress-fill {
+      height: 100%;
+      width: 64%;
+      background: var(--accent);
+      border-radius: 2px;
+    }
+
+    .cockpit-play-btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 8px 18px var(--accent-glow);
+      cursor: pointer;
+      transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    .cockpit-play-btn:hover {
+      transform: scale(1.1);
+    }
+
+    /* 【核心重构 2】编辑画廊 Showcase */
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .section-title {
+      font-size: 18px;
+      font-weight: 800;
+      color: #fff;
+      letter-spacing: -0.4px;
+    }
+    .light-theme .section-title { color: #14171F; }
+    .section-more {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+      cursor: pointer;
+    }
+
+    .showcase-slider {
+      display: flex;
+      gap: 14px;
+      overflow-x: auto;
+      padding-bottom: 8px;
+      margin: 0 -18px 22px;
+      padding: 0 18px;
+      scrollbar-width: none;
+    }
+    .showcase-slider::-webkit-scrollbar { display: none; }
+
+    .showcase-card {
+      flex: 0 0 250px;
+      height: 140px;
+      border-radius: 20px;
+      position: relative;
+      overflow: hidden;
+      cursor: pointer;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 12px 24px -6px rgba(0, 0, 0, 0.4);
+      transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .showcase-card:hover {
+      transform: translateY(-4px);
+    }
+    .showcase-card img.bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      filter: brightness(0.65) saturate(1.2);
+    }
+    .showcase-glass-overlay {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(0, 0, 0, 0.1) 0%, rgba(10, 12, 18, 0.85) 100%);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+    }
+    .showcase-tag {
+      align-self: flex-start;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      background: rgba(255, 255, 255, 0.2);
+      backdrop-filter: blur(8px);
+      border-radius: 6px;
+      color: #fff;
+      margin-bottom: 6px;
+    }
+    .showcase-name {
+      font-size: 16px;
+      font-weight: 800;
+      color: #fff;
+    }
+    .showcase-artist {
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.7);
+    }
+
+    /* 【核心重构 3】双行错落流式 Chips (取代死板单行横滑) */
+    .chip-matrix {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+    .filter-chip {
+      padding: 7px 14px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 14px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-dark);
+      cursor: pointer;
+      backdrop-filter: blur(12px);
+      transition: all 0.2s;
+    }
+    .light-theme .filter-chip {
+      background: rgba(0, 0, 0, 0.04);
+      border-color: rgba(0, 0, 0, 0.06);
+      color: #333;
+    }
+    .filter-chip:hover {
+      background: rgba(255, 255, 255, 0.15);
+      border-color: rgba(255, 255, 255, 0.25);
+    }
+    .filter-chip.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      box-shadow: 0 4px 12px var(--accent-glow);
+    }
+
+    /* 【核心重构 4】热播榜单微网格 */
+    .rank-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+    .rank-item {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 16px;
+      padding: 8px 10px;
+      backdrop-filter: blur(16px);
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .light-theme .rank-item {
+      background: #FFFFFF;
+      border-color: rgba(0, 0, 0, 0.05);
+      box-shadow: 0 4px 12px rgba(0,0,0,0.03);
+    }
+    .rank-item:hover {
+      background: rgba(255, 255, 255, 0.09);
+    }
+    .rank-num {
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--accent);
+      width: 14px;
+      text-align: center;
+    }
+    .rank-thumb {
+      width: 40px;
+      height: 40px;
+      border-radius: 8px;
+      object-fit: cover;
+    }
+    .rank-info {
+      flex: 1;
+      min-width: 0;
+    }
+    .rank-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: #fff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .light-theme .rank-name { color: #16181F; }
+    .rank-sub {
+      font-size: 11px;
+      color: var(--text-muted-dark);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .light-theme .rank-sub { color: #7B818C; }
+
+    /* 【核心重构 5】一体化水滴控制舱 (Unified Floating Dock) */
+    .dock-cluster {
+      position: absolute;
+      bottom: 16px;
+      left: 14px;
+      right: 14px;
+      z-index: 50;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: auto;
+    }
+
+    /* 迷你播放胶囊 (与底栏无缝呼应) */
+    .mini-player {
+      background: rgba(22, 26, 36, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 24px;
+      height: 52px;
+      padding: 6px 10px;
+      backdrop-filter: blur(30px) saturate(180%);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+      cursor: pointer;
+      position: relative;
+      overflow: hidden;
+      transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .light-theme .mini-player {
+      background: rgba(255, 255, 255, 0.85);
+      border-color: rgba(255, 255, 255, 0.8);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.08);
+    }
+    .mini-player:hover {
+      transform: translateY(-2px);
+    }
+
+    /* 播放器微型底部进度丝线 */
+    .mini-player-rail {
+      position: absolute;
+      bottom: 0;
+      left: 14px;
+      right: 14px;
+      height: 2px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 1px;
+    }
+    .mini-player-fill {
+      height: 100%;
+      width: 48%;
+      background: var(--accent);
+      box-shadow: 0 0 6px var(--accent);
+    }
+
+    .mini-cover {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      object-fit: cover;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+    }
+    .mini-info {
+      flex: 1;
+      min-width: 0;
+    }
+    .mini-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #fff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .light-theme .mini-title { color: #16181F; }
+    .mini-ep {
+      font-size: 11px;
+      color: var(--text-muted-dark);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .light-theme .mini-ep { color: #7B818C; }
+
+    .mini-ctrls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .mini-icon-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.06);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      cursor: pointer;
+    }
+    .light-theme .mini-icon-btn {
+      background: rgba(0, 0, 0, 0.05);
+      color: #222;
+    }
+    .mini-icon-btn.primary {
+      background: var(--accent);
+      color: #fff;
+      box-shadow: 0 4px 12px var(--accent-glow);
+    }
+
+    /* 导航 Dock 水滴胶囊 (一体化) */
+    .dock-bar {
+      height: 60px;
+      background: rgba(22, 26, 36, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 30px;
+      padding: 6px 8px;
+      backdrop-filter: blur(35px) saturate(190%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    }
+    .light-theme .dock-bar {
+      background: rgba(255, 255, 255, 0.88);
+      border-color: rgba(255, 255, 255, 0.8);
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.09);
+    }
+
+    .dock-tabs {
+      display: flex;
+      flex: 1;
+      height: 100%;
+      align-items: center;
+      justify-content: space-around;
+    }
+    .dock-tab {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      padding: 6px 16px;
+      border-radius: 22px;
+      cursor: pointer;
+      color: var(--text-muted-dark);
+      transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .light-theme .dock-tab { color: #555A64; }
+    .dock-tab.active {
+      color: var(--accent);
+      background: rgba(255, 255, 255, 0.1);
+    }
+    .light-theme .dock-tab.active {
+      background: rgba(224, 86, 114, 0.12);
+    }
+    .dock-tab span {
+      font-size: 10px;
+      font-weight: 700;
+    }
+
+    /* 优化后的嵌入式搜索按钮：不霸占超大面积，完美融入右侧 */
+    .dock-search-btn {
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      cursor: pointer;
+      margin-left: 6px;
+      transition: all 0.2s;
+    }
+    .light-theme .dock-search-btn {
+      background: rgba(0, 0, 0, 0.04);
+      border-color: rgba(0, 0, 0, 0.06);
+      color: #16181F;
+    }
+    .dock-search-btn:hover {
+      background: var(--accent);
+      color: #fff;
+      transform: scale(1.05);
+    }
+
+    /* 【全屏沉浸播放页】 (Now Playing 模态) */
+    .player-modal {
+      position: absolute;
+      inset: 0;
+      z-index: 100;
+      background: rgba(14, 16, 22, 0.96);
+      backdrop-filter: blur(40px);
+      display: flex;
+      flex-direction: column;
+      padding: 50px 24px 34px;
+      transform: translateY(100%);
+      transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .player-modal.open {
+      transform: translateY(0%);
+    }
+
+    .modal-pull-bar {
+      width: 42px;
+      height: 5px;
+      background: rgba(255, 255, 255, 0.3);
+      border-radius: 3px;
+      margin: 0 auto 24px;
+      cursor: pointer;
+    }
+
+    .player-cover-box {
+      width: 100%;
+      aspect-ratio: 1;
+      max-height: 290px;
+      border-radius: 24px;
+      overflow: hidden;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7);
+      margin: 0 auto 28px;
+      position: relative;
+    }
+    .player-cover-box img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .player-meta-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      margin-bottom: 24px;
+    }
+    .player-book-name {
+      font-size: 22px;
+      font-weight: 800;
+      color: #fff;
+      margin-bottom: 4px;
+    }
+    .player-ep-name {
+      font-size: 14px;
+      color: var(--text-muted-dark);
+    }
+
+    /* 播放器滑块 */
+    .scrubber-track {
+      height: 6px;
+      background: rgba(255, 255, 255, 0.18);
+      border-radius: 3px;
+      position: relative;
+      cursor: pointer;
+      margin-bottom: 8px;
+    }
+    .scrubber-fill {
+      height: 100%;
+      width: 45%;
+      background: #FFFFFF;
+      border-radius: 3px;
+      position: relative;
+    }
+    .scrubber-thumb {
+      width: 14px;
+      height: 14px;
+      background: #fff;
+      border-radius: 50%;
+      position: absolute;
+      right: -7px;
+      top: -4px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.5);
+    }
+    .time-stamps {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, 0.5);
+      margin-bottom: 24px;
+    }
+
+    /* 播放大控制盘 */
+    .player-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-around;
+      margin-bottom: 30px;
+    }
+    .ctrl-btn {
+      background: none;
+      border: none;
+      color: #fff;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.15s;
+    }
+    .ctrl-btn:hover { transform: scale(1.1); }
+    .ctrl-btn.play-circle {
+      width: 72px;
+      height: 72px;
+      border-radius: 50%;
+      background: #fff;
+      color: #0F1117;
+      box-shadow: 0 10px 25px rgba(255, 255, 255, 0.2);
+    }
+
+    .player-footer-tools {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0 12px;
+    }
+    .pill-tool {
+      padding: 6px 14px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.08);
+      font-size: 12px;
+      font-weight: 700;
+      color: #fff;
+      cursor: pointer;
+    }
+
+    /* 设计剖析侧边卡片 */
+    .specs-panel {
+      max-width: 420px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .spec-card {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 18px;
+      padding: 16px 20px;
+      backdrop-filter: blur(20px);
+    }
+    .spec-card h3 {
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--accent);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .spec-card p {
+      font-size: 13px;
+      line-height: 1.6;
+      color: rgba(255, 255, 255, 0.7);
+    }
+    .spec-card code {
+      font-family: monospace;
+      background: rgba(224, 86, 114, 0.15);
+      color: #F87191;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 顶部控制条 -->
+  <div class="top-panel">
+    <div class="brand-title">
+      <i data-lucide="headphones" style="color: var(--accent);"></i>
+      <span>GT Listen 重构设计演示</span>
+      <span class="brand-badge">PROTOTYPE</span>
+    </div>
+
+    <div class="toggles">
+      <button class="btn-toggle" id="toggleTheme">
+        <i data-lucide="sun-moon"></i>
+        <span>浅/深色切换</span>
+      </button>
+      <button class="btn-toggle" id="togglePlayer">
+        <i data-lucide="disc-3"></i>
+        <span>呼出播放页</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- 主舞台 -->
+  <div class="viewport-stage">
+    
+    <!-- 手机演示外框 -->
+    <div class="device-wrap">
+      <div class="device-label">
+        <span></span> 极听听书 · 重构版实时交互 (Live Prototype)
+      </div>
+
+      <div class="phone-frame" id="phoneContainer">
+        <!-- 动态极光底 -->
+        <div class="aurora-bg">
+          <div class="aurora-orb orb-1"></div>
+          <div class="aurora-orb orb-2"></div>
+          <div class="aurora-orb orb-3"></div>
+        </div>
+
+        <!-- 灵动状态栏 -->
+        <div class="status-bar">
+          <span>9:41</span>
+          <div class="island"></div>
+          <div style="display: flex; gap: 4px; align-items: center;">
+            <i data-lucide="wifi" style="width: 14px; height: 14px;"></i>
+            <i data-lucide="battery" style="width: 16px; height: 16px;"></i>
+          </div>
+        </div>
+
+        <!-- 发现页可滚动区域 -->
+        <div class="screen-scroll">
+          
+          <!-- 页头 -->
+          <div class="page-header">
+            <div>
+              <div style="font-size: 12px; font-weight: 700; color: var(--accent); margin-bottom: 2px;">DISCOVER</div>
+              <h1 class="page-title">发现</h1>
+            </div>
+            <div class="header-actions">
+              <div class="action-btn" title="分类书目"><i data-lucide="grid" style="width: 18px; height: 18px;"></i></div>
+              <div class="action-btn" title="历史记录"><i data-lucide="history" style="width: 18px; height: 18px;"></i></div>
+            </div>
+          </div>
+
+          <!-- 【架构点 A】收听座舱 Hero Cockpit -->
+          <div class="cockpit-card" id="cockpitHero">
+            <div class="cockpit-tag">
+              <span class="pulse-dot"></span>
+              <span>上次听至 · 快速续播</span>
+            </div>
+            <div class="cockpit-content">
+              <img class="cockpit-cover" src="http://img1.kuwo.cn/star/albumcover/500/s4s73/99/2922634614.jpg" alt="封面" onerror="this.src='https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=150'">
+              <div class="cockpit-meta">
+                <div class="cockpit-title">白眉大侠</div>
+                <div class="cockpit-sub">单田芳 · 第 42 回 徐良大闹莲花观</div>
+                <div class="cockpit-progress-track">
+                  <div class="cockpit-progress-fill"></div>
+                </div>
+              </div>
+              <div class="cockpit-play-btn" id="cockpitPlayBtn">
+                <i data-lucide="play" style="width: 20px; height: 20px; fill: currentColor; margin-left: 2px;"></i>
+              </div>
+            </div>
+          </div>
+
+          <!-- 【架构点 B】编辑精选画廊 Showcase -->
+          <div class="section-head">
+            <span class="section-title">编辑精选推荐</span>
+            <span class="section-more">全部 15 部 ›</span>
+          </div>
+
+          <div class="showcase-slider">
+            <div class="showcase-card">
+              <img class="bg" src="http://img1.kuwo.cn/star/albumcover/500/s4s39/45/3539312332.jpg" alt="乱世枭雄">
+              <div class="showcase-glass-overlay">
+                <span class="showcase-tag">评书泰斗</span>
+                <div class="showcase-name">乱世枭雄</div>
+                <div class="showcase-artist">单田芳 · 全 485 回</div>
+              </div>
+            </div>
+
+            <div class="showcase-card">
+              <img class="bg" src="http://img1.kuwo.cn/star/albumcover/500/60/90/1357074903.jpg" alt="三侠剑">
+              <div class="showcase-glass-overlay">
+                <span class="showcase-tag">经典武侠</span>
+                <div class="showcase-name">三侠剑</div>
+                <div class="showcase-artist">单田芳 · 全 400 回</div>
+              </div>
+            </div>
+
+            <div class="showcase-card">
+              <img class="bg" src="http://img1.kuwo.cn/star/albumcover/500/s4s61/85/3303570233.jpg" alt="岳飞传">
+              <div class="showcase-glass-overlay">
+                <span class="showcase-tag">巾帼豪情</span>
+                <div class="showcase-name">岳飞传</div>
+                <div class="showcase-artist">刘兰芳 · 全 199 回</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 【架构点 C】双行错落流式 Chips -->
+          <div class="section-head">
+            <span class="section-title">热门题材速查</span>
+          </div>
+          <div class="chip-matrix">
+            <div class="filter-chip active">武侠经典</div>
+            <div class="filter-chip">单田芳大全</div>
+            <div class="filter-chip">隋唐演义</div>
+            <div class="filter-chip">名家名作</div>
+            <div class="filter-chip">刘兰芳系列</div>
+            <div class="filter-chip">历史演义</div>
+            <div class="filter-chip">相声汇聚</div>
+          </div>
+
+          <!-- 【架构点 D】热播榜单微网格 -->
+          <div class="section-head">
+            <span class="section-title">今日热门热播榜</span>
+            <span class="section-more">榜单 ›</span>
+          </div>
+
+          <div class="rank-grid">
+            <div class="rank-item">
+              <span class="rank-num">1</span>
+              <img class="rank-thumb" src="http://img1.kuwo.cn/star/albumcover/500/s4s93/22/121735296.jpg">
+              <div class="rank-info">
+                <div class="rank-name">三国演义</div>
+                <div class="rank-sub">全 125 回</div>
+              </div>
+            </div>
+
+            <div class="rank-item">
+              <span class="rank-num">2</span>
+              <img class="rank-thumb" src="http://img1.kuwo.cn/star/albumcover/500/s4s58/46/557143125.jpg">
+              <div class="rank-info">
+                <div class="rank-name">隋唐演义</div>
+                <div class="rank-sub">全 150 回</div>
+              </div>
+            </div>
+
+            <div class="rank-item">
+              <span class="rank-num">3</span>
+              <img class="rank-thumb" src="http://img1.kuwo.cn/star/albumcover/500/60/90/1357074903.jpg">
+              <div class="rank-info">
+                <div class="rank-name">三侠剑</div>
+                <div class="rank-sub">全 400 回</div>
+              </div>
+            </div>
+
+            <div class="rank-item">
+              <span class="rank-num">4</span>
+              <img class="rank-thumb" src="http://img1.kuwo.cn/star/albumcover/500/s4s73/99/2922634614.jpg">
+              <div class="rank-info">
+                <div class="rank-name">白眉大侠</div>
+                <div class="rank-sub">全 320 回</div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- 【核心重构 5】一体化水滴控制舱 (Dock Cluster) -->
+        <div class="dock-cluster">
+          <!-- 迷你播放胶囊 -->
+          <div class="mini-player" id="miniPlayer">
+            <img class="mini-cover" src="http://img1.kuwo.cn/star/albumcover/500/s4s73/99/2922634614.jpg">
+            <div class="mini-info">
+              <div class="mini-title">白眉大侠 · 第 42 回</div>
+              <div class="mini-ep">单田芳 · 正在播放</div>
+            </div>
+            <div class="mini-ctrls">
+              <div class="mini-icon-btn primary" id="miniPlayBtn">
+                <i data-lucide="pause" style="width: 16px; height: 16px; fill: currentColor;"></i>
+              </div>
+              <div class="mini-icon-btn" id="miniNextBtn">
+                <i data-lucide="skip-forward" style="width: 16px; height: 16px;"></i>
+              </div>
+            </div>
+            <!-- 极细发光进度丝线 -->
+            <div class="mini-player-rail">
+              <div class="mini-player-fill"></div>
+            </div>
+          </div>
+
+          <!-- 导航胶囊与内置搜索 -->
+          <div class="dock-bar">
+            <div class="dock-tabs">
+              <div class="dock-tab active">
+                <i data-lucide="compass" style="width: 20px; height: 20px;"></i>
+                <span>发现</span>
+              </div>
+              <div class="dock-tab">
+                <i data-lucide="book-open" style="width: 20px; height: 20px;"></i>
+                <span>书库</span>
+              </div>
+              <div class="dock-tab">
+                <i data-lucide="settings" style="width: 20px; height: 20px;"></i>
+                <span>设置</span>
+              </div>
+            </div>
+
+            <!-- 内嵌集成式搜索按钮 (释放 Tab 间距) -->
+            <div class="dock-search-btn" title="全库搜索">
+              <i data-lucide="search" style="width: 20px; height: 20px;"></i>
+            </div>
+          </div>
+        </div>
+
+        <!-- 【全屏沉浸播放页】模态 -->
+        <div class="player-modal" id="playerModal">
+          <div class="modal-pull-bar" id="closePlayer"></div>
+          
+          <div class="player-cover-box">
+            <img src="http://img1.kuwo.cn/star/albumcover/500/s4s73/99/2922634614.jpg" alt="大封面">
+          </div>
+
+          <div class="player-meta-row">
+            <div>
+              <div class="player-book-name">白眉大侠</div>
+              <div class="player-ep-name">第 42 回 徐良大闹莲花观 · 单田芳</div>
+            </div>
+            <i data-lucide="heart" style="color: var(--accent); fill: var(--accent); cursor: pointer;"></i>
+          </div>
+
+          <!-- 纯白滑块 -->
+          <div class="scrubber-track">
+            <div class="scrubber-fill">
+              <div class="scrubber-thumb"></div>
+            </div>
+          </div>
+          <div class="time-stamps">
+            <span>09:28</span>
+            <span>-14:35</span>
+          </div>
+
+          <!-- 控制器 -->
+          <div class="player-controls">
+            <button class="ctrl-btn"><i data-lucide="rotate-ccw" style="width: 26px; height: 26px;"></i></button>
+            <button class="ctrl-btn"><i data-lucide="skip-back" style="width: 32px; height: 32px;"></i></button>
+            <button class="ctrl-btn play-circle" id="modalPlayBtn">
+              <i data-lucide="pause" style="width: 36px; height: 36px; fill: currentColor;"></i>
+            </button>
+            <button class="ctrl-btn"><i data-lucide="skip-forward" style="width: 32px; height: 32px;"></i></button>
+            <button class="ctrl-btn"><i data-lucide="rotate-cw" style="width: 26px; height: 26px;"></i></button>
+          </div>
+
+          <div class="player-footer-tools">
+            <div class="pill-tool">1.25x 倍速</div>
+            <div class="pill-tool">回次目录 (320)</div>
+            <div class="pill-tool"><i data-lucide="moon" style="width: 14px; height: 14px; display: inline-block; vertical-align: middle;"></i> 睡眠定时</div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- 侧边设计解构与对比说明 -->
+    <div class="specs-panel">
+      <div class="spec-card">
+        <h3><i data-lucide="sparkles"></i> 改造点 1：首屏「收听座舱 (Hero Cockpit)」</h3>
+        <p>不再让用户被动滑找「上次听哪了」。将续播入口做成首屏置顶核心座舱，配合动态呼吸光点与微进度条，实现<b>点开即播（3秒动线）</b>。</p>
+      </div>
+
+      <div class="spec-card">
+        <h3><i data-lucide="layers"></i> 改造点 2：一体化水滴控制舱 (Floating Dock)</h3>
+        <p>将原有分离的 <code>GlassTabBar</code> 与 <code>MiniPlayer</code> 进行视觉一体化收拢。
+        右侧搜索钮由原来的独立 64dp 巨大圆球优化为嵌入式胶囊端钮，让出 <b>24% 横向宽度</b>，彻底解决 Tab 文字受挤压问题。</p>
+      </div>
+
+      <div class="spec-card">
+        <h3><i data-lucide="grid"></i> 改造点 3：流式 Chips 与微网格</h3>
+        <p>打破原版「大卡横滑 + 胶囊横滑 + 名家横滑」的三重横滑疲劳。题材使用双行错落流式 Chips，热播榜采用 2x2 微网格，纵览效率提升 200%。</p>
+      </div>
+
+      <div class="spec-card">
+        <h3><i data-lucide="maximize-2"></i> 改造点 4：Apple 沉浸播放手势交互</h3>
+        <p>点击 Mini 播放条或右上角按钮可直接呼出全屏播放页，自适应长宽比，底部集成倍速与选集抽屉，顶部拉杆支持丝滑下滑关闭。</p>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    lucide.createIcons();
+
+    // 主题切换
+    const toggleThemeBtn = document.getElementById('toggleTheme');
+    const phoneContainer = document.getElementById('phoneContainer');
+    toggleThemeBtn.addEventListener('click', () => {
+      document.body.classList.toggle('light-theme');
+      toggleThemeBtn.classList.toggle('active');
+    });
+
+    // 播放页唤出/关闭
+    const playerModal = document.getElementById('playerModal');
+    const togglePlayerBtn = document.getElementById('togglePlayer');
+    const closePlayerBtn = document.getElementById('closePlayer');
+    const miniPlayer = document.getElementById('miniPlayer');
+    const cockpitHero = document.getElementById('cockpitHero');
+
+    function openPlayer() {
+      playerModal.classList.add('open');
+      togglePlayerBtn.classList.add('active');
+    }
+    function closePlayer() {
+      playerModal.classList.remove('open');
+      togglePlayerBtn.classList.remove('active');
+    }
+
+    togglePlayerBtn.addEventListener('click', () => {
+      if (playerModal.classList.contains('open')) {
+        closePlayer();
+      } else {
+        openPlayer();
+      }
+    });
+
+    closePlayerBtn.addEventListener('click', closePlayer);
+    miniPlayer.addEventListener('click', (e) => {
+      if (!e.target.closest('.mini-icon-btn')) {
+        openPlayer();
+      }
+    });
+    cockpitHero.addEventListener('click', (e) => {
+      if (!e.target.closest('#cockpitPlayBtn')) {
+        openPlayer();
+      }
+    });
+
+    // 播放/暂停联动切换动效
+    let isPlaying = true;
+    const miniPlayBtn = document.getElementById('miniPlayBtn');
+    const modalPlayBtn = document.getElementById('modalPlayBtn');
+    const cockpitPlayBtn = document.getElementById('cockpitPlayBtn');
+
+    function togglePlayback(e) {
+      if (e) e.stopPropagation();
+      isPlaying = !isPlaying;
+      const icon = isPlaying ? 'pause' : 'play';
+      
+      miniPlayBtn.innerHTML = `<i data-lucide="${icon}" style="width: 16px; height: 16px; fill: currentColor;"></i>`;
+      modalPlayBtn.innerHTML = `<i data-lucide="${icon}" style="width: 36px; height: 36px; fill: currentColor;"></i>`;
+      cockpitPlayBtn.innerHTML = `<i data-lucide="${icon}" style="width: 20px; height: 20px; fill: currentColor; margin-left: ${isPlaying ? '0' : '2px'};"></i>`;
+      lucide.createIcons();
+    }
+
+    miniPlayBtn.addEventListener('click', togglePlayback);
+    modalPlayBtn.addEventListener('click', togglePlayback);
+    cockpitPlayBtn.addEventListener('click', togglePlayback);
+  </script>
+</body>
+</html>
