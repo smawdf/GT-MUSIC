@@ -622,7 +622,8 @@ class Shell extends StatefulWidget {
   State<Shell> createState() => _ShellState();
 }
 
-class _ShellState extends State<Shell> with TickerProviderStateMixin {
+class _ShellState extends State<Shell>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final _state = AppState();
 
   /// 音源路由器只建一套：播放、整本下载、换源后的直链失效都要打在同一个实例上
@@ -914,6 +915,8 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    // 退后台要强存断点（见 didChangeAppLifecycleState）。
+    WidgetsBinding.instance.addObserver(this);
     // 形变在进行时把大半径模糊收掉（订阅方见 lib/core/anim_scope.dart）。
     _playEnter.addListener(_syncSheetAnimating);
     // 形变起止各重建一次：中途首页要留着可见（见 build 里的 hideUnder），
@@ -925,6 +928,31 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
     // 只靠 MaterialApp.builder 重建会漏掉它们，看起来就是“换歌背景不变”。
     kCoverSeed.addListener(_onCoverSeedChange);
     _boot();
+  }
+
+  /// 退到后台：把当前断点**立刻**强存一次。
+  ///
+  /// [AppState.savePlayback] 平时按 10 秒节流（每前进 10 秒才写一次盘）。
+  /// 用户没点暂停就直接划掉 App（或系统回收后台进程）时，最后一次写盘之后
+  /// 听到的那几秒到十几秒会全部丢掉 —— 下次续播直接退回一截，正是「断点
+  /// 对不对全看运气」的来源。这里在 inactive / hidden / paused / detached
+  /// 的第一时间 force 写一次；四个状态会连着来，写的是同一份快照，幂等安全。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        // 有进度才写：冷启动还没开书时 bookId 为空，写一次就会把磁盘上真正
+        // 的断点覆盖成「空书 + 0 秒」（savePlayback 内部也拦这道，这里先挡，
+        // 省掉一次无意义的异步排队）。
+        if (_state.bookId.isNotEmpty) {
+          unawaited(_state.savePlayback(force: true));
+        }
+      case AppLifecycleState.resumed:
+        break;
+    }
   }
 
   void _onCoverSeedChange() {
@@ -2672,6 +2700,7 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _state.structuralChanges.removeListener(_onState);
     kCoverSeed.removeListener(_onCoverSeedChange);
     _skinListened?.removeListener(_onSkinChanged);

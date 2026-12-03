@@ -344,10 +344,18 @@ class _MusicListPageState extends State<MusicListPage>
         ? <String>[if (artist.isNotEmpty) artist, '共 $total 回'].join(' · ')
         : artist;
     int? resumeEp;
-    for (final h in s.history) {
-      if (h.id == b.id) {
-        resumeEp = h.ep;
-        break;
+    // 逐书断点是**优先**的真值：它带「第几回 + 第几秒」，而 history 只有回次。
+    // 早先只读 history，于是「听到第 2 回第 5 分钟」在书库行上会被换算成
+    // 「第 2 回第 0 秒」重开。
+    final saved = s.resumeOf(b.id);
+    if (saved != null) {
+      resumeEp = saved.ep;
+    } else {
+      for (final h in s.history) {
+        if (h.id == b.id) {
+          resumeEp = h.ep;
+          break;
+        }
       }
     }
     return _ListRow(
@@ -360,7 +368,20 @@ class _MusicListPageState extends State<MusicListPage>
       songBook: b,
       onTap: () {
         final openHistory = widget.onOpenHistory;
-        if (b.id == s.bookId && resumeEp == s.epIndex) {
+        // 当前正在放的这本：直接开。走 onOpenBook 时 Shell 认得出「同一本书
+        // 且已有活音轨」，只会 play() 而不会重新 switchBook —— 当前回次与
+        // 秒数原样保留。早先这里要先对 `resumeEp == epIndex` 才算，断点表里
+        // 没写这一条时就会误走 onOpenHistory(jumpTo) 把秒数清零。
+        if (b.id == s.bookId) {
+          widget.onOpenBook(b.id);
+          return;
+        }
+        // 「我的书库」统一走 onOpenBook：它绑的是 _openBookFromLibrary
+        // （resumeSaved: true），内部按 pending → resumeOf(ep + seconds) →
+        // history(ep) → startEp 精准续播，并自动 enqueueEpisodes 把整本回目
+        // 铺进待播队列。早先这里传 onOpenHistory(bookId, ep) 只带回次、不带
+        // 秒数，有声书从书库点开永远从那一回的第 0 秒重来。
+        if (widget.request.kind == MusicListKind.favoriteBooks) {
           widget.onOpenBook(b.id);
           return;
         }

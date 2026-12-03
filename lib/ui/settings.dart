@@ -1990,7 +1990,7 @@ class SettingsViewState extends State<SettingsView> {
           key: const ValueKey<String>('settings-layer-home'),
           pageKey: 'home',
           bottomInset: bottomInset,
-          body: catalogue(),
+          body: (_) => catalogue(),
         ),
       ),
       if (open != null)
@@ -2002,7 +2002,7 @@ class SettingsViewState extends State<SettingsView> {
             title: open.title,
             bottomInset: bottomInset,
             onBack: _backOneLevel,
-            body: switch (open) {
+            body: (_) => switch (open) {
               SettingsGroup.account => accountPage(),
               SettingsGroup.playback => playbackPage(),
               SettingsGroup.appearance => appearancePage(),
@@ -2022,7 +2022,7 @@ class SettingsViewState extends State<SettingsView> {
             title: deepPage.title,
             bottomInset: bottomInset,
             onBack: _backOneLevel,
-            body: switch (deepPage) {
+            body: (_) => switch (deepPage) {
               _DeepPage.subsonic => subsonicPage(),
               _DeepPage.eq => EqPage(state: widget.state),
               _DeepPage.sourceRules => sourceRulesPage(),
@@ -2036,7 +2036,14 @@ class SettingsViewState extends State<SettingsView> {
 
     return SafeArea(
       bottom: false,
-      child: IosSubpageStack(pages: pages, onPop: closeDeepPage),
+      child: IosSubpageStack(
+        pages: pages,
+        onPop: closeDeepPage,
+        // 与主壳四个 Tab 的那块纸面**同一个来源**（main.dart 的 tabDeco）：
+        // 二级 / 三级页滑入时垫一层完全同色的不透明画布，落位后看不出接缝，
+        // 也不会再透出底层目录的文字（叠影 + 双倍过绘）。
+        pageDecoration: MeiloSkin.pageDecoration(isDark),
+      ),
     );
   }
 
@@ -2064,7 +2071,15 @@ class _SettingsLayerPage extends StatefulWidget {
   /// 页面标识（拼进 ValueKey，保证换页时滚动视图重建而不是串位）。
   final String pageKey;
 
-  final Widget body;
+  /// 页面内容的**按需**构造函数。
+  ///
+  /// 收 builder 而不是 Widget：[_SettingsViewState._content] 每次 build 都要
+  /// 拼出「目录页 + 当前板块页 +（可能的）深层页」三份子树，若在那里就
+  /// `catalogue()` / `playbackPage()` / `subsonicPage()` 一把算完，推页那一帧
+  /// 等于把 7 个分组、6 个深层页要用到的辅助数据（音质档、缓存占用、账号数、
+  /// 下载数、听歌统计…）全部重新求值一遍。交给真正渲染它的这一层自己调用，
+  /// 只有走到对应 [IosSubpageEntry.builder] 的页面才付这笔构建钱。
+  final WidgetBuilder body;
 
   /// 列表底部留白：底栏 / 迷你条的实际高度 + 24。
   final double bottomInset;
@@ -2172,7 +2187,8 @@ class _SettingsLayerPageState extends State<_SettingsLayerPage> {
                   sliver: SliverToBoxAdapter(
                     child: KeyedSubtree(
                       key: ValueKey<String>(widget.pageKey),
-                      child: widget.body,
+                      // 到这里才真正构建这一页的内容（见 [body] 的注释）。
+                      child: widget.body(context),
                     ),
                   ),
                 ),

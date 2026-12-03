@@ -142,7 +142,7 @@ void main() {
     return tester.widget<HomeView>(find.byType(HomeView));
   }
 
-  testWidgets('音乐首页：为你精选在继续聆听 / 每日推荐之上，且用 SnapRow', (tester) async {
+  testWidgets('音乐首页：继续聆听在顶，其后按平台顺序出每日推荐、为你精选（SnapRow）', (tester) async {
     await seedFeed(
       news: <MusicSong>[_song(1), _song(2), _song(3)],
       playlists: <MusicPlaylist>[_playlist(10), _playlist(11)],
@@ -170,11 +170,13 @@ void main() {
     expect(topPicks, findsOneWidget);
     expect(tester.widget<SnapRow>(topPicks), isA<SnapRow>());
 
-    final topY = tester.getTopLeft(topPicks).dy;
-    final dailyY = tester.getTopLeft(find.text('每日推荐')).dy;
+    // 首页现在的排序口径 = 「按来源顺序，把每一家的首页依次完整摆出来」：
+    // 继续聆听 → 该平台的每日推荐 → 该平台的歌单货架（为你精选）。
     final historyY = tester.getTopLeft(find.text('继续聆听')).dy;
-    expect(topY, lessThan(dailyY), reason: 'Top Picks 必须在每日推荐之上');
-    expect(topY, lessThan(historyY), reason: 'Top Picks 必须在继续聆听之上');
+    final dailyY = tester.getTopLeft(find.text('每日推荐')).dy;
+    final topY = tester.getTopLeft(topPicks).dy;
+    expect(historyY, lessThan(dailyY), reason: '继续聆听永远在最顶部');
+    expect(dailyY, lessThan(topY), reason: '这一家的每日推荐先于它的歌单货架');
 
     // 每张 Top Picks 卡右下都有快捷播放键。
     expect(find.byKey(const ValueKey<String>('top-picks-play-0')), findsOneWidget);

@@ -37,6 +37,16 @@ class IosSubpageEntry {
 /// [Offstage]，相邻页在动画 / 跟手期间坐在视差槽位里 —— 父级
 /// `CustomScrollView` 的滚动位置、吸顶栏的毛玻璃状态都 100% 原样保留，
 /// 返回时零闪烁。
+///
+/// 绘制策略（2026-11 卡顿根因修复）：
+/// 1. 每个槽位的内容都套一层 [RepaintBoundary]，且放在位移 [Transform] 的
+///    **内侧**：推入 / 退出 / 右滑跟手那 350ms 里变的是「这一层位图的偏移」，
+///    子页一次都不重绘（也就不会再触发底部液态玻璃底栏重抓背景）；
+/// 2. 非根层垫一层不透明画布（[pageDecoration]），消灭透明底造成的文字透叠
+///    与「两块整屏各画一遍再混合」的双倍过绘；
+/// 3. 从 [didUpdateWidget] 进来的对齐不再嵌套 `setState`（那一帧本来就要
+///    build），新页首帧以 `value = 0` 完成首次 layout / rasterize，动画从
+///    下一帧才起跑 —— 首帧只付一笔构建 + 一次栅格。
 class IosSubpageStack extends StatefulWidget {
   const IosSubpageStack({
     super.key,
@@ -50,6 +60,7 @@ class IosSubpageStack extends StatefulWidget {
     this.dimOpacity = 0.10,
     this.shadowWidth = 18,
     this.edgeSwipeEnabled = true,
+    this.pageDecoration,
   });
 
   /// 有序页面列表：索引 0 是根页，最后一项是顶层页。
@@ -80,6 +91,18 @@ class IosSubpageStack extends StatefulWidget {
 
   /// 顶层页是否支持左边缘右滑返回（只有一层时不生效）。
   final bool edgeSwipeEnabled;
+
+  /// 非根层页面的画布底色（不透明）。
+  ///
+  /// 为什么必须有：子页是**透明底**——它只画自己的列表，透出来的是宿主页的
+  /// 纸面。推入 / 跟手期间顶层页盖在父页上，透明底会让两层文字直接叠影
+  /// （父页的目录标题从子页行缝里透出来），GPU 还要把两块整屏各画一遍再
+  /// 混合，等于双倍过绘。垫一层与主题完全一致的底色之后，顶层页是一块
+  /// 干净的不透明画布，落位时又与主页面背景 100% 同色，看不出接缝。
+  ///
+  /// 不传时退化成 [ThemeData.scaffoldBackgroundColor]（测试与旧调用点不必
+  /// 改动就能拿到一块不透明底）。
+  final BoxDecoration? pageDecoration;
 
   @override
   State<IosSubpageStack> createState() => _IosSubpageStackState();
@@ -119,7 +142,10 @@ class _IosSubpageStackState extends State<IosSubpageStack>
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.pages, widget.pages) ||
         oldWidget.pages.length != widget.pages.length) {
-      _reconcile();
+      // 本回调发生在 Flutter 正在重建这一棵子树的时候，紧接着就会执行
+      // [build]。这里再 setState 只是把同一帧重新标脏一次（整栈重建两遍、
+      // 新页首帧多付一笔构建），所以走 `fromUpdate` 分支直接改 [_mounted]。
+      _reconcile(fromUpdate: true);
     }
   }
 
@@ -142,7 +168,10 @@ class _IosSubpageStackState extends State<IosSubpageStack>
   }
 
   /// 把「应该有哪些页」对齐到挂载列表：该推的推、该退的退。
-  void _reconcile() {
+  ///
+  /// [fromUpdate] = 从 [didUpdateWidget] 进来的：那一帧本来就要 build，
+  /// 所有对 [_mounted] 的改动直接落，不再嵌套 setState。
+  void _reconcile({bool fromUpdate = false}) {
     if (!mounted) return;
     final desired = widget.pages;
     if (desired.isEmpty) return;
@@ -155,11 +184,17 @@ class _IosSubpageStackState extends State<IosSubpageStack>
       // 这不是「进一层 / 退一层」，没有可演的过渡，直接对齐最稳。
       _phase = _Phase.idle;
       if (_controller.isAnimating) _controller.stop();
-      setState(() {
+      void align() {
         _mounted
           ..clear()
           ..addAll(desired);
-      });
+      }
+
+      if (fromUpdate) {
+        align();
+      } else {
+        setState(align);
+      }
       _controller.value = 1.0;
       return;
     }
@@ -172,7 +207,7 @@ class _IosSubpageStackState extends State<IosSubpageStack>
     if (desired.length > _mounted.length) {
       // 一次只推一层：动画播完（_onStatus）会再对齐一次，于是「要求跳两层」
       // 得到的是两段连贯的推入，而不是一帧之内两个人同时从右边冒出来。
-      _requestPush(desired[_mounted.length]);
+      _requestPush(desired[_mounted.length], fromUpdate: fromUpdate);
       return;
     }
     if (_mounted.length > desired.length) {
@@ -181,11 +216,24 @@ class _IosSubpageStackState extends State<IosSubpageStack>
     }
   }
 
-  void _requestPush(IosSubpageEntry entry) {
+  /// 推入一层。
+  ///
+  /// 起跑时机：[_controller.value] 先压到 0，新页就在这一帧以「整页在右侧
+  /// 屏外」完成第一次 layout / rasterize（RepaintBoundary 那一层位图只画
+  /// 一次）；`animateTo` 的 ticker 首帧要等下一次帧调度才回来，所以真正的
+  /// 350ms 位移从下一帧才开始 —— 首帧只付一笔构建 + 一次栅格，不与动画抢
+  /// 预算。
+  void _requestPush(IosSubpageEntry entry, {bool fromUpdate = false}) {
     if (_phase != _Phase.idle) return;
-    setState(() {
+    // 从 didUpdateWidget 进来时**不能** setState：那一帧立刻就会 build，
+    // 再标脏只是让整栈在同一帧里重建两次。
+    if (fromUpdate) {
       _mounted.add(entry);
-    });
+    } else {
+      setState(() {
+        _mounted.add(entry);
+      });
+    }
     if (Motion.reduced(context)) {
       _controller.value = 1.0;
       return;
@@ -304,6 +352,14 @@ class _IosSubpageStackState extends State<IosSubpageStack>
       child: page,
     );
 
+    // 非根层垫不透明画布：子页本身是透明底，滑入时父页的文字会从缝里
+    // 透出来（叠影），而且两块整屏各画一遍再混合 = 双倍过绘。在这里算一次
+    // （每帧的 builder 里不再做 Theme 查找）。
+    final BoxDecoration? canvas = index > 0
+        ? (widget.pageDecoration ??
+              BoxDecoration(color: Theme.of(context).scaffoldBackgroundColor))
+        : null;
+
     return AnimatedBuilder(
       animation: _controller,
       child: swipe,
@@ -329,7 +385,23 @@ class _IosSubpageStackState extends State<IosSubpageStack>
                 Transform.translate(
                   key: const ValueKey<String>('ios-subpage-offset'),
                   offset: Offset(dx, 0),
-                  child: child!,
+                  // RepaintBoundary 放在位移的**内侧**：平移只改这一层位图的
+                  // 绘制偏移，推入 / 退出 / 右滑跟手那 350ms 里子页一次都不
+                  // 重绘（不改 Transform 外层，否则整棵子树每帧都要重画）。
+                  child: RepaintBoundary(
+                    key: ValueKey<String>(
+                      'ios-subpage-boundary-${entry.id}',
+                    ),
+                    child: canvas == null
+                        ? child!
+                        : DecoratedBox(
+                            key: ValueKey<String>(
+                              'ios-subpage-canvas-${entry.id}',
+                            ),
+                            decoration: canvas,
+                            child: child!,
+                          ),
+                  ),
                 ),
                 if (isTop && dx > 0.5)
                   Positioned(

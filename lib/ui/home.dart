@@ -123,12 +123,6 @@ const int _kMinBlocks = 3;
 /// 「继续聆听」取 5 首：再多，歌单就被挤到第二屏去了。
 const int _kSongRows = 5;
 
-/// 「每日推荐」里首选平台的「先手」曲目数：一屏能横滑到的大约就是 8 张。
-///
-/// 拖动账号顺序后，用户第一眼看到的就是这 8 首换成了哪一家 —— 排序不再只是
-/// 一个设置项，而是首屏可见的内容。
-const int _kPrimaryDailyLead = 8;
-
 /// 用户在「外观」页调的字间距是**绝对值**（默认 0.7），源码字号表里的 tracking
 /// 是相对基准的档位。两者相加才是这一档的最终字距，直接取表格值会把用户的
 /// 设置吞掉。
@@ -1451,14 +1445,8 @@ class _HomeViewState extends State<HomeView> {
     final width = MediaQuery.sizeOf(context).width;
     // 横滑卡宽沿用听书那排的算法：0.38×viewport，夹在 120–152。
     final cardWidth = (width * 0.38).clamp(120.0, 152.0).toDouble();
-    // 只有一家来源时不加后缀：单平台用户看到的仍是「每日推荐」。
+    // 只有一家来源时不加前缀：单平台用户看到的仍是「每日推荐」「为你精选」。
     final multi = _sources.enabled.length > 1;
-    // 首选平台 = 顺序表里的第一家（用户在「推荐来源」里拖动账号即改它）。
-    // 首页的排序承诺就落在这一个变量上：首屏「为你精选」用它、它自己的
-    // 个性化板块跟着上移、它的每日推荐排在最前。
-    final primary = _sources.enabled.isEmpty
-        ? MusicPlatform.netease
-        : _sources.enabled.first;
 
     // 继续聆听 = 全部播放记录：网易云 / QQ / 酷狗 / 酷我 / B 站 / 有声书都算
     // （只要播放过就进），与音乐库「最近播放」同源。'wy:'/'qq:'/'kg:' 只是
@@ -1477,22 +1465,33 @@ class _HomeViewState extends State<HomeView> {
       children.add(section);
     }
 
+    /// 板块标题：单平台原样；多平台把来源写在前面（`QQ音乐 · 每日30首`）。
+    ///
+    /// 首页现在的排序承诺是「按来源顺序，把每一家的首页依次完整摆出来」，
+    /// 所以标题必须让用户一眼看出这一段属于谁；源站自己的标题里已经带了
+    /// 平台名时（极少）不再叠一遍。
+    String platformTitle(String title, MusicPlatform platform) {
+      if (!multi) return title;
+      if (title.contains(platform.label)) return title;
+      return '${platform.label} · $title';
+    }
+
     /// 某个平台自己的推荐货架（QQ 音乐的「每日30首」「猜你想听」等）。
     ///
-    /// 标题用源站给的，点一首就把整段当待播队列。[skip] 是已经并进上面那条
-    /// 「每日推荐」的同一段（QQ 登录态没有 news()，每日 30 首只有 section
-    /// 这一份），跳过它免得同一批歌在首屏摆两遍。
-    void addSections(MusicPlatform platform, {MusicSection? skip}) {
+    /// **整段照原样出，一段都不跳过**：这些货架本来就是该平台首页的内容，
+    /// 排序要的是「把每家首页依次完整拿出来」，不是拆碎混排之后再藏标题。
+    /// 早先为了让拖动排序在顶部生效，把 QQ 的「每日30首」抽去混排、再用
+    /// `skip` 把这一段的标题藏起来 —— 用户明确否掉了那个做法。
+    void addSections(MusicPlatform platform) {
       final feed = _feeds[platform];
       if (feed == null || feed.sections.isEmpty) return;
       for (final section in feed.sections) {
         if (section.songs.isEmpty) continue;
-        if (skip != null && identical(section, skip)) continue;
         add(
           _songSection(
             context,
             isDark,
-            multi ? '${section.title} · ${platform.label}' : section.title,
+            platformTitle(section.title, platform),
             cardWidth,
             <_SongRowData>[
               for (final song in section.songs)
@@ -1512,60 +1511,86 @@ class _HomeViewState extends State<HomeView> {
       }
     }
 
-    // Apple Music「为你精选」提到最前：**首选平台**的编辑歌单作为首页第一屏，
-    // 用 SnapRow 一张一张吸附滑，底下带镜像倒影与快捷播放。
+    /// 某个平台自己的「每日推荐 / 新歌」行。
+    ///
+    /// 只出这一家的歌（不再跨平台混排去重）：点一首开播时整行就是待播队列，
+    /// 「查看全部」仍然走 [HomeView.onOpenDaily]，看的是**这一家**的完整列表。
+    void addNews(MusicPlatform platform, List<MusicSong> songs) {
+      add(
+        _songSection(
+          context,
+          isDark,
+          platformTitle('每日推荐', platform),
+          cardWidth,
+          <_SongRowData>[
+            for (final song in songs)
+              _SongRowData(
+                title: song.name,
+                subtitle: song.subtitleCompact,
+                metric: song.lengthLabel,
+                cover: song.cover,
+                badge: song.source.label,
+                bookId: musicBook(song).id,
+                onTap: () => _openSong(song, songs),
+                onLongPress: (ctx) => _showSongMenu(ctx, song),
+              ),
+          ],
+          onMore: widget.onOpenDaily == null
+              ? null
+              : () => widget.onOpenDaily!(songs),
+        ),
+      );
+    }
+
+    // Apple Music「为你精选」：**顺序表第一家**的编辑歌单用 SnapRow 一张一张
+    // 吸附滑，底下带镜像倒影与快捷播放。其余平台用同尺寸的小卡（「热门歌单」），
+    // 两套卡共用同一份间距与标题节奏，视觉上仍是同一排货架。
     //
-    // Key 里带上首选平台 id：拖动账号顺序换掉首选之后，这一排会重新挂载，
+    // Key 里带上平台 id：拖动账号顺序换掉第一家之后，这一排会重新挂载，
     // 横向滚动位置随新内容一起复位（否则会停在上一个平台的第 5 张卡上）。
     // 单平台时仍沿用旧的 'home-top-picks'（历史 Key，测试与无障碍都在读）。
-    var topPicksDone = false;
-    for (final platform in _sources.enabled) {
-      final feed = _feeds[platform];
-      if (feed == null) continue;
-      final playlists = feed.playlists.take(_kRowLimit).toList(growable: false);
-      if (playlists.isEmpty) continue;
-      if (!topPicksDone) {
-        topPicksDone = true;
-        add(
-          _musicSection(
-            context,
-            isDark,
-            multi ? '为你精选 · ${platform.label}' : '为你精选',
-            SnapRow(
-              key: ValueKey<String>(
-                multi ? 'home-top-picks-${primary.id}' : 'home-top-picks',
-              ),
-              height: _kTopPicksHeight,
-              step: _kTopPicksWidth + _kCardSpacing,
-              itemCount: playlists.length,
-              itemBuilder: (context, i) => _TopPicksCard(
-                playlist: playlists[i],
-                isDark: isDark,
-                index: i,
-                onTap: () => _openPlaylist(playlists[i]),
-                onQuickPlay: () => _openPlaylist(playlists[i]),
-                onLongPress: (ctx) {
-                  final RenderBox? box = ctx.findRenderObject() as RenderBox?;
-                  if (box == null || !box.hasSize) return;
-                  showPlaylistContextMenu(
-                    context: ctx,
-                    dark: isDark,
-                    anchorRect: box.localToGlobal(Offset.zero) & box.size,
-                    playlist: playlists[i],
-                    onOpen: () => _openPlaylist(playlists[i]),
-                  );
-                },
-              ),
-            ),
-          ),
-        );
-        continue;
-      }
+    void addTopPicks(MusicPlatform platform, List<MusicPlaylist> playlists) {
       add(
         _musicSection(
           context,
           isDark,
-          multi ? '热门歌单 · ${platform.label}' : '热门歌单',
+          platformTitle('为你精选', platform),
+          SnapRow(
+            key: ValueKey<String>(
+              multi ? 'home-top-picks-${platform.id}' : 'home-top-picks',
+            ),
+            height: _kTopPicksHeight,
+            step: _kTopPicksWidth + _kCardSpacing,
+            itemCount: playlists.length,
+            itemBuilder: (context, i) => _TopPicksCard(
+              playlist: playlists[i],
+              isDark: isDark,
+              index: i,
+              onTap: () => _openPlaylist(playlists[i]),
+              onQuickPlay: () => _openPlaylist(playlists[i]),
+              onLongPress: (ctx) {
+                final RenderBox? box = ctx.findRenderObject() as RenderBox?;
+                if (box == null || !box.hasSize) return;
+                showPlaylistContextMenu(
+                  context: ctx,
+                  dark: isDark,
+                  anchorRect: box.localToGlobal(Offset.zero) & box.size,
+                  playlist: playlists[i],
+                  onOpen: () => _openPlaylist(playlists[i]),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+    }
+
+    void addPlaylists(MusicPlatform platform, List<MusicPlaylist> playlists) {
+      add(
+        _musicSection(
+          context,
+          isDark,
+          platformTitle('热门歌单', platform),
           SnapRow(
             height: _musicCardHeight(context, cardWidth),
             step: cardWidth + _kCardSpacing,
@@ -1625,74 +1650,30 @@ class _HomeViewState extends State<HomeView> {
       );
     }
 
-    // 首选平台的个性化货架（QQ 音乐的「每日30首」「猜你想听」「大家都在听」）：
-    // 紧跟「继续聆听」进首屏。早先它们跟着平台顺序一律沉到页面最底部，
-    // 于是「把 QQ 拖到第一位」在首屏看不出任何变化 —— 现在第一屏就能看到。
-    final primaryDaily = _dailyPoolOf(primary);
-    addSections(primary, skip: primaryDaily.section);
-
-    // 「每日推荐」只在最上面出一条：各平台的 news 按平台顺序混排，但**首选
-    // 平台的前 N 首排在最前** —— 这是拖动账号顺序后最直观的那一处变化。
-    // 点一首开播时把整条混排列表当作待播队列，下一首就是下一条。
-    // 同一首歌（歌名+歌手相同）跨平台去重，避免一眼好几遍同一首。
-    final dailyPools = <List<MusicSong>>[
-      for (final platform in _sources.enabled) _dailyPoolOf(platform).songs,
-    ];
-    final daily = <MusicSong>[];
-    final dailySeen = <String>{};
-    void pushDaily(MusicSong song) {
-      final key = '${song.name}|${song.artist}';
-      if (dailySeen.add(key)) daily.add(song);
-    }
-
-    final lead = dailyPools.isEmpty ? const <MusicSong>[] : dailyPools.first;
-    for (final song in lead.take(_kPrimaryDailyLead)) {
-      pushDaily(song);
-    }
-    final int maxLen = dailyPools.fold<int>(
-      0,
-      (m, pool) => pool.length > m ? pool.length : m,
-    );
-    for (var i = 0; i < maxLen; i++) {
-      for (var p = 0; p < dailyPools.length; p++) {
-        // 首选平台的前 N 首已经在上面铺过了，这里接着往后混排。
-        if (p == 0 && i < _kPrimaryDailyLead) continue;
-        final pool = dailyPools[p];
-        if (i >= pool.length) continue;
-        pushDaily(pool[i]);
-      }
-    }
-    if (daily.isNotEmpty) {
-      add(
-        _songSection(
-          context,
-          isDark,
-          multi ? '每日推荐 · ${primary.label}优先' : '每日推荐',
-          cardWidth,
-          <_SongRowData>[
-            for (final song in daily)
-              _SongRowData(
-                title: song.name,
-                subtitle: song.subtitleCompact,
-                metric: song.lengthLabel,
-                cover: song.cover,
-                badge: song.source.label,
-                bookId: musicBook(song).id,
-                onTap: () => _openSong(song, daily),
-                onLongPress: (ctx) => _showSongMenu(ctx, song),
-              ),
-          ],
-          onMore: widget.onOpenDaily == null
-              ? null
-              : () => widget.onOpenDaily!(daily),
-        ),
-      );
-    }
-
-    // 非首选平台的推荐货架：按平台排序依次排在后面。
+    // ── 按来源顺序，逐平台完整输出首页 ──────────────────────────────────
+    //
+    // 排序的含义就是「把每一家的首页按顺序依次完整拿出来」：
+    // 第 1 平台的推荐货架（QQ 登录态的「每日30首」「猜你想听」「大家都在听」）
+    // → 它自己的每日推荐 → 它的歌单货架，然后才轮到第 2 家的整组内容。
+    // 拖动账号顺序后，首屏看到的就是另一家的完整首页，而不是被拆碎再混排、
+    // 还要靠藏标题来「假装」排序生效。
+    var topPicksDone = false;
     for (final platform in _sources.enabled) {
-      if (platform == primary) continue;
+      final feed = _feeds[platform];
+      if (feed == null) continue;
+      // ① 平台自己的货架：整段照原样出，一段都不跳过。
       addSections(platform);
+      // ② 平台自己的每日推荐 / 新歌行（网易云、酷狗登录态、QQ 游客热歌）。
+      if (feed.news.isNotEmpty) addNews(platform, feed.news);
+      // ③ 平台的歌单货架：第一家沿用「为你精选」大卡，其余用「热门歌单」。
+      final playlists = feed.playlists.take(_kRowLimit).toList(growable: false);
+      if (playlists.isEmpty) continue;
+      if (!topPicksDone) {
+        topPicksDone = true;
+        addTopPicks(platform, playlists);
+      } else {
+        addPlaylists(platform, playlists);
+      }
     }
 
     if (_musicLoading) {
@@ -1745,27 +1726,6 @@ class _HomeViewState extends State<HomeView> {
         ),
       ],
     );
-  }
-
-  /// 一个平台喂给「每日推荐」的候选曲目，以及它来自哪一段货架（可能没有）。
-  ///
-  /// 优先 [MusicFeed.news]；QQ 音乐**登录态**下 news() 是空的（每日 30 首改由
-  /// sections 单独出，见 music_qq.dart），这时就采纳标题带「每日」的那一段 ——
-  /// 否则把 QQ 拖到第一位之后，「每日推荐」的最前面会空出来，排序看起来没生效。
-  ({List<MusicSong> songs, MusicSection? section}) _dailyPoolOf(
-    MusicPlatform platform,
-  ) {
-    final feed = _feeds[platform];
-    if (feed == null) {
-      return (songs: const <MusicSong>[], section: null);
-    }
-    if (feed.news.isNotEmpty) return (songs: feed.news, section: null);
-    for (final section in feed.sections) {
-      if (section.songs.isEmpty) continue;
-      if (!section.title.contains('每日')) continue;
-      return (songs: section.songs, section: section);
-    }
-    return (songs: const <MusicSong>[], section: null);
   }
 
   /// 单曲排也是横滑方卡：首页的音乐内容只有卡，没有竖行（规格 §2.5）。

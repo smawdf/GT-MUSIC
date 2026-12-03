@@ -367,6 +367,123 @@ void main() {
     await tester.pumpAndSettle();
     expect(offset(), closeTo(before, 0.01), reason: '退回父页时偏移必须原样还在');
   });
+
+  testWidgets('每个子页槽位都套 RepaintBoundary，且落在位移内侧（350ms 只平移位图）', (
+    tester,
+  ) async {
+    tester.view.physicalSize = screen;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    var depth = 2;
+    late StateSetter setHost;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(size: screen),
+          child: StatefulBuilder(
+            builder: (context, setState) {
+              setHost = setState;
+              return IosSubpageStack(
+                pages: pages(depth),
+                onPop: () => setState(() => depth--),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    final rootBoundary = find.byKey(
+      const ValueKey<String>('ios-subpage-boundary-root'),
+      skipOffstage: false,
+    );
+    final groupBoundary = find.byKey(
+      const ValueKey<String>('ios-subpage-boundary-group'),
+      skipOffstage: false,
+    );
+    expect(rootBoundary, findsOneWidget);
+    expect(groupBoundary, findsOneWidget);
+
+    // 关键结构：Transform.translate → RepaintBoundary → 页面。
+    // 反过来（位移套在位图外面）就等于每帧重绘子页，等于白加这一层。
+    expect(
+      find.ancestor(of: groupBoundary, matching: find.byType(Transform)),
+      findsWidgets,
+      reason: 'RepaintBoundary 必须在 Transform 的内侧',
+    );
+
+    // 推入过程中位图跟着 Transform 走：RepaintBoundary 的全局位置同步位移，
+    // 说明这 350ms 里变的是「层的偏移」，不是「重画出来的内容」。
+    final double atRest = tester.getTopLeft(groupBoundary).dx;
+    setHost(() => depth = 1);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(
+      tester.getTopLeft(groupBoundary).dx,
+      greaterThan(atRest),
+      reason: '退出时整页（含它的位图边界）一起被 Transform 推走',
+    );
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('非根层垫不透明画布：透底叠影消失，根页不受影响', (tester) async {
+    tester.view.physicalSize = screen;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const Color paper = Color(0xFF102030);
+    var depth = 1;
+    late StateSetter setHost;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(size: screen),
+          child: StatefulBuilder(
+            builder: (context, setState) {
+              setHost = setState;
+              return IosSubpageStack(
+                pages: pages(depth),
+                onPop: () => setState(() => depth--),
+                pageDecoration: const BoxDecoration(color: paper),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // 根页自己就是纸面上的内容，不额外垫一层。
+    expect(
+      find.byKey(
+        const ValueKey<String>('ios-subpage-canvas-root'),
+        skipOffstage: false,
+      ),
+      findsNothing,
+    );
+
+    setHost(() => depth = 2);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    final canvas = find.byKey(
+      const ValueKey<String>('ios-subpage-canvas-group'),
+      skipOffstage: false,
+    );
+    expect(canvas, findsOneWidget, reason: '二级页必须有不透明背板');
+    final decoration =
+        tester.widget<DecoratedBox>(canvas).decoration as BoxDecoration;
+    expect(decoration.color, paper);
+    expect(decoration.color!.a, 1.0, reason: '背板必须完全不透明');
+
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('page-group')), findsOneWidget);
+  });
 }
 
 Widget _groupPage(BuildContext context) =>

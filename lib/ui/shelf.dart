@@ -304,8 +304,9 @@ class _ShelfViewState extends State<ShelfView>
   /// 「已置顶 / 最近添加」的卡片点下去：按种类进对应的二级页，或起播这首单曲。
   ///
   /// 专辑 / 歌单复用发现页那条 `onOpenPlaylist`（专辑页与歌单页都在 Shell 里），
-  /// 歌手走 `onOpenArtist`（与搜索页、收藏歌手同一页），单曲交给播放链路 ——
-  /// 有历史入口就按回次开，没有就退回 `onOpenBook`。
+  /// 歌手走 `onOpenArtist`（与搜索页、收藏歌手同一页），单曲（含有声书）
+  /// 一律交给 `onOpenBook` —— 它绑的是 `_openBookFromLibrary`，会回到这本书
+  /// 自己的断点（第几回第几秒），并把整本回目铺进待播队列。
   void _openLibraryPin(LibraryPin pin) {
     switch (pin.kind) {
       case LibraryPinKind.album:
@@ -346,12 +347,12 @@ class _ShelfViewState extends State<ShelfView>
       case LibraryPinKind.song:
         if (pin.bookId.isEmpty) return;
         HapticFeedback.selectionClick();
-        final history = widget.onOpenHistory;
-        if (history != null) {
-          history(pin.bookId, 1);
-        } else {
-          widget.onOpenBook(pin.bookId);
-        }
+        // 一律交给 onOpenBook：ShelfView 的它绑的是 Shell 的
+        // `_openBookFromLibrary`（resumeSaved: true），内部按
+        // pending → resumeOf(ep + 秒) → history(ep) → startEp 精准续播。
+        // 早先这里写死 `onOpenHistory(pin.bookId, 1)`：置顶的有声书每次
+        // 点开都从第 1 回第 0 秒重来，续播断了。
+        widget.onOpenBook(pin.bookId);
     }
   }
 

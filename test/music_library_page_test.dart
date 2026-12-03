@@ -139,7 +139,7 @@ void main() {
     expect(opened, song.id);
   });
 
-  testWidgets('我的书库：只列有声书，点开按历史断点续播，计数论「本」', (tester) async {
+  testWidgets('我的书库：只列有声书，点开走 onOpenBook（内部按断点续播），计数论「本」', (tester) async {
     final state = AppState();
     final song = musicBook(_songs.first);
     state.adoptRemote(song);
@@ -147,7 +147,11 @@ void main() {
     final audiobook = _audiobook();
     state.adoptRemote(audiobook);
     state.toggleFavOf(audiobook.id);
-    // 历史里记着这本书听到第 2 回：点开应该回到那一回，而不是第 1 回。
+    // 历史里记着这本书听到第 2 回：旧实现在这里会走 onOpenHistory(bookId, 2)，
+    // 只带回次、不带秒数；现在统一交给 onOpenBook —— 它绑的是
+    // `_openBookFromLibrary`（resumeSaved: true），内部按
+    // pending → resumeOf(ep + 秒) → history(ep) → startEp 精准续播，
+    // 并自动 enqueueEpisodes 把整本回目铺进待播队列。
     state.history.add(
       HistoryEntry(
         id: audiobook.id,
@@ -186,9 +190,9 @@ void main() {
 
     await tester.tap(find.text('白眉大侠'));
     await tester.pump();
-    expect(openedHistoryId, audiobook.id);
-    expect(openedEp, 2);
-    expect(openedBook, isNull);
+    expect(openedBook, audiobook.id);
+    expect(openedHistoryId, isNull);
+    expect(openedEp, isNull);
   });
 
   testWidgets('我的书库：当前暂停的回目走逐书续播入口，不按回目重开', (tester) async {

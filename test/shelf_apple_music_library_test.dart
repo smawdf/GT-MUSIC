@@ -396,7 +396,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('点卡片：专辑/歌单走 onOpenPlaylist，歌手走 onOpenArtist，单曲走 onOpenHistory', (
+    testWidgets('点卡片：专辑/歌单走 onOpenPlaylist，歌手走 onOpenArtist，单曲（含有声书）走 onOpenBook', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues(_libraryPrefs());
@@ -408,7 +408,6 @@ void main() {
       MusicPlaylist? opened;
       MusicSearchRow? artist;
       String? historyId;
-      int? historyEp;
       String? bookId;
 
       await _pumpShelf(
@@ -419,7 +418,6 @@ void main() {
         onOpenBook: (id) async => bookId = id,
         onOpenHistory: (id, ep) async {
           historyId = id;
-          historyEp = ep;
         },
       );
 
@@ -445,13 +443,14 @@ void main() {
 
       await tester.tap(find.text('漠河舞厅'));
       await tester.pump();
-      // 有历史入口就按回次开（单曲恒为第 1 回），不重复走 onOpenBook。
-      expect(historyId, faved.id);
-      expect(historyEp, 1);
-      expect(bookId, isNull);
+      // 单曲（置顶 / 最近添加都算）一律走 onOpenBook：它绑的是
+      // `_openBookFromLibrary`，会回到这本书自己的断点并把整本回目铺进队列。
+      // 早先写死 `onOpenHistory(id, 1)`，置顶的有声书每次点开都从第 1 回重来。
+      expect(bookId, faved.id);
+      expect(historyId, isNull);
     });
 
-    testWidgets('没有 onOpenHistory 时单曲退回 onOpenBook', (tester) async {
+    testWidgets('单曲没有 onOpenHistory 时同样走 onOpenBook', (tester) async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       final state = AppState();
       final faved = musicBook(_song);
@@ -468,6 +467,48 @@ void main() {
   });
 
   group('ShelfView · 已置顶', () {
+    testWidgets('置顶的有声书：点开走 onOpenBook 的续播入口，不写死第 1 回', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final state = AppState();
+      const bookId = 'echo:580137';
+      await LibraryPinsStore.toggle(
+        LibraryPin.ofSong(
+          bookId: bookId,
+          title: '白眉大侠',
+          subtitle: '单田芳',
+          sourceId: 'echo',
+        )!,
+      );
+
+      String? openedBook;
+      String? openedHistoryId;
+      int? openedEp;
+      await _pumpShelf(
+        tester,
+        state,
+        onOpenBook: (id) async => openedBook = id,
+        onOpenHistory: (id, ep) async {
+          openedHistoryId = id;
+          openedEp = ep;
+        },
+      );
+
+      expect(
+        find.byKey(const ValueKey<String>('library-pins-section')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('白眉大侠'));
+      await tester.pump();
+
+      // onOpenBook 在 Shell 里绑的是 `_openBookFromLibrary`（resumeSaved: true），
+      // 它会按 resumeOf(ep + 秒) → history(ep) → startEp 回到上次停下的位置，
+      // 并把整本回目铺进待播队列。早先这里写死 `onOpenHistory(bookId, 1)`，
+      // 置顶的有声书每次都从第 1 回第 0 秒重来。
+      expect(openedBook, bookId);
+      expect(openedHistoryId, isNull);
+      expect(openedEp, isNull);
+    });
     testWidgets('长按「最近添加」卡片置顶后出现「已置顶」，再长按取消后整块消失', (
       tester,
     ) async {
