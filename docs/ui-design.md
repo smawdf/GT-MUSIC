@@ -662,7 +662,7 @@ lib/core/motion.dart   时长、曲线、减动态判定，全站唯一来源
 ## 底栏随歌上色：只染选中的那一格（`lib/core/dock_tint.dart`）
 
 底栏玻璃本身**不动**，指示块也**不带任何歌曲色**。换歌时变的只有「被选中那一格」的图标与文字色，
-指示块恒为中性 10%（浅黑 / 深白）—— 这是 MeiloX 的做法，源码
+指示块恒为中性**半透白**（2026-12-03 起：浅 30% / 深 22%）—— 这是 MeiloX 的做法，源码
 `gla/glasmio-ui/src/main/java/io/github/neoruaa/glasmio/ui/GlassBottomBar.kt`：
 
 ```kotlin
@@ -679,7 +679,7 @@ tint = if (selected) selectedIconTint ?: colors.accent else colors.content  // :
 
 | 名字 | 做什么 |
 | --- | --- |
-| `dockIndicatorColor(dark)` | 选中块填充：`kDockIndicatorLight = 0x1A000000` / `kDockIndicatorDark = 0x1AFFFFFF` |
+| `dockIndicatorColor(dark)` | 选中块填充：`kDockIndicatorLight = 0x4DFFFFFF`（白 30%）/ `kDockIndicatorDark = 0x38FFFFFF`（白 22%） |
 | `kDockItemInset` 4 | Tab 与玻璃边缘的内缩（源码 `Row.padding(4.dp)`） |
 | `dockItemWidth(barWidth, count)` | 单格宽度 = (栏宽 − 2×内缩) / count |
 | `dockIndicatorRect(...)` | 指示块矩形，`index` 允许小数（滑动动画每帧调一次） |
@@ -690,7 +690,10 @@ tint = if (selected) selectedIconTint ?: colors.accent else colors.content  // :
 > 踩过的两次：① 第一版把整条玻璃按封面色相染色 → 色相一冲就发灰；② 第二版给指示器染 accent 浅彩
 > → 「选中之后太白了」。错的不是深浅，是那里根本不该有颜色。
 
-### 实测（gt2 / 720×1280 / 首页）
+### 实测（gt2 / 720×1280 / 首页）—— 10% 黑时代的取证快照
+
+> 2026-12-03 起选中块是半透白（浅 30% / 深 22%），下表是**历史**取证，数字不再代表现状，
+> 留在这里只为记录「块子中性、颜色只在图标/文字」这条判断是怎么被验证的。
 
 | 主题 | 选中块 | 相邻格 | 说明 |
 | --- | --- | --- | --- |

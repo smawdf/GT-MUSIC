@@ -239,12 +239,13 @@ class MeiloSkin {
     return preset.seed.withValues(alpha: dark ? 0.22 : 0.14);
   }
 
-  /// 底栏「选中块」的底色：**恒为中性透镜**（深色白 10% / 浅色黑 10%）。
+  /// 底栏「选中块」的底色：**半透白、中性**（浅 30% / 深 22%，见
+  /// `core/dock_tint.dart`）。
   ///
-  /// 见 `core/dock_tint.dart` 顶注释：MeiloX 的 `indicatorBaseColor` 就是
-  /// `Color.White/Black.copy(alpha = 0.10f)`，歌曲色只落在图标的 tint 与 label
-  /// 的 colorFilter 上。这里曾经跟着主题种子/封面色染色，结果「选中的是整个
-  /// 块」而不是「选中的图标与文字」—— 这一层颜色不该存在。
+  /// 恒为中性：歌曲色只落在图标的 tint 与 label 的 colorFilter 上（MeiloX
+  /// `indicatorBaseColor` 原样思路，只是 α 从 0.10 抬到 0.30 / 0.22，色相
+  /// 从「浅黑 / 深白」统一成白）。这里曾经跟着主题种子/封面色染色，结果
+  /// 「选中的是整个块」而不是「选中的图标与文字」—— 这一层颜色不该存在。
   static Color dockIndicator(bool dark) => dockIndicatorColor(dark);
 
   /// 封面色参与时的底栏选中块。**保持中性**，[accent] 只作签名兼容保留 ——

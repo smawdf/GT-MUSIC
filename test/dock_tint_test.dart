@@ -4,21 +4,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/core/dock_tint.dart';
 
 void main() {
-  group('选中块是纯净白色药丸（Issue #6），不吃歌曲色', () {
-    test('浅色 = 纯白，深色 = 清透纯白（无灰色感）', () {
-      // Issue #6：浅色彻底去掉 10% 灰黑，深色同样不再用 10% 暗灰。
-      expect(kDockIndicatorLight, const Color(0xFFFFFFFF));
-      expect(kDockIndicatorDark, const Color(0xF5FFFFFF));
-      expect(kDockIndicatorLight.a, closeTo(1.0, 0.001));
-      expect(kDockIndicatorDark.a, closeTo(0.96, 0.005));
+  group('选中块是半透白药丸（2026-12-03），不吃歌曲色', () {
+    test('浅色 = 白 30%，深色 = 白 22%（玻璃从胶囊里透上来）', () {
+      // 实心白（Issue #6）会把底下的液态玻璃整块盖住；半透白只提亮一档。
+      expect(kDockIndicatorLight, const Color(0x4DFFFFFF));
+      expect(kDockIndicatorDark, const Color(0x38FFFFFF));
+      expect(kDockIndicatorLight.a, closeTo(0.30, 0.005));
+      expect(kDockIndicatorDark.a, closeTo(0.22, 0.005));
     });
 
-    test('两档都是白（R=G=B 且接近满亮），不夹任何灰色 / 色相', () {
+    test('两档都是白（R=G=B 满亮），半透但不夹灰色 / 色相', () {
       for (final c in <Color>[kDockIndicatorLight, kDockIndicatorDark]) {
         expect(c.r, c.g);
         expect(c.g, c.b);
-        // 纯净高亮白：RGB 三通道都必须接近 1.0，否则又会透出灰色感。
-        expect(c.r, greaterThanOrEqualTo(0.96));
+        // 白相不许动：RGB 三通道仍是满亮，深浅只由 α 决定。
+        expect(c.r, 1.0);
+        // 且必须是半透：α 落在 (0, 0.5) 区间，既不是实心白也不是没有。
+        expect(c.a, greaterThan(0.0));
+        expect(c.a, lessThan(0.5));
       }
     });
 

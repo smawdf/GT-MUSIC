@@ -19,16 +19,22 @@ library;
 
 import 'dart:ui' show Color, Rect;
 
-/// 浅色主题的选中块：纯净高亮白（Issue #6：彻底去掉 10% 灰黑带来的灰色感）。
+/// 浅色主题的选中块：**半透白**（white α 0.30，`0x4D`）。
 ///
-/// 两档都是**纯白胶囊**，不再走「浅色黑 10% / 深色白 10%」的中性透镜 —— Apple
-/// Music 的导航栏选中底就是一块干净的白色药丸。深色模式下它同样是亮白，所以
-/// 选中图标 / 文字必须按**浅色底面**取动态色（见 `meilo_dock.dart`），否则
-/// 浅亮粉彩压在白底上会发淡甚至隐形。
-const Color kDockIndicatorLight = Color(0xFFFFFFFF);
+/// 历程：10% 黑（中性透镜）→ Issue #6 的实心纯白 → 2026-12-03 的半透白。
+/// 实心白把底下那层液态玻璃（`kNavGlassLightTint` 47% 白 + 霜）整块盖住，
+/// 选中格看起来像一块贴上去的白卡；半透白让玻璃从胶囊里透上来，胶囊只做
+/// 「提亮 + 脱色」。库这边是普通 `DecoratedBox(color: indicatorColor)`
+/// （`animated_glass_indicator.dart` 的 backgroundIndicator），α 原样生效、
+/// 不会被二次增强，所以这里填多少就是多少。
+const Color kDockIndicatorLight = Color(0x4DFFFFFF); // white @ 30%
 
-/// 深色主题的选中块：清透纯白胶囊（0xF5 ≈ 96%，无灰色感）。
-const Color kDockIndicatorDark = Color(0xF5FFFFFF);
+/// 深色主题的选中块：**半透白**（white α 0.22，`0x38`）。
+///
+/// 深色玻璃自己只有 12% 白（`kNavGlassDarkTint`）外加 `bodyShade: 0.28`，
+/// 同一 α 压上去的提亮幅度比浅色档大得多（30% 在深底 ≈ +64 级、在浅色彩底
+/// ≈ +55 级），所以这里压到 22%：深色选中格是「玻璃里亮起一格」，不至于抢眼。
+const Color kDockIndicatorDark = Color(0x38FFFFFF); // white @ 22%
 
 Color dockIndicatorColor(bool dark) =>
     dark ? kDockIndicatorDark : kDockIndicatorLight;

@@ -257,24 +257,25 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('深色模式白胶囊上用浅色底的饱满动态色，高对比清晰可见', (tester) async {
+    testWidgets('深色模式半透胶囊上用浅色档动态色，深底取亮色不糊', (tester) async {
       const cover = Color(0xFF8A5A3B);
-      // Issue #6：深色模式选中胶囊也是亮白，所以动态取色统一按 isDark:false
-      // 计算（浅色底部档，tone 38~50 的饱满色），而不是发白的深色档。
-      final expected = MeiloAccent.forGlass(cover, isDark: false);
+      // 2026-12-03：胶囊改成半透白（深色档 α0.22），压出来仍是深底，所以动态
+      // 取色回到 isDark:true 的浅亮档；isDark:false 的 tone 38~50 深色压在
+      // 深胶囊上会发闷发灰。
+      final expected = MeiloAccent.forGlass(cover, isDark: true);
       await tester.pumpWidget(host(accent: cover, dark: true, index: 2));
       await tester.pumpAndSettle();
 
       final bar = tester.widget<GlassTabBar>(find.byType(GlassTabBar));
       expect(bar.selectedIconColor?.toARGB32(), expected.toARGB32());
-      // 深色档会给出接近纯白的浅色，白底上会隐形；确认没有再走那条。
+      // 浅色底档的深色不该再出现。
       expect(
         bar.selectedIconColor?.toARGB32(),
-        isNot(MeiloAccent.forGlass(cover, isDark: true).toARGB32()),
+        isNot(MeiloAccent.forGlass(cover, isDark: false).toARGB32()),
       );
-      // 白底（≈1.0）上的动态色必须明显更暗，才有对比度。
+      // 深底上的动态色必须落在浅档（tone > 60），才有对比度。
       final hct = Hct.fromInt(expected.toARGB32());
-      expect(hct.tone, lessThan(60));
+      expect(hct.tone, greaterThan(60));
       expect(
         bar.indicatorColor?.toARGB32(),
         MeiloSkin.dockIndicator(true).toARGB32(),

@@ -186,13 +186,14 @@ class MeiloDock extends StatelessWidget {
     // 封面色上玻璃前先做 HCT 校准：保色相，把彩度/亮度夹进干净区间。
     // 冷启动仍走原来的 Apple Music 绯红兜底。
     //
-    // Issue #6 起选中胶囊底两档都是**亮白**，所以选中图标 / 文字的动态取色统一
-    // 按浅色底面（`isDark: false`）计算：深色模式下若仍用 `isDark: true` 的浅亮
-    // 粉彩 / 纯白，压在白胶囊上会发淡甚至隐形。未选中图标与文字仍按 `dark`
-    // 走（深色浅白、浅色深墨），对比度不受影响。
+    // 选中胶囊自 2026-12-03 起是**半透白**（白 α 0.30 / 0.22），底色跟着主题
+    // 走：浅色档透出来仍是亮白，深色档只是「深玻璃上提亮一档」，本质是深底。
+    // 所以动态取色必须按当帧主题选档 —— 深色档给 `isDark: true` 的浅亮粉彩；
+    // 若继续硬写 `isDark: false`，tone 38~50 的深色压在半透的深胶囊上会发闷
+    // 发灰。未选中图标与文字照旧按 `dark` 走（深色浅白、浅色深墨）。
     final Color targetAccent = accent != null
-        ? MeiloAccent.forGlass(accent!, isDark: false)
-        : const Color(0xFF1C1C1E);
+        ? MeiloAccent.forGlass(accent!, isDark: dark)
+        : (dark ? const Color(0xFFF2F2F7) : const Color(0xFF1C1C1E));
     final ink = MeiloSkin.text(dark);
     final label = MeiloType.style(
       size: MeiloSkin.dockLabel,
@@ -324,9 +325,10 @@ class MeiloDock extends StatelessWidget {
                               unselectedIconColor: ink.withValues(
                                 alpha: 0.72,
                               ),
-                              // 选中胶囊是纯净白药丸（Issue #6），图标与文字仍吃
-                              // 封面的动态换色；只有 `selectedIconColor` /
-                              // `selectedLabelStyle` 着色，块本身不吃 accent。
+                              // 选中胶囊是半透白（白 α 0.30 / 0.22，见
+                              // `dockIndicatorColor`）：底色透出玻璃，图标与
+                              // 文字仍吃封面的动态换色；只有 `selectedIconColor`
+                              // / `selectedLabelStyle` 着色，块本身不吃 accent。
                               indicatorColor: dockIndicatorColor(dark),
                               // 整条底栏不再施加彩色交互光晕：那层色会把玻璃面
                               // 渲染成一块带色塑料，与「中性透镜」的口径冲突。
