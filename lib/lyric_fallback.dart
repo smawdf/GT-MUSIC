@@ -10,6 +10,7 @@ import 'audio_cache.dart' show CacheUsage;
 import 'lyric_ttml.dart';
 import 'music_lyrics.dart';
 import 'music_netease.dart';
+import 'music_qq.dart';
 
 /// 这一状态是「这家没收录」（返回 null），还是「这次没连上」（抛出）。
 ///
@@ -286,17 +287,71 @@ class KugouFetcher implements LyricFetcher {
     ];
   }
 
+  /// 按酷狗音轨 `hash` 精确查询酷狗官方歌词（优先 KRC 逐字，回退 LRC）。
+  ///
+  /// 酷狗曲目本来就带音频指纹 hash：直接传 `hash=` 命中率与同步精度远高于
+  /// 靠「歌名+歌手」模糊搜，避免撞到 Live / 翻唱 / DJ 异版。
+  Future<Lrc?> fetchByHash(
+    String hash, {
+    Duration? duration,
+    String title = '',
+    String artist = '',
+  }) async {
+    final h = hash.trim();
+    if (h.isEmpty) return null;
+    final params = <String, String>{
+      'ver': '1',
+      'man': 'yes',
+      'client': 'pc',
+      'hash': h,
+      if (duration != null && duration > Duration.zero)
+        'duration': '${duration.inMilliseconds}',
+    };
+    final uri = _base.replace(path: '/search', queryParameters: params);
+    final node = await _json(uri);
+    if (node is! Map) return null;
+    final list = node['candidates'];
+    if (list is! List || list.isEmpty) return null;
+    final candidates = <Map>[
+      for (final c in list)
+        if (c is Map) c,
+    ];
+    final q = LyricQuery(title: title, artist: artist, duration: duration);
+    final pick = _pick(candidates, q) ?? candidates.first;
+    return _download(pick);
+  }
+
   Map? _pick(List<Map> candidates, LyricQuery q) {
+    final wantTitle = LunabeatFetcher._norm(q.title);
+    final wantArtist = LunabeatFetcher._norm(q.artist ?? '');
     Map? best;
     var bestScore = double.infinity;
     for (final c in candidates) {
       final ms = (c['duration'] as num?)?.toDouble();
       final gap = (ms == null || q.duration == null)
-          ? 5.0
+          ? 2.0
           : (ms / 1000 - q.duration!.inMilliseconds / 1000).abs();
-      if (gap > 5) continue;
+      // 严控时长差在 3.5 秒内：差 4–5 秒往往已经是异版前奏或裁剪版，整首错位 1–2 句。
+      if (gap > 3.5) continue;
       final official = '${c['product_from'] ?? ''}'.contains('官方');
-      final score = gap + (official ? 0 : 4);
+      // 官方加权收敛到 0.8s：只有时长同样贴近时才优先官方，不让差 3 秒的异版压过准版。
+      var score = gap + (official ? 0.0 : 0.8);
+      final song = LunabeatFetcher._norm('${c['song'] ?? ''}');
+      if (wantTitle.isNotEmpty && song.isNotEmpty) {
+        if (song == wantTitle) {
+          score -= 0.6;
+        } else if (!song.contains(wantTitle) && !wantTitle.contains(song)) {
+          score += 4.0;
+        }
+      }
+      final singer = LunabeatFetcher._norm('${c['singer'] ?? ''}');
+      if (wantArtist.isNotEmpty && singer.isNotEmpty) {
+        if (singer.contains(wantArtist) || wantArtist.contains(singer)) {
+          score -= 0.4;
+        } else {
+          score += 1.5;
+        }
+      }
       if (score < bestScore) {
         bestScore = score;
         best = c;
@@ -559,25 +614,149 @@ void clearLunabeatCatalogCache() {
   _catalogCache.clear();
 }
 
-/// 默认链：中文歌先问酷狗（简体、入库量最大），拉丁歌先问 lrclib（同步词质量好）。
+/// QQ 音乐官方歌词站（用于非 QQ 平台的兜底）：先走匿名曲目检索按歌名/歌手/时长
+/// 精准挑出 `songmid`，再调 `QqMusicClient.lyric(mid)` 取官方 LRC（含译文与罗马音）。
+class QqFetcher implements LyricFetcher {
+  QqFetcher({
+    Uri? searchBase,
+    HttpClient? client,
+    this.lyricLoader,
+    this.timeout = const Duration(seconds: 6),
+  }) : _searchBase =
+           searchBase ??
+           Uri.parse('https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp'),
+       _client = client ?? HttpClient();
+
+  final Uri _searchBase;
+  final HttpClient _client;
+  final Future<Lrc> Function(String mid)? lyricLoader;
+  final Duration timeout;
+
+  @override
+  String get name => 'qq';
+
+  @override
+  Future<Lrc?> fetch(LyricQuery q) async {
+    final kw = [
+      q.title.trim(),
+      if ((q.artist ?? '').trim().isNotEmpty) q.artist!.trim(),
+    ].where((s) => s.isNotEmpty).join(' ');
+    if (kw.isEmpty) return null;
+
+    final uri = _searchBase.replace(
+      queryParameters: <String, String>{
+        'w': kw,
+        'n': '8',
+        'p': '1',
+        'format': 'json',
+      },
+    );
+    final req = await _client.getUrl(uri).timeout(timeout);
+    req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
+    req.headers.set(HttpHeaders.refererHeader, 'https://y.qq.com/');
+    final resp = await req.close().timeout(timeout);
+    final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+    if (isLyricMissingStatus(resp.statusCode)) return null;
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw HttpException('HTTP ${resp.statusCode}', uri: uri);
+    }
+    Object? decoded;
+    try {
+      decoded = jsonDecode(body);
+    } on FormatException {
+      return null;
+    }
+    final data = decoded is Map ? decoded['data'] : null;
+    final song = data is Map ? data['song'] : null;
+    final list = song is Map ? song['list'] : null;
+    if (list is! List || list.isEmpty) return null;
+
+    final mid = _pickMid(list, q);
+    if (mid == null || mid.isEmpty) return null;
+
+    final Lrc lrc;
+    final loader = lyricLoader;
+    if (loader != null) {
+      lrc = await loader(mid);
+    } else {
+      final qq = QqMusicClient(timeout: timeout);
+      try {
+        lrc = await qq.lyric(mid);
+      } finally {
+        qq.close();
+      }
+    }
+    final norm = LyricParser.normalize(lrc);
+    return norm.isEmpty ? null : norm;
+  }
+
+  static String? _pickMid(List<Object?> list, LyricQuery q) {
+    final wantTitle = LunabeatFetcher._norm(q.title);
+    final wantArtist = LunabeatFetcher._norm(q.artist ?? '');
+    String? bestMid;
+    var bestScore = double.infinity;
+
+    for (final raw in list) {
+      if (raw is! Map) continue;
+      final mid = '${raw['songmid'] ?? ''}'.trim();
+      final name = LunabeatFetcher._norm('${raw['songname'] ?? ''}');
+      if (mid.isEmpty || name.isEmpty) continue;
+
+      final interval = (raw['interval'] as num?)?.toDouble();
+      final gap = (interval == null || interval <= 0 || q.duration == null)
+          ? 1.5
+          : (interval - q.duration!.inMilliseconds / 1000).abs();
+      if (gap > 3.5) continue;
+
+      final titleExact = name == wantTitle;
+      final titleMatch =
+          titleExact || name.contains(wantTitle) || wantTitle.contains(name);
+      if (!titleMatch) continue;
+
+      final singers = <String>[
+        for (final s in (raw['singer'] as List? ?? const <Object?>[]))
+          if (s is Map) LunabeatFetcher._norm('${s['name'] ?? ''}'),
+      ];
+      final artistMatch =
+          wantArtist.isNotEmpty &&
+          singers.any(
+            (a) =>
+                a.isNotEmpty &&
+                (a.contains(wantArtist) || wantArtist.contains(a)),
+          );
+      if (!titleExact && wantArtist.isNotEmpty && !artistMatch) continue;
+
+      var score = gap;
+      if (!titleExact) score += 2.0;
+      if (wantArtist.isNotEmpty) score += artistMatch ? -0.8 : 2.5;
+      if (score < bestScore) {
+        bestScore = score;
+        bestMid = mid;
+      }
+    }
+    return bestMid;
+  }
+}
+
+/// 默认链：中文歌先问 QQ 与酷狗（官方库大、简体、按时长精准筛），拉丁歌先问 lrclib。
 List<LyricFetcher> defaultLyricChain(LyricQuery q) {
   final cached = _chainCache[q.hasCjk];
   if (cached != null) return cached;
-  // 第三家固定是 ttml-hub：它给的是**逐字** TTML，跟前面两家的行级 LRC 不是
-  // 一个精度档；findLyrics 会为了它继续往下问（见那里的「逐字优先」）。
   // 每家 5 秒超时：findLyrics 现在是「第一家 + 最快一家」的最坏路径，
   // 超时压短一点，整体最多 ~10 秒，不再像以前串行 3×8–10 秒那么久。
   const t = Duration(seconds: 5);
   final chain = q.hasCjk
       ? <LyricFetcher>[
+          QqFetcher(timeout: t),
           KugouFetcher(timeout: t),
           LunabeatFetcher(),
           LrclibFetcher(timeout: t),
         ]
       : <LyricFetcher>[
           LrclibFetcher(timeout: t),
-          LunabeatFetcher(),
+          QqFetcher(timeout: t),
           KugouFetcher(timeout: t),
+          LunabeatFetcher(),
         ];
   return _chainCache[q.hasCjk] = chain;
 }
@@ -661,6 +840,7 @@ Future<LyricsFound> findLyrics(
   LyricQuery q, {
   List<LyricFetcher>? chain,
   Future<Lrc> Function(int id)? netease,
+  Set<String> excludeSources = const <String>{},
   Duration upgradeWindow = const Duration(milliseconds: 600),
   Duration overall = const Duration(seconds: 8),
 }) async {
@@ -678,7 +858,7 @@ Future<LyricsFound> findLyrics(
   // 整体超时且连行级都没拿到：算「这次没连上」，不能把空结果钉进缓存。
   var timedOut = false;
   final id = q.neteaseId;
-  if (id != null) {
+  if (id != null && !excludeSources.contains('netease')) {
     try {
       final lrc = await (netease ?? neteaseLyric)(id);
       // 网易云自己就带 yrc 逐字，有词就是最优解，不用再去链上问一圈。
@@ -695,7 +875,13 @@ Future<LyricsFound> findLyrics(
   LyricsFound? lineLevel;
   // 没歌名就没有可查的线索：宁可直接说没收录，也别拿空串去别人家撞运气。
   if (q.title.trim().isNotEmpty) {
-    final fetchers = chain ?? defaultLyricChain(q);
+    final rawFetchers = chain ?? defaultLyricChain(q);
+    final fetchers = excludeSources.isEmpty
+        ? rawFetchers
+        : <LyricFetcher>[
+            for (final f in rawFetchers)
+              if (!excludeSources.contains(f.name)) f,
+          ];
     if (fetchers.isNotEmpty) {
       final completer = Completer<LyricsFound?>();
       var active = 0;
@@ -714,14 +900,15 @@ Future<LyricsFound> findLyrics(
       void consider(LyricFetcher f, Lrc? lrc) {
         if (lrc == null || lrc.isEmpty) return;
         // 时长对不上就不是这一版音频的词 —— 连候选都不算，逐字也不例外。
-        //
-        // 以前只在出口闸一次，顺序是「逐字错歌顶掉正确行级 → 出口把赢家清空 →
-        // 行级早已被丢掉（`found.isEmpty && lineLevel != null` 在闸之前）」，
-        // 结果查《万里长城永不倒》时那一份正确的酷狗词被取到了又扔掉，页面只剩
-        // 「暂无歌词」。闸要放在**收的时候**，不是交卷的时候。
         if (!lyricFitsDuration(lrc, q.duration)) return;
         final hit = LyricsFound(lrc, f.name);
         if (lrc.hasWords) {
+          // 手里已有按时长筛过的行级词时，逐字词必须与它时间轴对齐才允许替换，
+          // 防止无时长的 ttml-hub 用异版前奏把同步行级词顶歪。
+          final ref = lineLevel;
+          if (ref != null && !LyricParser.alignsInTime(lrc, ref.lrc)) {
+            return;
+          }
           if (!completer.isCompleted) {
             finish(hit);
           } else {
@@ -910,6 +1097,11 @@ void _upgradeCache(LyricQuery q, LyricsFound hit, {bool persist = false}) {
   if (!hit.lrc.hasWords) return;
   final cur = _cache[q.key];
   if (cur != null && cur.lrc.hasWords) return;
+  if (cur != null &&
+      cur.lrc.isNotEmpty &&
+      !LyricParser.alignsInTime(hit.lrc, cur.lrc)) {
+    return;
+  }
   _remember(q, hit, persist: persist);
   // 通知界面：这首词已经升到逐字，正在唱的那一屏可以无感换过去。
   if (!_upgradeEvents.isClosed) _upgradeEvents.add(q.key);

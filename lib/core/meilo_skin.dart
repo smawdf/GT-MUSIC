@@ -51,8 +51,10 @@ class MeiloSkin {
   /// 页面读色时现读。默认「墨白」= 与 MeiloX 完全一致的纯中性面。
   static ThemePreset activePreset = kThemePresets.first;
 
-  /// 「封面取色」主题的第二色相（双色渐变用）。由 Shell 换封面时写入。
-  static Color? activeCoverSeed2;
+  /// 「封面取色」主题的第二色相（双色渐变用）。转发至响应式 [kCoverSeed2]，
+  /// 写入时自动通知全局背景与主壳重建。
+  static Color? get activeCoverSeed2 => kCoverSeed2.value;
+  static set activeCoverSeed2(Color? value) => kCoverSeed2.value = value;
 
   /// 当前主题背景风格（纯色 / 渐变）。只作用于全局背景层。
   static ThemeStyle activeStyle = ThemeStyle.solid;
@@ -157,23 +159,29 @@ class MeiloSkin {
     Color t(double tone, double chroma) =>
         Color(Hct.from(hue, chroma, tone).toInt());
     if (dark) {
+      // 深色底不再压死在 tone 6（sRGB 在 tone 6 几乎放不下任何彩度，所有封面
+      // 都会塌成近纯黑）：抬到 8 / 10.5 透出专辑氛围色，卡片与抬升面阶梯拉开，
+      // 白字压上去对比度仍稳超 12:1。
       return SurfacePalette(
-        page: t(6, tint * 0.8),
-        plain: t(4, tint * 0.9),
-        card: t(12.5, tint),
-        elevated: t(19, tint),
-        placeholder: t(19, tint * 0.7),
+        page: t(vividCover ? 10.5 : 8.0, tint * (vividCover ? 0.95 : 0.85)),
+        plain: t(vividCover ? 8.0 : 6.0, tint * (vividCover ? 0.95 : 0.9)),
+        card: t(vividCover ? 17.5 : 14.5, tint),
+        elevated: t(vividCover ? 24.0 : 20.5, tint),
+        placeholder: t(vividCover ? 24.0 : 20.5, tint * (vividCover ? 0.75 : 0.7)),
         hairline: const Color(0x2BFFFFFF),
       );
     }
+    // 浅色底避开 tone 96 的 sRGB 色域天花板（之前 calm 与 vivid 在 96 附近
+    // 都被切回近白灰，肉眼几乎看不出封面染色）：画布下沉到 94.5 / 90.5 释放
+    // 彩度，卡片反而抬亮到 98.2 / 97.2 像清透白卡浮在彩色纸面上，层次更高级，
+    // 黑字对比度仍 ≥ 13:1。
     return SurfacePalette(
-      page: t(96, tint * 0.55),
-      plain: t(98.6, tint * 0.5),
-      // 卡片不再“近白”：压到 96–97 并提彩度，主题才看得出染色。
-      card: t(96.8, tint * 0.7),
-      elevated: t(95.6, tint * 0.8),
-      placeholder: t(90, tint * 0.7),
-      hairline: t(87, tint * 0.6),
+      page: t(vividCover ? 90.5 : 94.5, tint * (vividCover ? 0.90 : 0.65)),
+      plain: t(vividCover ? 95.0 : 97.5, tint * (vividCover ? 0.68 : 0.50)),
+      card: t(vividCover ? 97.2 : 98.2, tint * (vividCover ? 0.58 : 0.42)),
+      elevated: t(vividCover ? 94.2 : 96.2, tint * (vividCover ? 0.82 : 0.65)),
+      placeholder: t(vividCover ? 85.5 : 89.5, tint * (vividCover ? 0.85 : 0.70)),
+      hairline: t(vividCover ? 81.5 : 85.5, tint * (vividCover ? 0.75 : 0.60)),
     );
   }
 
@@ -483,20 +491,101 @@ class MeiloSkin {
     return Color(Hct.from(hct.hue, tint * mult, tone).toInt());
   }
 
+  /// 两族封面色相之间的 HCT 短弧中点色：避免互补色（红→蓝 / 橙→青）在
+  /// sRGB 直线插值时中段塌成脏灰。
+  static Color _bridgeSeedTone(
+    Color seed1,
+    Color seed2,
+    double tone,
+    double mult,
+  ) {
+    final a = Hct.fromInt(seed1.toARGB32());
+    final b = Hct.fromInt(seed2.toARGB32());
+    final double diff = ((b.hue - a.hue + 540.0) % 360.0) - 180.0;
+    final double midHue = (a.hue + diff * 0.5 + 360.0) % 360.0;
+    final double avgChroma = (a.chroma + b.chroma) * 0.5;
+    final double tint = avgChroma < 4
+        ? 2.5
+        : (avgChroma * (vividCover ? 1.0 : 0.6))
+              .clamp(8.0, vividCover ? 72.0 : 40.0)
+              .toDouble();
+    return Color(Hct.from(midHue, tint * mult, tone).toInt());
+  }
+
   static LinearGradient pageGradient(bool dark) {
     final s = _surfaces(dark);
     final preset = activePreset;
     final List<Color> colors;
+    List<double>? stops;
     if (activeStyle == ThemeStyle.gradient && preset.seed2 != null) {
-      // 封面取色：用封面的两族色相做双色渐变（上=主色相，下=第二色相）。
+      // 封面取色双色渐变：左上主色氛围光 → HCT 短弧中段过渡 → 右下第二色相。
+      stops = const <double>[0.0, 0.48, 1.0];
       colors = dark
           ? <Color>[
-              _seedTone(preset.seed, 16, 0.9),
-              _seedTone(preset.seed2!, 6, 0.9),
+              _seedTone(
+                preset.seed,
+                vividCover ? 30.0 : 22.0,
+                vividCover ? 1.05 : 0.95,
+              ),
+              _bridgeSeedTone(
+                preset.seed,
+                preset.seed2!,
+                vividCover ? 16.5 : 12.0,
+                vividCover ? 0.95 : 0.85,
+              ),
+              _seedTone(
+                preset.seed2!,
+                vividCover ? 9.5 : 7.5,
+                vividCover ? 1.0 : 0.9,
+              ),
             ]
           : <Color>[
-              _seedTone(preset.seed, 96, 0.55),
-              _seedTone(preset.seed2!, 92, 0.7),
+              _seedTone(
+                preset.seed,
+                vividCover ? 85.5 : 91.0,
+                vividCover ? 0.95 : 0.75,
+              ),
+              _bridgeSeedTone(
+                preset.seed,
+                preset.seed2!,
+                vividCover ? 91.5 : 94.8,
+                vividCover ? 0.75 : 0.58,
+              ),
+              _seedTone(
+                preset.seed2!,
+                vividCover ? 88.2 : 92.6,
+                vividCover ? 0.88 : 0.68,
+              ),
+            ];
+    } else if (activeStyle == ThemeStyle.gradient && !preset.neutral) {
+      // 单色封面 / 彩色预设渐变：顶部柔和氛围光 → 中段主纸面 → 底部沉稳/清透收尾。
+      stops = const <double>[0.0, 0.48, 1.0];
+      colors = dark
+          ? <Color>[
+              _seedTone(
+                preset.seed,
+                vividCover ? 26.0 : 20.0,
+                vividCover ? 1.0 : 0.92,
+              ),
+              s.page,
+              _seedTone(
+                preset.seed,
+                vividCover ? 7.5 : 6.0,
+                vividCover ? 0.85 : 0.75,
+              ),
+            ]
+          : <Color>[
+              _seedTone(
+                preset.seed,
+                vividCover ? 86.5 : 91.5,
+                vividCover ? 0.92 : 0.72,
+              ),
+              s.page,
+              _seedTone(
+                preset.seed,
+                vividCover ? 93.5 : 96.2,
+                vividCover ? 0.62 : 0.45,
+              ),
             ];
     } else if (activeStyle == ThemeStyle.gradient) {
       colors = <Color>[
@@ -507,9 +596,14 @@ class MeiloSkin {
       colors = <Color>[s.page, s.page];
     }
     return LinearGradient(
-      begin: Alignment.topCenter,
-      end: Alignment.bottomCenter,
+      begin: activeStyle == ThemeStyle.gradient && !preset.neutral
+          ? Alignment.topLeft
+          : Alignment.topCenter,
+      end: activeStyle == ThemeStyle.gradient && !preset.neutral
+          ? Alignment.bottomRight
+          : Alignment.bottomCenter,
       colors: colors,
+      stops: stops,
     );
   }
 

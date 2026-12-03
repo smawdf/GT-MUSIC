@@ -488,10 +488,18 @@ class LyricParser {
   /// KRC 词块标记：`<词相对偏移ms,词时长ms,哨兵>`，偏移相对行首。
   static final RegExp _krcWord = RegExp(r'<(\d+),(\d+),(-?\d*)>');
 
+  /// 从歌词文本头部的 `[offset:N]` 提取毫秒偏移；没有时返回 0。
+  static int _embeddedOffsetMs(String raw) {
+    final m = _offset.firstMatch(raw);
+    if (m == null) return 0;
+    return int.tryParse(m.group(1)!) ?? 0;
+  }
+
   /// 逐字歌词（酷狗 KRC，已解密后的文本）。
   ///
   /// 格式：`[1234,3000]<0,500,0>你<500,400,0>好`——词偏移相对行首，
   /// 与 yrc 的绝对毫秒不同，所以每个词要加 lineStart。
+  /// 若 KRC 文本头部自带 `[offset:xxx]`，会与 [offsetMs] 叠加生效。
   static Lrc parseKrc(
     String? raw, {
     String? translation,
@@ -500,15 +508,16 @@ class LyricParser {
   }) {
     if (raw == null || raw.trim().isEmpty) return Lrc.empty;
 
-    final trans = _pairTable(translation);
-    final roma = _pairTable(romaji);
+    final totalOffset = offsetMs + _embeddedOffsetMs(raw);
+    final trans = _pairTable(translation, inheritOffsetMs: totalOffset);
+    final roma = _pairTable(romaji, inheritOffsetMs: totalOffset);
 
     final lines = <LyricLine>[];
     final seen = <int>{};
     for (final line in raw.split('\n')) {
       final head = _krcHead.firstMatch(line);
       if (head == null) continue;
-      final lineStart = int.parse(head.group(1)!) + offsetMs;
+      final lineStart = int.parse(head.group(1)!) + totalOffset;
       final body = line.substring(head.end);
       final marks = _krcWord.allMatches(body).toList();
       final words = <LyricWord>[];
@@ -518,10 +527,11 @@ class LyricParser {
         final to = i + 1 < marks.length ? marks[i + 1].start : body.length;
         final text = body.substring(from, to);
         if (text.isEmpty) continue;
+        final wordAt = math.max(0, lineStart + int.parse(m.group(1)!));
         words.add(
           LyricWord(
             text: text,
-            at: Duration(milliseconds: lineStart + int.parse(m.group(1)!)),
+            at: Duration(milliseconds: wordAt),
             dur: Duration(milliseconds: int.parse(m.group(2)!)),
           ),
         );
@@ -579,15 +589,16 @@ class LyricParser {
   }) {
     if (raw == null || raw.trim().isEmpty) return Lrc.empty;
 
-    final trans = _pairTable(translation);
-    final roma = _pairTable(romaji);
+    final totalOffset = offsetMs + _embeddedOffsetMs(raw);
+    final trans = _pairTable(translation, inheritOffsetMs: totalOffset);
+    final roma = _pairTable(romaji, inheritOffsetMs: totalOffset);
 
     final lines = <LyricLine>[];
     final seen = <int>{};
     for (final line in raw.split('\n')) {
       final head = _yrcHead.firstMatch(line);
       if (head == null) continue;
-      final lineStart = int.parse(head.group(1)!) + offsetMs;
+      final lineStart = int.parse(head.group(1)!) + totalOffset;
       final body = line.substring(head.end);
       final marks = _yrcWord.allMatches(body).toList();
       final words = <LyricWord>[];
@@ -597,10 +608,11 @@ class LyricParser {
         final to = i + 1 < marks.length ? marks[i + 1].start : body.length;
         final text = body.substring(from, to);
         if (text.isEmpty) continue; // 空词只是停顿，别当成一个字
+        final wordAt = math.max(0, int.parse(m.group(1)!) + totalOffset);
         words.add(
           LyricWord(
             text: text,
-            at: Duration(milliseconds: int.parse(m.group(1)!) + offsetMs),
+            at: Duration(milliseconds: wordAt),
             dur: Duration(milliseconds: int.parse(m.group(2)!)),
           ),
         );
@@ -745,5 +757,49 @@ class LyricParser {
     if (lrc.lines.length != 1) return lrc;
     if (lrc.lines.first.text != _instrumental) return lrc;
     return Lrc.empty;
+  }
+
+  /// 判断候选歌词 [candidate] 与已确认同步的参考歌词 [reference] 是否属于同一版
+  /// 时间轴（用于「用别家逐字词替换本平台行级官方词」前的防错位门控）。
+  ///
+  /// 过去只要 `ttml-hub` / 酷狗拿到逐字词，就会直接顶掉 QQ / 酷我 / 酷狗官方
+  /// 行级词；若两者对应不同母带（前奏差 2–5 秒、Live 版、剪辑版），结果反而
+  /// 整首错位。这里在参考词中均匀抽样（含首尾与中段），与候选词最近行比对
+  /// 时间差：中位偏差 > 450ms 或首尾偏移过大时一律拒绝替换。
+  static bool alignsInTime(Lrc candidate, Lrc reference) {
+    if (candidate.isEmpty || reference.isEmpty) return false;
+    final refLines = reference.lines;
+    final candLines = candidate.lines;
+
+    // 单行测试/极短片段：只校首行起点差。
+    if (refLines.length < 2 || candLines.length < 2) {
+      final firstGap = (candLines.first.at - refLines.first.at).inMilliseconds
+          .abs();
+      return firstGap <= 1200;
+    }
+
+    // 首行与末行差太多，说明前奏长度或版本裁剪不同。
+    final headGap = (candLines.first.at - refLines.first.at).inMilliseconds
+        .abs();
+    final tailGap = (candLines.last.at - refLines.last.at).inMilliseconds.abs();
+    if (headGap > 1500 || tailGap > 2500) return false;
+
+    final sampleCount = math.min(8, refLines.length);
+    final diffs = <int>[];
+    for (var s = 0; s < sampleCount; s++) {
+      final idx = sampleCount == 1
+          ? 0
+          : ((refLines.length - 1) * s / (sampleCount - 1)).round();
+      final refMs = refLines[idx].at.inMilliseconds;
+      var bestDiff = 1 << 30;
+      for (final c in candLines) {
+        final d = (c.at.inMilliseconds - refMs).abs();
+        if (d < bestDiff) bestDiff = d;
+      }
+      diffs.add(bestDiff);
+    }
+    diffs.sort();
+    final median = diffs[diffs.length >> 1];
+    return median <= 450;
   }
 }

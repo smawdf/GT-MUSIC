@@ -236,7 +236,10 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('播放与歌词'));
+    final playback = find.text('播放与音质');
+    await Scrollable.ensureVisible(tester.element(playback), alignment: 0.5);
+    await tester.pumpAndSettle();
+    await tester.tap(playback);
     await tester.pumpAndSettle();
 
     final slider = find.byKey(const ValueKey<String>('settings-crossfade-slider'));

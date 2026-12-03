@@ -273,7 +273,7 @@ void main() {
     expect(row, findsOneWidget);
     expect(find.text('动态封面'), findsOneWidget);
     expect(
-      find.text('关闭后专辑、歌手与全屏播放页封面保持静止，更省电'),
+      find.text('专辑、歌手与播放页封面缓慢呼吸，关闭更省电'),
       findsOneWidget,
     );
     final sw = find.descendant(of: row, matching: find.byType(IosSwitch));
@@ -285,7 +285,7 @@ void main() {
     expect(skin.animatedArt, isFalse);
   });
 
-  testWidgets('设置页播放板块渲染并可切换省流与私密听歌', (tester) async {
+  testWidgets('播放与音质板块：移动网络限制音质与最高音质都在且可切换省流', (tester) async {
     final state = AppState();
     final player = PlayerService(state);
     await tester.pumpWidget(
@@ -300,26 +300,54 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('播放与歌词'));
+    await tester.tap(find.text('播放与音质'));
     await tester.pumpAndSettle();
 
     final saver = find.byKey(const ValueKey<String>('settings-cellular-saver'));
     final quality = find.byKey(
       const ValueKey<String>('settings-cellular-quality'),
     );
-    final pause = find.byKey(const ValueKey<String>('settings-pause-history'));
     expect(saver, findsOneWidget);
     expect(quality, findsOneWidget);
-    expect(pause, findsOneWidget);
     expect(find.text('移动网络限制音质'), findsOneWidget);
     expect(find.text('移动网络最高音质'), findsOneWidget);
-    expect(find.text('暂停记录听歌历史'), findsOneWidget);
+    // 暂停历史已迁到「数据与隐私」，不在这个板块里。
+    expect(find.byKey(const ValueKey<String>('settings-pause-history')), findsNothing);
 
     await tester.ensureVisible(saver);
     await tester.pumpAndSettle();
     await tester.tap(find.text('移动网络限制音质'));
     await tester.pumpAndSettle();
     expect(state.cellularDataSaver, isTrue);
+    // 不要 await player.dispose()。
+  });
+
+  testWidgets('数据与隐私板块：暂停记录听歌历史在此且可切换', (tester) async {
+    final state = AppState();
+    final player = PlayerService(state);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SettingsView(
+            state: state,
+            palette: CoverPalette.fallback,
+            player: player,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final dataGroup = find.text('数据与隐私');
+    await tester.ensureVisible(dataGroup);
+    await tester.pumpAndSettle();
+    await tester.tap(dataGroup);
+    await tester.pumpAndSettle();
+
+    final pause = find.byKey(const ValueKey<String>('settings-pause-history'));
+    expect(pause, findsOneWidget);
+    expect(find.text('暂停记录听歌历史'), findsOneWidget);
+    // 移动网络两项已迁到「播放与音质」，不在这个板块里。
+    expect(find.byKey(const ValueKey<String>('settings-cellular-saver')), findsNothing);
 
     await tester.ensureVisible(pause);
     await tester.pumpAndSettle();

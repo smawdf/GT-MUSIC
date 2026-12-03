@@ -1216,8 +1216,10 @@ class PlayerService {
       final processing = _player.processingState;
       if (processing == ProcessingState.buffering ||
           processing == ProcessingState.loading) {
-        return; // 缓冲中不走秒，避免假快进
+        state.markBuffering(true);
+        return; // 缓冲中不走秒并冻住歌词时钟，避免假快进
       }
+      if (state.buffering) state.markBuffering(false);
       _accumulateListening(p);
       // 进度在走 = 音频确实在放。若界面状态还停在「暂停」，这里以 just_audio
       // 的 playing 为准纠一次 —— 否则一条早先入队的 playing=false 事件会把
@@ -1273,6 +1275,10 @@ class PlayerService {
     });
     _stSub = _player.playerStateStream.listen((s) {
       if (!_disposed && !isLoading && lastError == null) {
+        state.markBuffering(
+          s.processingState == ProcessingState.buffering ||
+              s.processingState == ProcessingState.loading,
+        );
         // 刚起播那一小段 just_audio 会先吐一个 playing=false（play() 还没生效），
         // 无条件跟随会把它闪成「暂停」，用户以为要点播放。只有真正「不想放」
         // （用户按了暂停 / 播放结束）时才把 UI 打成暂停。
@@ -2405,6 +2411,8 @@ class PlayerService {
           _currentSourceId = spec?.id;
           currentQuality = hit.actualTier;
           currentQualityRid = ep.rid;
+          // 跨平台换源命中时把实际播放平台的 rid 同步给歌词控制器，走实际平台官方词。
+          state.markActivePlaybackRid(hit.switchedPlatform ? hit.rid : '');
           lastLoadError = null;
           loaded = true;
           debugPrint('[智能换源] $hit');
@@ -2422,6 +2430,7 @@ class PlayerService {
         if (!_isCurrentLoad(gen)) return;
 
         final Resolved resolved;
+        String? crossHitRid;
         if (attempt == candidateCount) {
           if (crossRequest == null) break;
           try {
@@ -2432,6 +2441,7 @@ class PlayerService {
             );
             if (!_isCurrentLoad(gen)) return;
             resolved = hit.resolved;
+            crossHitRid = hit.rid;
             debugPrint(
               '[换源] 跨到 ${hit.platform.label} rid=${hit.rid} '
               '请求 ${hit.tier.label} 实得 ${hit.resolved.quality?.label ?? '未知'}',
@@ -2509,6 +2519,7 @@ class PlayerService {
           _currentSourceId = source.id;
           currentQuality = resolved.quality;
           currentQualityRid = ep.rid;
+          state.markActivePlaybackRid(crossHitRid ?? '');
           lastLoadError = null;
           loaded = true;
           debugPrint(

@@ -101,21 +101,50 @@ void main() {
           ),
         ),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
 
       // 一级只摆板块：功能不再平铺在最外层，也不再有手选音源。
       // 音源只剩一行入口，链路 / 脚本 / 自建库 / 体检都收进二级页。
-      expect(find.text('音源'), findsWidgets);
-      expect(find.text('音源链路'), findsNothing);
-      expect(find.text('断点自动续听'), findsNothing);
-      expect(find.text('播放与歌词'), findsOneWidget);
-      expect(find.text('外观与界面'), findsOneWidget);
-      expect(find.text('下载与缓存'), findsOneWidget);
-      expect(find.text('数据与存储'), findsOneWidget);
-      expect(find.text('服务与支持'), findsOneWidget);
+      // 新分组与入口：旧标签不再出现在目录层。
+      for (final label in <String>[
+        '播放与音质',
+        '歌词显示',
+        '均衡器与音效',
+        '外观与主题',
+        '音源与媒体库',
+        '下载与缓存',
+        '数据与隐私',
+        '播放日志',
+        '关于与更新',
+      ]) {
+        expect(find.text(label), findsWidgets, reason: '缺少新标签 $label');
+      }
+      for (final label in <String>[
+        '音源链路',
+        '断点自动续听',
+        '服务与支持',
+        '数据与存储',
+        '外观与界面',
+        '播放与歌词',
+      ]) {
+        expect(find.text(label), findsNothing, reason: '旧标签仍在 $label');
+      }
+      // 分组标题在 CustomScrollView 的懒加载视口之外；用拖拽确认它们存在。
+      await tester.dragUntilVisible(
+        find.text('诊断与关于'),
+        find.byType(CustomScrollView).first,
+        const Offset(0, -150),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('听歌与播放'), findsOneWidget);
+      expect(find.text('音源与存储'), findsOneWidget);
+      expect(find.text('诊断与关于'), findsOneWidget);
 
       // 播放二级页：小屏高度下三项也要一次看全，不用滚。
-      await tester.tap(find.text('播放与歌词'));
+      final playback = find.text('播放与音质');
+      await Scrollable.ensureVisible(tester.element(playback), alignment: 0.5);
+      await tester.pumpAndSettle();
+      await tester.tap(playback);
       await tester.pumpAndSettle();
       expect(find.text('断点自动续听'), findsOneWidget);
       // 「切集淡入」按音乐场景改名成「起播淡入」。
@@ -123,15 +152,22 @@ void main() {
       expect(find.text('定时关闭'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      // 返回目录，再进外观。
+      // 返回目录，再进外观（目录行一点直达独立 AppearancePage）。
       await tester.tap(find.byIcon(AppIcons.chevronLeft));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('外观与界面'));
+      final appearance = find.text('外观与主题');
+      await Scrollable.ensureVisible(tester.element(appearance), alignment: 0.5);
+      await tester.pumpAndSettle();
+      await tester.tap(appearance);
       await tester.pumpAndSettle();
       // 玻璃开关已收进独立的外观页，这一层只留主题与环境光。
-      expect(find.text('封面环境光'), findsOneWidget);
+      expect(find.text('封面边缘光晕'), findsOneWidget);
       expect(find.text('导航栏玻璃'), findsNothing);
       expect(tester.takeException(), isNull);
+
+      // 退出推入的 AppearancePage，避免覆盖下一轮尺寸的 MaterialApp 栈。
+      await tester.tap(find.bySemanticsLabel('返回设置'));
+      await tester.pumpAndSettle();
     }
   });
 }

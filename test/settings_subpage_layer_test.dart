@@ -63,11 +63,13 @@ void main() {
       findsNothing,
     );
 
-    await tester.tap(find.text('外观与界面'));
+    // 「外观与主题」现在直达 AppearancePage（独立 Navigator 路由），不再经过
+    // IosSubpageStack 二级目录页；改用「音源与媒体库」测栈的第二层画布。
+    await tester.tap(find.text('音源与媒体库'));
     await tester.pumpAndSettle();
 
     final canvas = find.byKey(
-      const ValueKey<String>('ios-subpage-canvas-settings-group-appearance'),
+      const ValueKey<String>('ios-subpage-canvas-settings-group-sources'),
       skipOffstage: false,
     );
     expect(canvas, findsOneWidget, reason: '二级页要有一块不透明画布挡住父页文字');
@@ -79,7 +81,7 @@ void main() {
     // 每层都套着 RepaintBoundary：推入 / 退出 350ms 全程只做位图平移。
     for (final id in <String>[
       'settings-root',
-      'settings-group-appearance',
+      'settings-group-sources',
     ]) {
       expect(
         find.byKey(
@@ -91,13 +93,7 @@ void main() {
       );
     }
 
-    // 三级页同样带背板。
-    tester.widget<IosSubpageStack>(find.byType(IosSubpageStack)).onPop();
-    await tester.pumpAndSettle();
-    tester
-        .state<SettingsViewState>(find.byType(SettingsView))
-        .openGroup(SettingsGroup.sources);
-    await tester.pumpAndSettle();
+    // 三级页同样带背板：从当前「音源与媒体库」页进入「音源链路」深层页。
     await tester.tap(find.text('音源链路'));
     await tester.pumpAndSettle();
     final deepCanvas = find.byKey(

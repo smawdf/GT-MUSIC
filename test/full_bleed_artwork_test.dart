@@ -105,7 +105,7 @@ void main() {
     });
   });
 
-  testWidgets('AppearancePage 渲染全屏封面开关并能切换控制器', (tester) async {
+  testWidgets('AppearancePage 渲染全屏大封面开关并能切换控制器', (tester) async {
     final skin = SkinController();
     await tester.pumpWidget(
       MaterialApp(home: AppearancePage(skin: skin)),
@@ -114,9 +114,9 @@ void main() {
 
     final row = find.byKey(const ValueKey<String>('appearance-full-bleed-cover'));
     expect(row, findsOneWidget);
-    expect(find.text('全屏封面'), findsOneWidget);
+    expect(find.text('全屏大封面'), findsOneWidget);
     expect(
-      find.text('播放页顶部铺满 3:4 动态封面并融入背景'),
+      find.text('播放页顶部铺满 3:4 封面并与背景自然融合'),
       findsOneWidget,
     );
 
@@ -124,7 +124,7 @@ void main() {
     expect(tester.widget<IosSwitch>(sw).value, isFalse);
     await tester.ensureVisible(row);
     await tester.pumpAndSettle();
-    final text = find.text('全屏封面');
+    final text = find.text('全屏大封面');
     final center = tester.getCenter(text);
     await tester.tapAt(center);
     await tester.pumpAndSettle();

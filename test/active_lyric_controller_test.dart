@@ -357,6 +357,157 @@ void main() {
       expect(controller.value.lrc.lines.first.text, '逐字第一句');
     });
   });
+
+  group('分平台官方优先与同步防护', () {
+    testWidgets('酷狗曲目优先按 hash 走酷狗官方口，无词才走其他平台兜底', (tester) async {
+      String? capturedHash;
+      var fallbackCalls = 0;
+      final kugouLrc = LyricParser.parseKrc('[1000,2000]<0,500,0>酷狗官方');
+      final controller = ActiveLyricController(
+        kugouLyricLoader: (hash, _) async {
+          capturedHash = hash;
+          return kugouLrc;
+        },
+        chain: <LyricFetcher>[
+          _Fetcher('qq', lrc, onQuery: (_) => fallbackCalls++),
+        ],
+      );
+      addTearDown(controller.dispose);
+
+      controller.bindTrack(
+        rid: 'kg:deadbeef1234',
+        title: '晴天',
+        artist: '周杰伦',
+        duration: const Duration(seconds: 200),
+      );
+      await settle(tester);
+
+      expect(capturedHash, 'deadbeef1234');
+      expect(fallbackCalls, 0);
+      expect(controller.value.source, 'kugou');
+      expect(controller.value.lrc.lines.single.text, '酷狗官方');
+    });
+
+    testWidgets('酷我曲目优先走酷我官方口，无词时退回兜底链', (tester) async {
+      String? capturedId;
+      final controller = ActiveLyricController(
+        kuwoLyricLoader: (id) async {
+          capturedId = id;
+          return Lrc.empty;
+        },
+        chain: <LyricFetcher>[_Fetcher('qq', lrc)],
+      );
+      addTearDown(controller.dispose);
+
+      controller.bindTrack(
+        rid: 'kw:51685512',
+        title: '晴天',
+        artist: '周杰伦',
+        duration: const Duration(seconds: 200),
+      );
+      await settle(tester);
+
+      expect(capturedId, '51685512');
+      expect(controller.value.source, 'qq');
+      expect(controller.value.lrc.isNotEmpty, isTrue);
+    });
+
+    testWidgets('QQ 官方词不会被时间轴错位的别家逐字词顶掉', (tester) async {
+      const qqMid = '001OyHbk2MSIi4';
+      final qqOfficial = LyricParser.parse(
+        '[00:10.00]第一句\n[00:15.00]第二句\n[00:20.00]第三句',
+      );
+      final shiftedWorded = LyricParser.parseYrc(
+        '[14000,2000](14000,500,0)第一句\n'
+        '[19000,2000](19000,500,0)第二句\n'
+        '[24000,2000](24000,500,0)第三句',
+      );
+      final controller = ActiveLyricController(
+        qqLyricLoader: (_) async => qqOfficial,
+        chain: <LyricFetcher>[_Fetcher('lunabeat', shiftedWorded)],
+      );
+      addTearDown(controller.dispose);
+
+      controller.bindTrack(
+        rid: qqRid(qqMid, name: '晴天', artist: '周杰伦'),
+        title: '晴天',
+        duration: const Duration(seconds: 200),
+      );
+      await settle(tester);
+
+      expect(controller.value.source, 'qq');
+      expect(controller.value.lrc.hasWords, isFalse);
+      expect(
+        controller.value.lrc.lines.first.at,
+        const Duration(seconds: 10),
+        reason: '错位 4 秒的别家逐字词必须被拦截，保留 QQ 官方时间轴',
+      );
+    });
+
+    testWidgets('缓冲期间冻住切行定时器，行内 seek 立即递增 syncSeq 发布', (tester) async {
+      final controller = ActiveLyricController(
+        neteaseLoader: (_) async => lrc,
+      );
+      addTearDown(controller.dispose);
+
+      controller.bindTrack(
+        rid: 'wy:99',
+        title: '测试',
+        duration: const Duration(seconds: 10),
+      );
+      await settle(tester);
+
+      controller.setPosition(const Duration(milliseconds: 1200));
+      controller.setPlaying(true);
+      expect(controller.value.activeIndex, 0);
+
+      // 进入缓冲：切行定时器被冻结，过 3 秒也不提前切到第 1 行。
+      controller.setBuffering(true);
+      expect(controller.value.playing, isFalse);
+      await tester.pump(const Duration(seconds: 3));
+      expect(controller.value.activeIndex, 0);
+
+      // 缓冲恢复后重新开始走表。
+      controller.setBuffering(false);
+      expect(controller.value.playing, isTrue);
+
+      // 行内 seek（同在第 0 行 1.0s..3.0s 之间前跳 >600ms）：递增 syncSeq 通知扫光对齐。
+      final seqBefore = controller.value.syncSeq;
+      controller.setPosition(const Duration(milliseconds: 2200));
+      expect(controller.value.activeIndex, 0);
+      expect(controller.value.syncSeq, greaterThan(seqBefore));
+
+      // 停播撤掉切行定时器，避免 testWidgets 收尾报 pending timer。
+      controller.setPlaying(false);
+    });
+
+    testWidgets('无时长起播拿到词后，真实时长落定会自动按真实时长重拉', (tester) async {
+      final seenDurations = <Duration?>[];
+      final controller = ActiveLyricController(
+        chain: <LyricFetcher>[
+          _Fetcher(
+            'qq',
+            lrc,
+            onQuery: (q) => seenDurations.add(q.duration),
+          ),
+        ],
+      );
+      addTearDown(controller.dispose);
+
+      controller.bindTrack(rid: 'mg:1:2', title: '测试歌', artist: '歌手');
+      await settle(tester);
+      expect(seenDurations, <Duration?>[null]);
+
+      controller.bindTrack(
+        rid: 'mg:1:2',
+        title: '测试歌',
+        artist: '歌手',
+        duration: const Duration(seconds: 210),
+      );
+      await settle(tester);
+      expect(seenDurations, <Duration?>[null, const Duration(seconds: 210)]);
+    });
+  });
 }
 
 class _Fetcher implements LyricFetcher {

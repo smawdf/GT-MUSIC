@@ -7,7 +7,6 @@ import 'package:gt_listen/models.dart';
 import 'package:gt_listen/player.dart';
 import 'package:gt_listen/preload.dart';
 import 'package:gt_listen/state.dart';
-import 'package:gt_listen/ui/ios/kit.dart';
 import 'package:gt_listen/ui/settings.dart';
 import 'package:gt_listen/ui/appearance.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,6 +17,16 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
   });
+
+  /// 目录页下方几行在 800×600 视口里需要滚动才点得到；滚到视口中央再点，
+  /// 避免顶到折叠顶栏下或误判成「入口消失」。
+  Future<void> tapRootEntry(WidgetTester tester, String label) async {
+    final row = find.text(label).first;
+    await Scrollable.ensureVisible(tester.element(row), alignment: 0.5);
+    await tester.pumpAndSettle();
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+  }
 
   group('ThemeController 单元测试', () {
     test('初始模式与中文文案正确', () {
@@ -64,7 +73,9 @@ void main() {
   });
 
   group('SettingsView 交互与无障碍测试', () {
-    testWidgets('主题模式行展示当前状态，且点击整行能轮换主题', (tester) async {
+    testWidgets('外观与主题一点直达 AppearancePage，深浅模式写回 ThemeController 并刷新目录摘要', (
+      tester,
+    ) async {
       final state = AppState();
       final player = PlayerService(state);
       final themeCtrl = ThemeController(initialMode: ThemeMode.system);
@@ -82,27 +93,52 @@ void main() {
         ),
       );
 
-      // 一级是板块目录，主题开关在外观二级页里。
+      // 一级目录行直接报当前主题模式；旧的四行桩子页已经不存在。
+      final rootEntry = find.byKey(
+        const ValueKey<String>('settings-root-appearance-entry'),
+      );
+      expect(rootEntry, findsOneWidget);
+      expect(
+        find.descendant(of: rootEntry, matching: find.textContaining('跟随系统')),
+        findsOneWidget,
+      );
+      expect(find.text('外观与界面'), findsNothing);
       expect(find.text('界面主题模式'), findsNothing);
-      await tester.tap(find.text('外观与界面'));
+
+      await tester.tap(rootEntry);
       await tester.pumpAndSettle();
 
-      expect(find.text('界面主题模式'), findsOneWidget);
-      expect(find.text('跟随系统'), findsOneWidget);
+      expect(find.byType(AppearancePage), findsOneWidget);
+      expect(find.text('深浅模式'), findsOneWidget);
+      expect(find.text('外观与配色'), findsOneWidget);
 
-      // 点击整行
-      await tester.tap(find.text('界面主题模式'));
+      // 一次点击换到浅色：ThemeController 立即更新，弹层退场后回到目录。
+      await tester.tap(find.byType(IosPopUpButton<ThemeMode>));
       await tester.pumpAndSettle();
-
+      await tester.tap(find.text('浅色模式').last);
+      await tester.pumpAndSettle();
       expect(themeCtrl.themeMode, ThemeMode.light);
-      expect(find.text('浅色模式'), findsOneWidget);
-
-      // 再次点击整行
-      await tester.tap(find.text('界面主题模式'));
+      await tester.tap(find.bySemanticsLabel('返回设置'));
       await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: rootEntry, matching: find.textContaining('浅色模式')),
+        findsOneWidget,
+      );
 
+      // 再进一次换到深色，目录摘要同步跟着变，且主题控制器状态干净。
+      await tester.tap(rootEntry);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(IosPopUpButton<ThemeMode>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('深色模式').last);
+      await tester.pumpAndSettle();
       expect(themeCtrl.themeMode, ThemeMode.dark);
-      expect(find.text('深色模式'), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('返回设置'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: rootEntry, matching: find.textContaining('深色模式')),
+        findsOneWidget,
+      );
 
       // 消耗 showToast 异步定时器，避免测试框架 pending timer 报错
       await tester.pump(const Duration(seconds: 3));
@@ -126,9 +162,8 @@ void main() {
         ),
       );
 
-      // 一级是板块目录，续听开关在播放二级页里。
-      await tester.tap(find.text('播放与歌词'));
-      await tester.pumpAndSettle();
+      // 一级是板块目录，续听开关在播放与音质二级页里。
+      await tapRootEntry(tester, '播放与音质');
 
       final initialAutoResume = state.autoResume;
 
@@ -180,12 +215,10 @@ void main() {
       await tester.pumpAndSettle();
 
       // 目录页那一行同时报档位与占用，用户不进去就能判断该不该清。
-      expect(find.text('下载与缓存'), findsOneWidget);
       expect(find.textContaining('预加载 2 首'), findsOneWidget);
       expect(find.textContaining('3.0 MB'), findsOneWidget);
 
-      await tester.tap(find.text('下载与缓存'));
-      await tester.pumpAndSettle();
+      await tapRootEntry(tester, '下载与缓存');
       expect(key.currentState!.hasDeepPage, isTrue);
       expect(find.text('预加载后面几首'), findsOneWidget);
       // 这条用例没套 ModeScope，默认是音乐模式：缓存的单位跟着模式说「首」。
@@ -240,8 +273,7 @@ void main() {
       expect(find.textContaining('预加载 2 回'), findsOneWidget);
       expect(find.textContaining('预加载 2 首'), findsNothing);
 
-      await tester.tap(find.text('下载与缓存'));
-      await tester.pumpAndSettle();
+      await tapRootEntry(tester, '下载与缓存');
 
       expect(find.text('预加载后面几回'), findsOneWidget);
       expect(find.text('预加载后面几首'), findsNothing);
@@ -274,8 +306,7 @@ void main() {
       // 停在目录页：外壳的返回键照常退出 App。
       expect(key.currentState!.hasDeepPage, isFalse);
 
-      await tester.tap(find.text('播放与歌词'));
-      await tester.pumpAndSettle();
+      await tapRootEntry(tester, '播放与音质');
       expect(key.currentState!.hasDeepPage, isTrue);
       expect(deep, [true]);
 
@@ -284,7 +315,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(key.currentState!.hasDeepPage, isFalse);
       expect(deep, [true, false]);
-      expect(find.text('播放与歌词'), findsOneWidget); // 回到板块目录
+      expect(find.text('播放与音质'), findsOneWidget); // 回到板块目录
     });
 
     testWidgets('三层子页走推入栈：推入时有动画、父页全程挂载、返回后滚动位置不变', (
@@ -334,7 +365,7 @@ void main() {
       expect(homeOffset, greaterThan(50));
 
       // 推入第一层：pump 一帧就能看到「新页从右侧进来、父页还在」。
-      await tester.tap(find.text('音源').last);
+      await tester.tap(find.text('音源与媒体库').last);
       await tester.pump();
       expect(scrollOf('sources'), findsOneWidget);
       expect(
@@ -368,7 +399,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(key.currentState!.hasDeepPage, isFalse);
       expect(offsetOf('home'), closeTo(homeOffset, 0.01));
-      expect(find.text('播放与歌词'), findsOneWidget);
+      expect(find.text('播放与音质'), findsOneWidget);
     });
   });
 
@@ -396,7 +427,7 @@ void main() {
 
     // 四个音源子页现在都从「音源」二级页进：每一次开/退都要如实报给外壳，
     // 否则系统返回键会把用户直接带出设置。
-    final sourceRow = find.text('音源').last;
+    final sourceRow = find.text('音源与媒体库').last;
     await tester.ensureVisible(sourceRow);
     await tester.pumpAndSettle();
     await tester.tap(sourceRow);
@@ -421,7 +452,7 @@ void main() {
       key.currentState!.closeDeepPage();
       await tester.pumpAndSettle();
       expect(key.currentState!.hasDeepPage, isTrue, reason: pair.$1);
-      expect(find.text('音源'), findsWidgets, reason: pair.$1);
+      expect(find.text('音源与媒体库'), findsWidgets, reason: pair.$1);
     }
     // 再从「音源」退回目录，这才是离开深层。
     key.currentState!.closeDeepPage();

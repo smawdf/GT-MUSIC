@@ -175,7 +175,10 @@ void main() {
           tester.widget<MeiloDock>(find.byType(MeiloDock)).onSelected(index);
       select(3);
       await tester.pump();
-      await tester.tap(find.text('播放与歌词'));
+      final playback = find.text('播放与音质');
+      await Scrollable.ensureVisible(tester.element(playback), alignment: 0.5);
+      await tester.pump();
+      await tester.tap(playback);
       await tester.pump();
       final settingsState = tester.state<SettingsViewState>(
         find.byType(SettingsView),

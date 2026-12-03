@@ -327,15 +327,19 @@ class _PingshuAppState extends State<PingshuApp> with WidgetsBindingObserver {
             final ThemeMode effectiveMode = _revealController.effectiveThemeMode(
               widget.themeController.themeMode,
             );
-            return ValueListenableBuilder<Color?>(
-              valueListenable: kCoverSeed,
-              builder: (context, coverSeed, _) {
+            return ListenableBuilder(
+              listenable: Listenable.merge(<Listenable>[
+                kCoverSeed,
+                kCoverSeed2,
+              ]),
+              builder: (context, _) {
+                final Color? coverSeed = kCoverSeed.value;
                 // 主题来源：固定配色用 skin.preset；封面取色用当前封面种子色。
                 MeiloSkin.activePreset =
                     (skin != null &&
                         skin.themeSource == ThemeSource.cover &&
                         coverSeed != null)
-                    ? coverPreset(coverSeed, seed2: MeiloSkin.activeCoverSeed2)
+                    ? coverPreset(coverSeed, seed2: kCoverSeed2.value)
                     : (skin?.preset ?? MeiloSkin.activePreset);
                 return MaterialApp(
                   debugShowCheckedModeBanner: false,
@@ -933,9 +937,10 @@ class _ShellState extends State<Shell>
     // setState，不能再挂一个无条件的 listener。
     _playEnter.addStatusListener(_onPlayEnterStatus);
     _dockMorph.addStatusListener(_onMorphStatus);
-    // 封面主色变化要让主壳重建：底栏留白 / 各 Tab 的纸面是在 Shell 里画的，
-    // 只靠 MaterialApp.builder 重建会漏掉它们，看起来就是“换歌背景不变”。
+    // 封面主色与第二色相变化都要让主壳重建：底栏留白 / 各 Tab 的纸面是在 Shell
+    // 里画的，只靠 MaterialApp.builder 重建会漏掉它们，看起来就是“换歌背景不变”。
     kCoverSeed.addListener(_onCoverSeedChange);
+    kCoverSeed2.addListener(_onCoverSeedChange);
     _boot();
   }
 
@@ -1312,11 +1317,16 @@ class _ShellState extends State<Shell>
     final bool vivid = MeiloSkin.vividCover;
     _seedTriedVivid = vivid;
     try {
+      // 优先复用 CoverCache 已落盘的本地封面文件，避免二次走网络且响应更快。
+      final String? cachedPath =
+          CoverCache.peekCachedPath(url) ??
+          await CoverCache.pathFor(url, budget: const Duration(seconds: 3));
+      if (!mounted || gen != _seedGen) return;
+      final ImageProvider provider = cachedPath != null
+          ? FileImage(File(cachedPath)) as ImageProvider
+          : CachedNetworkImageProvider(url, headers: imageHeadersFor(url));
       final scheme = await ColorScheme.fromImageProvider(
-        provider: CachedNetworkImageProvider(
-          url,
-          headers: imageHeadersFor(url),
-        ),
+        provider: provider,
         // 只用它挑出的主色当「种子」：MeiloSkin.surfacesOf 会按种子的色相/彩度
         // 重新派生浅/深两套面，所以固定按浅色档取一个饱和的 primary 即可
         // （深色档会把种子压灰）。fidelity = 尽量贴近封面原色，不做粉彩化。
@@ -1339,6 +1349,17 @@ class _ShellState extends State<Shell>
     }
   }
 
+  /// 取当前曲目封面 URL：内存库里查不到时回退到历史条目，避免冷启动续播
+  /// 时背景与取色拿空串退成纯灰/兜底色。
+  String _coverUrlFor(String bid) {
+    final direct = _state.book(bid)?.cover ?? '';
+    if (direct.isNotEmpty) return direct;
+    for (final h in _state.history) {
+      if (h.id == bid && h.cover.isNotEmpty) return h.cover;
+    }
+    return '';
+  }
+
   void _applyBookColor(String bid) {
     _palBook = bid;
     // 换书先把两条取色链的代数一起推进：在途的旧结果一律作废。
@@ -1347,17 +1368,7 @@ class _ShellState extends State<Shell>
     final int gen = ++_palGen;
     final int seedGen = ++_seedGen;
 
-    // 音乐模式常是「历史里续播」：内存库未必有这本书，cover 在历史条目里。
-    // 只读 book.cover 会拿到空串 → 采样直接跳过 → 永远兜底朱红。
-    var url = _state.book(bid)?.cover ?? '';
-    if (url.isEmpty) {
-      for (final h in _state.history) {
-        if (h.id == bid) {
-          url = h.cover;
-          break;
-        }
-      }
-    }
+    final url = _coverUrlFor(bid);
 
     final cached = _state.book(bid)?.palette;
     // 同步窥视一眼会话内已算过的色板：命中就不必先摆兜底色再等异步结果。
@@ -1365,18 +1376,19 @@ class _ShellState extends State<Shell>
     final preset = cached ?? memo;
     if (preset != null) {
       setState(() => _pal = preset);
+      // 先写第二色相再写主色：命中缓存时直接双色到位，不先闪回单色或旧色。
+      kCoverSeed2.value = preset.accent2 ?? preset.accent3;
       kCoverSeed.value = preset.accent;
     } else if (url.isEmpty) {
-      // 真没有封面：兜底朱红是唯一诚实的答案。
+      // 真没有封面：兜底朱红是唯一诚实的答案，同时清掉上一曲的第二色相。
       setState(() => _pal = CoverPalette.fallback);
+      kCoverSeed2.value = null;
       kCoverSeed.value = _pal.accent;
     } else {
-      // 有封面、但颜色还没算出来：**保持上一曲的 _pal**，不要先闪成兜底朱红。
-      // 收藏键 / 背景读同一个 _pal，颜色只会晚到，不会先错一帧。
+      // 有封面、但颜色还没算出来：**保持上一曲的 _pal 与 seed2**，不要先闪成
+      // 单色或兜底朱红。收藏键 / 背景读同一份种子，颜色只会平滑晚到，不会先错一帧。
       kCoverSeed.value = _pal.accent;
     }
-    // 先给兜底种子；下面拿到真实封面主色后会覆盖。
-    MeiloSkin.activeCoverSeed2 = null;
 
     _palUrl = url;
     if (url.isEmpty) return;
@@ -1394,14 +1406,12 @@ class _ShellState extends State<Shell>
     CoverSampler.fromUrl(url).then((p) {
       if (p == null || gen != _palGen || !mounted) return;
       setState(() => _pal = p);
-      // _pal 只喂播放页的沉浸背景（那套「纸感亮底」三档仍在用它）。全局主题
-      // 种子以官方取色为准；只有官方还没回（失败或慢）时，才拿这里的 accent 兜底。
+      // 先更新响应式第二色相（真实第二族色；没有则 null），再按需补主种子，
+      // 保证双色渐变立刻通知重建，不会落后一首歌。
+      kCoverSeed2.value = p.accent2 ?? p.accent3;
       if (_coverSeedUrl != url) {
         kCoverSeed.value = p.accent;
       }
-      // 第二色相取封面里真实存在的第二族色（没有就是 null → 渐变退回单色），
-      // 不再用 Material 旋出来的假色相。
-      MeiloSkin.activeCoverSeed2 = p.accent2 ?? p.accent3;
     });
   }
 
@@ -2724,6 +2734,7 @@ class _ShellState extends State<Shell>
     WidgetsBinding.instance.removeObserver(this);
     _state.structuralChanges.removeListener(_onState);
     kCoverSeed.removeListener(_onCoverSeedChange);
+    kCoverSeed2.removeListener(_onCoverSeedChange);
     _skinListened?.removeListener(_onSkinChanged);
     _skinListened = null;
     _playEnter.removeListener(_syncSheetAnimating);
@@ -3418,7 +3429,7 @@ class _ShellState extends State<Shell>
                     final bgSkin = SkinScope.maybeOf(context) ?? _fallbackSkin;
                     return NowPlayingBackdrop(
                       mode: bgSkin.playerBackground,
-                      coverUrl: _state.book(_state.bookId)?.cover ?? '',
+                      coverUrl: _coverUrlFor(_state.bookId),
                       palette: _pal,
                       playing: _state.playing && _has(_Layer.nowPlaying),
                       staticMode: _state.meshStatic,

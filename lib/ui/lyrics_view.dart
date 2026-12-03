@@ -622,9 +622,10 @@ class _LyricsPaneState extends State<LyricsPane>
   /// 共享控制器（可空）。有它时 [_lrc] / [_index] 完全由快照驱动。
   ActiveLyricController? _controller;
 
-  /// 上一次应用过快照的内容修订号 / 查询键：只有内容变了才重量行高。
+  /// 上一次应用过快照的内容修订号 / 查询键 / 强同步序号：只有内容变了才重量行高。
   int _snapRevision = -1;
   String _snapQueryKey = '';
+  int _snapSyncSeq = -1;
 
   /// 第一帧 build 之前不允许 `setState`（initState 里应用快照会走这条路）。
   bool _built = false;
@@ -727,6 +728,7 @@ class _LyricsPaneState extends State<LyricsPane>
     _controller = controller;
     _snapRevision = -1;
     _snapQueryKey = '';
+    _snapSyncSeq = -1;
     if (controller == null) {
       if (widget.rid.isNotEmpty) _load();
       return;
@@ -749,6 +751,8 @@ class _LyricsPaneState extends State<LyricsPane>
   void _applySnapshot(ActiveLyricSnapshot snap) {
     final contentChanged =
         snap.revision != _snapRevision || snap.queryKey != _snapQueryKey;
+    final jumpSynced = snap.syncSeq != _snapSyncSeq;
+    _snapSyncSeq = snap.syncSeq;
     if (contentChanged) {
       _snapRevision = snap.revision;
       _snapQueryKey = snap.queryKey;
@@ -801,7 +805,7 @@ class _LyricsPaneState extends State<LyricsPane>
       widget.onLine?.call(_index >= 0 ? _lrc.lines[_index].at : null);
     }
     if (_phase == _Phase.ready) {
-      _resync(snap.position);
+      _resync(snap.position, force: jumpSynced);
       _syncClock();
     }
   }
@@ -1035,10 +1039,11 @@ class _LyricsPaneState extends State<LyricsPane>
   /// 只往前跟、不被量化滞后拽回去：上报落后一道量化（≤[_resyncSlack]）时保持
   /// 原速前进，落后超过阈值（seek 回去 / 缓冲结束回来）才硬对齐 —— 这时是真的
   /// 跳了，硬对齐才是对的。停表等边界的那段时间同理，只许往前推。
-  void _resync(Duration reported) {
+  void _resync(Duration reported, {bool force = false}) {
     if (!_ticker.isActive) {
       final behind = _clockBase - reported;
-      if (widget.playing &&
+      if (!force &&
+          widget.playing &&
           behind >= Duration.zero &&
           behind <= _resyncSlack) {
         return; // 幕间等边界：量化滞后不动它
@@ -1049,7 +1054,7 @@ class _LyricsPaneState extends State<LyricsPane>
       return;
     }
     final delta = reported - _clockNow;
-    if (delta > Duration.zero || delta < -_resyncSlack) {
+    if (force || delta > Duration.zero || delta < -_resyncSlack) {
       _clockBase = reported;
       _tickBase = _lastElapsed;
       _glow.value = reported;
@@ -1095,7 +1100,9 @@ class _LyricsPaneState extends State<LyricsPane>
       _stopClock();
       return;
     }
-    if (!widget.playing || _phase != _Phase.ready || _lrc.isEmpty) {
+    final effectivePlaying =
+        widget.playing && (_controller?.value.playing ?? true);
+    if (!effectivePlaying || _phase != _Phase.ready || _lrc.isEmpty) {
       _stopClock();
       return;
     }

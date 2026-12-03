@@ -100,14 +100,16 @@ class AlbumTexture {
       b[i] = (cb * 0.75).clamp(0.0, 255.0);
     }
 
-    // 第 6 步：六趟半径 2 的模糊。源码用 stackBlur，这里用盒式模糊近似 ——
-    // 32x32 上两者的差值不到一级色阶，肉眼与截图都分不出来，但代码短了一半。
-    // 六趟（而不是四趟）是配合上面的「先 clamp」：把 clamped 之后的边界再抹开
-    // 一点，色浆放大到整屏时才是连续渐层，而不是一圈圈等高线。
-    // （这一点在 docs/ui-design.md 的「已知差异」里也写明了。）
-    for (var pass = 0; pass < 6; pass++) {
-      _boxBlur(r, g, b, size, 2, horizontal: true);
-      _boxBlur(r, g, b, size, 2, horizontal: false);
+    // 第 6 步：两趟半径 1 的轻盒式模糊（有效窗口 5×5，等效 σ ≈ 1.15px）。
+    //
+    // 旧实现在 32×32 上跑了六趟半径 2 的模糊（有效窗口 25×25，几乎把整张
+    // 小图平均成一块单色），进 shader 前色团反差就已经被抹平，怎么旋转都
+    // 像静态底色。现在这里只抹掉像素格与 clamp 硬边，保留封面各区域鲜明
+    // 的色块层次；大半径的「云雾融化」交给 ambient_flow.frag 的多点软采样
+    // 在独立流动的 4 个图层上各自完成（更贴近 Apple Music 的管线顺序）。
+    for (var pass = 0; pass < 2; pass++) {
+      _boxBlur(r, g, b, size, 1, horizontal: true);
+      _boxBlur(r, g, b, size, 1, horizontal: false);
     }
 
     final out = Uint8List(n * 4);

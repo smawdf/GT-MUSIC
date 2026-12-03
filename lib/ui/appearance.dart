@@ -133,24 +133,24 @@ Color _onAccent(Color color) =>
 enum _ScenePreset {
   clear(
     'clear',
-    '清透水滴',
-    '高透明 · 轻折射',
+    '轻盈省电',
+    '高透轻玻璃\n关闭流光与动态封面',
     AppIcons.blur,
     refraction: 0.18,
     transparency: 0.88,
   ),
   balanced(
     'balanced',
-    '均衡通透',
-    '默认平衡',
+    '均衡默认',
+    '推荐平衡\n玻璃质感与流光动效',
     AppIcons.glass,
     refraction: kDefaultGlassRefraction,
     transparency: kDefaultGlassTransparency,
   ),
   prism(
     'prism',
-    '液态棱镜',
-    '高折射 · 适中通透',
+    '立体玻璃',
+    '更强立体光泽\n完整流光动效',
     AppIcons.sparkle,
     refraction: 0.95,
     transparency: 0.55,
@@ -286,20 +286,20 @@ class _AppearancePageState extends State<AppearancePage> {
     await skin.setGlassTransparency(scene.transparency);
     switch (scene) {
       case _ScenePreset.clear:
-        // 清透水滴 = 轻折射 + 高透明 + 静止动效：最省 GPU 的一档。
+        // 轻盈省电 = 轻折射 + 高透明 + 静止动效：最省 GPU 的一档。
         await skin.setAnimatedArt(false);
         _setMeshStatic(true);
-        showToast('已套用清透水滴方案');
+        showToast('已套用轻盈省电方案');
       case _ScenePreset.balanced:
         _setMeshStatic(false);
         await skin.setAnimatedArt(true);
-        showToast('已套用均衡通透方案');
+        showToast('已套用均衡默认方案');
       case _ScenePreset.prism:
-        // 液态棱镜 = 高折射 + 适中的通透度 + 动起来。
+        // 立体玻璃 = 高折射 + 适中的通透度 + 动起来。
         _setMeshStatic(false);
         await skin.setGlass(true);
         await skin.setAnimatedArt(true);
-        showToast('已套用液态棱镜方案');
+        showToast('已套用立体玻璃方案');
     }
     if (mounted) setState(() {});
   }
@@ -358,6 +358,8 @@ class _AppearancePageState extends State<AppearancePage> {
       listenable: Listenable.merge(<Listenable>[
         skin,
         theme,
+        kCoverSeed,
+        kCoverSeed2,
         if (state != null) state.structuralChanges,
       ]),
       builder: (context, _) => _buildBody(context, skin: skin, theme: theme),
@@ -375,10 +377,25 @@ class _AppearancePageState extends State<AppearancePage> {
     final insets = MediaQuery.viewPaddingOf(context);
     final toolbar = insets.top + _toolbarContent;
 
+    // 同步当前皮肤档位到静态读口，保证本页切「封面取色 / 低调·鲜艳」当帧即生效。
+    MeiloSkin.activeStyle = skin.themeStyle;
+    MeiloSkin.vividCover =
+        skin.themeSource == ThemeSource.cover &&
+        skin.coverMood == CoverMood.vivid;
+    if (skin.themeSource == ThemeSource.cover && kCoverSeed.value != null) {
+      MeiloSkin.activePreset = coverPreset(
+        kCoverSeed.value!,
+        seed2: kCoverSeed2.value,
+      );
+    } else if (skin.themeSource == ThemeSource.preset) {
+      MeiloSkin.activePreset = skin.preset;
+    }
+
     // 画布与全站同源：纯色风格是一层实色，渐变 / 封面取色风格是一整块渐变。
-    // Scaffold 自己铺透明底，避免它那层平色把渐变盖掉（以前纯色、渐变两种
-    // 风格下这一页的顶栏与页面根会差一档，看起来像贴了一条色带）。
-    return DecoratedBox(
+    // 用 AnimatedContainer 做 600ms 丝滑过渡，切档或后台换歌时整页柔和染色。
+    return AnimatedContainer(
+      duration: MeiloSkin.accentMorph,
+      curve: Curves.easeInOut,
       decoration: MeiloSkin.pageDecoration(dark),
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -408,29 +425,38 @@ class _AppearancePageState extends State<AppearancePage> {
                   children: [
                     _largeTitle(dark, tracking),
                     const SizedBox(height: MeiloSkin.gapSection),
-                    _sectionLabel(dark, tracking, '主题'),
+                    // 1. 外观与配色 —— 用户进来最先要调的色与深浅。
+                    _sectionLabel(dark, tracking, '外观与配色'),
                     _themeCard(dark, tracking, skin, theme),
                     const SizedBox(height: MeiloSkin.gapSection),
-                    // 风格方案紧跟主题：它就是一键把「主题之外的材质与动效」
-                    // 打包好，属于用户进来第一眼要看到的东西。
-                    _sectionLabel(dark, tracking, '风格方案'),
+                    // 2. 一键质感方案 —— 把「材质与动效」打包好，一眼可比。
+                    _sectionLabel(dark, tracking, '一键质感方案'),
                     _sceneStrip(dark, tracking, skin),
+                    const SizedBox(height: 8),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: Text(
+                        '一键搭配玻璃通透感与播放页动效，不影响上方配色',
+                        style: MeiloType.caption1(tracking).copyWith(
+                          color: MeiloSkin.sub(dark),
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
                     const SizedBox(height: MeiloSkin.gapSection),
-                    _sectionLabel(dark, tracking, '底部导航栏与播放条'),
+                    // 3. 底部导航与玻璃质感 —— 预览 + 所有材质/底栏开关。
+                    _sectionLabel(dark, tracking, '底部导航与玻璃质感'),
                     _barPreview(dark, tracking, skin),
                     const SizedBox(height: 12),
                     _barCard(dark, tracking, skin),
                     const SizedBox(height: MeiloSkin.gapSection),
-                    _sectionLabel(dark, tracking, '界面与玻璃'),
-                    _interfaceCard(dark, tracking, skin),
-                    const SizedBox(height: MeiloSkin.gapSection),
-                    _sectionLabel(dark, tracking, '播放页'),
+                    // 4. 播放页视觉 —— 只管播放页长什么样，与全局配色分开。
+                    _sectionLabel(dark, tracking, '播放页视觉'),
                     _playerCard(dark, tracking, skin),
                     const SizedBox(height: MeiloSkin.gapSection),
-                    // 液体切换与音效排在后面：它是「换主题时那一下」的动效与
-                    // 音效，属于细调，不该挡在旗舰方案与底栏之前。
-                    _sectionLabel(dark, tracking, '液体切换与音效'),
-                    _liquidCard(dark, tracking, skin, theme),
+                    // 5. 细节与切换动效 —— 字距、水波纹与音效等细调。
+                    _sectionLabel(dark, tracking, '细节与切换动效'),
+                    _detailsAndMotionCard(dark, tracking, skin, theme),
                     const SizedBox(height: MeiloSkin.gapSection),
                     _resetCard(dark, tracking, skin),
                   ],
@@ -600,10 +626,10 @@ class _AppearancePageState extends State<AppearancePage> {
     ThemeController theme,
   ) => IosPlainList(
     children: [
+      // a) 深浅模式（原「主题」）：系统 / 浅色 / 深色。
       IosListRow(
-        // 渲染一律用按亮度校正过的强调色；skin.accent 只是用户选的种子色。
         leading: IosGlyph(AppIcons.theme),
-        title: '主题',
+        title: '深浅模式',
         trailing: IosPopUpButton<ThemeMode>(
           key: _themePopupKey,
           options: const [ThemeMode.system, ThemeMode.light, ThemeMode.dark],
@@ -630,23 +656,25 @@ class _AppearancePageState extends State<AppearancePage> {
             } else {
               theme.setThemeMode(mode);
             }
-            showToast('主题已切换为：${_modeLabel(mode)}');
+            showToast('深浅模式：${_modeLabel(mode)}');
           },
         ),
       ),
+      // b) 配色方式（原「主题来源」）：固定色板 / 跟随封面。
       IosListRow(
         leading: IosGlyph(AppIcons.theme),
-        title: '主题来源',
+        title: '配色方式',
         trailing: IosPopUpButton<ThemeSource>(
           options: const [ThemeSource.preset, ThemeSource.cover],
           selected: skin.themeSource,
           labelOf: themeSourceLabel,
           onChanged: (source) {
             skin.setThemeSource(source);
-            showToast('主题来源：${themeSourceLabel(source)}');
+            showToast('配色方式：${themeSourceLabel(source)}');
           },
         ),
       ),
+      // c) 配色主题：色板缩略图；跟随封面时禁用并提示。
       IosListRow(
         leading: IosGlyph(AppIcons.appearance),
         title: '配色主题',
@@ -657,22 +685,43 @@ class _AppearancePageState extends State<AppearancePage> {
         ),
         footer: _themeSwatches(dark, skin),
       ),
+      // d) 封面取色浓淡（原「封面取色风格」）：紧跟配色主题，封面相关聚在一起。
+      IosListRow(
+        leading: IosGlyph(AppIcons.appearance),
+        title: '封面取色浓淡',
+        subtitle: '仅跟随封面时生效',
+        enabled: skin.themeSource == ThemeSource.cover,
+        trailing: IosPopUpButton<CoverMood>(
+          // 行级 enabled 只挡「点整行」，菜单自带手势，须显式禁用。
+          enabled: skin.themeSource == ThemeSource.cover,
+          options: const [CoverMood.calm, CoverMood.vivid],
+          selected: skin.coverMood,
+          labelOf: coverMoodLabel,
+          onChanged: (m) {
+            skin.setCoverMood(m);
+            showToast('封面取色浓淡：${coverMoodLabel(m)}');
+          },
+        ),
+      ),
+      // e) 页面底色（原「主题风格」）：纯色 / 渐变。
       IosListRow(
         leading: IosGlyph(AppIcons.theme),
-        title: '主题风格',
+        title: '页面底色',
         trailing: IosPopUpButton<ThemeStyle>(
           options: const [ThemeStyle.solid, ThemeStyle.gradient],
           selected: skin.themeStyle,
           labelOf: themeStyleLabel,
           onChanged: (style) {
             skin.setThemeStyle(style);
-            showToast('主题风格：${themeStyleLabel(style)}');
+            showToast('页面底色：${themeStyleLabel(style)}');
           },
         ),
       ),
+      // f) 高亮色跟随封面（原「歌曲动态主题」）。
       IosListRow(
         leading: IosGlyph(AppIcons.equalizer),
-        title: '歌曲动态主题',
+        title: '高亮色跟随封面',
+        subtitle: '按钮与进度条主色自动跟随歌曲封面变化',
         onTap: () {
           HapticFeedback.selectionClick();
           skin.setDynamicTheme(!skin.dynamicTheme);
@@ -686,10 +735,10 @@ class _AppearancePageState extends State<AppearancePage> {
           ),
         ),
       ),
+      // g) 自定义高亮色（原「强调色」）：动态主题开着时由封面算出来，禁用。
       IosListRow(
         leading: IosGlyph(AppIcons.accent),
-        title: '强调色',
-        // 动态主题开着时强调色由封面算出来，手选没有意义 —— 源码同样禁用这行。
+        title: '自定义高亮色',
         enabled: !skin.dynamicTheme,
         trailing: Text(
           skin.dynamicTheme
@@ -699,56 +748,11 @@ class _AppearancePageState extends State<AppearancePage> {
         ),
         footer: _accentDots(dark, skin),
       ),
-      IosListRow(
-        leading: IosGlyph(AppIcons.appearance),
-        title: '封面取色风格',
-        enabled: skin.themeSource == ThemeSource.cover,
-        trailing: IosPopUpButton<CoverMood>(
-          // 行级的 enabled 只挡住「点整行」，这枚菜单自带 GestureDetector，
-          // 不显式传它就仍能弹出改值 —— 主题不是封面取色时这个档位没有意义。
-          enabled: skin.themeSource == ThemeSource.cover,
-          options: const [CoverMood.calm, CoverMood.vivid],
-          selected: skin.coverMood,
-          labelOf: coverMoodLabel,
-          onChanged: (m) {
-            skin.setCoverMood(m);
-            showToast('封面取色风格：${coverMoodLabel(m)}');
-          },
-        ),
-      ),
-      IosListRow(
-        leading: Text(
-          'AA',
-          style: MeiloType.style(
-            size: 18,
-            weight: FontWeight.w600,
-            color: skin.accentFor(dark),
-            tracking: tracking,
-          ),
-        ),
-        title: '界面字间距',
-        trailing: Text(
-          // 源码 "%1$.1f sp"：绝对值带一位小数，不带单位会被当成倍率。
-          '${skin.letterSpacing.toStringAsFixed(1)} sp',
-          style: MeiloType.body(tracking).copyWith(color: MeiloSkin.sub(dark)),
-        ),
-        footer: Transform.translate(
-          // 源码 GlasmioSlider 整体下移 6dp，与上面的标题拉开呼吸。
-          offset: const Offset(0, 6),
-          child: IosSlider(
-            value: skin.letterSpacing,
-            max: MeiloType.maxTracking,
-            step: _trackingStep,
-            onChanged: skin.setLetterSpacing,
-          ),
-        ),
-      ),
     ],
   );
 
-  /// 液体主题切换与同步音效区块：提供一键快速切换、默认关闭的同步音效开关、
-  /// 音量调节与简短试听，以及可操作预览页入口。
-  Widget _liquidCard(
+  /// 细节与切换动效：文字疏密、一键深浅切换、水波纹过渡与同步音效。
+  Widget _detailsAndMotionCard(
     bool dark,
     double tracking,
     SkinController skin,
@@ -757,10 +761,40 @@ class _AppearancePageState extends State<AppearancePage> {
     final Color accent = skin.accentFor(dark);
     return IosPlainList(
       children: [
+        // a) 文字间距（从原 _themeCard 搬来，放在本节顶部）。
+        IosListRow(
+          leading: Text(
+            'AA',
+            style: MeiloType.style(
+              size: 18,
+              weight: FontWeight.w600,
+              color: skin.accentFor(dark),
+              tracking: tracking,
+            ),
+          ),
+          title: '文字间距',
+          subtitle: '调整界面文字的疏密程度',
+          trailing: Text(
+            skin.letterSpacing == 0
+                ? '默认'
+                : '+${skin.letterSpacing.toStringAsFixed(1)}',
+            style: MeiloType.body(tracking).copyWith(color: MeiloSkin.sub(dark)),
+          ),
+          footer: Transform.translate(
+            offset: const Offset(0, 6),
+            child: IosSlider(
+              value: skin.letterSpacing,
+              max: MeiloType.maxTracking,
+              step: _trackingStep,
+              onChanged: skin.setLetterSpacing,
+            ),
+          ),
+        ),
+        // b) 立即切换深浅（原「浅色 / 深色切换」）。
         IosListRow(
           leading: IosGlyph(AppIcons.theme),
-          title: '浅色 / 深色切换',
-          subtitle: '从按钮下方液体流出完成主题过渡。',
+          title: '立即切换深浅',
+          subtitle: '触发水波纹过渡效果并切换浅色或深色模式',
           trailing: KeyedSubtree(
             key: _quickToggleKey,
             child: IosRowAction(
@@ -790,8 +824,8 @@ class _AppearancePageState extends State<AppearancePage> {
           leading: IosGlyph(
             skin.liquidSound ? AppIcons.volumeUp : AppIcons.volumeOff,
           ),
-          title: '液体切换音效',
-          subtitle: '默认关闭；开启后随流出、水花、上涨与收尾同步发声。',
+          title: '切屏水波纹音效',
+          subtitle: '切换深浅模式时播放轻柔水声，默认关闭',
           onTap: () {
             HapticFeedback.selectionClick();
             skin.setLiquidSound(!skin.liquidSound);
@@ -811,7 +845,7 @@ class _AppearancePageState extends State<AppearancePage> {
             ignoring: !skin.liquidSound,
             child: IosListRow(
               leading: IosGlyph(AppIcons.volumeDown),
-              title: '切换音效音量',
+              title: '切屏音效音量',
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -855,8 +889,8 @@ class _AppearancePageState extends State<AppearancePage> {
         ),
         IosListRow(
           leading: IosGlyph(AppIcons.glass),
-          title: '液体切换预览',
-          subtitle: '可操作示例、滚动对齐、图表与双音色试听。',
+          title: '体验切换效果',
+          subtitle: '进入演示页查看水波纹动效与双音色试听',
           onTap: () {
             HapticFeedback.selectionClick();
             Navigator.of(context).push(
@@ -909,8 +943,10 @@ class _AppearancePageState extends State<AppearancePage> {
           onTap: () => _applyScene(scene, skin),
           builder: (context, pressed) => AnimatedContainer(
             duration: Motion.fast,
-            height: 108,
-            padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
+            // 112dp：顶图标行 17 + 间距 6 + 标题 2 行 ≈ 28 + 间距 4 + 副标
+            // 2 行 ≈ 28，加上下 9dp 内距仍留有余量，320dp 窄屏不溢出。
+            height: 112,
+            padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
             decoration: BoxDecoration(
               color: active
                   ? accent.withValues(alpha: dark ? 0.22 : 0.13)
@@ -932,7 +968,7 @@ class _AppearancePageState extends State<AppearancePage> {
                   children: <Widget>[
                     Icon(
                       scene.icon,
-                      size: 17,
+                      size: 16,
                       color: active ? accent : MeiloSkin.sub(dark),
                     ),
                     const Spacer(),
@@ -942,24 +978,26 @@ class _AppearancePageState extends State<AppearancePage> {
                       const SizedBox(width: 13),
                   ],
                 ),
-                const SizedBox(height: 7),
+                const SizedBox(height: 5),
                 Text(
                   scene.title,
-                  maxLines: 2,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: MeiloType.footnote(tracking).copyWith(
                     fontWeight: FontWeight.w600,
-                    height: 1.15,
+                    height: 1.2,
                     color: MeiloSkin.text(dark),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(height: 3),
                 Text(
                   scene.subtitle,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: MeiloType.caption1(tracking)
-                      .copyWith(color: MeiloSkin.sub(dark)),
+                  style: MeiloType.caption1(tracking).copyWith(
+                    color: MeiloSkin.sub(dark),
+                    height: 1.25,
+                  ),
                 ),
               ],
             ),
@@ -1311,8 +1349,8 @@ class _AppearancePageState extends State<AppearancePage> {
         IosListRow(
           key: const ValueKey<String>('appearance-glass-refraction'),
           leading: IosGlyph(AppIcons.sparkle),
-          title: '折射强度',
-          subtitle: '越大透镜越厚、边缘色散越明显；0% 为无折射',
+          title: '玻璃立体光泽',
+          subtitle: '越高边缘光感越明显，0% 为纯平雾面',
           // 行尾读数给一个宽度上限并允许淡出：320dp 窄屏 + 2x 字号下，
           // 一个「100%」也撑不出 IosListRow 那一行（百分号是唯一的横向
           // 富余，宁可它淡出，也不要整行被顶出屏幕）。
@@ -1345,8 +1383,8 @@ class _AppearancePageState extends State<AppearancePage> {
         IosListRow(
           key: const ValueKey<String>('appearance-glass-transparency'),
           leading: IosGlyph(AppIcons.blur),
-          title: '透明度',
-          subtitle: '越大越清透，越小越厚实',
+          title: '玻璃通透度',
+          subtitle: '越高越透出背景，越低越厚实护眼',
           trailing: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 64),
             child: Text(
@@ -1371,11 +1409,28 @@ class _AppearancePageState extends State<AppearancePage> {
             ),
           ),
         ),
+        // c) 播放页进度条高透玻璃（从 _interfaceCard 搬来，保持原逻辑）。
+        IosListRow(
+          key: const ValueKey<String>('appearance-liquid-glass-row'),
+          leading: IosGlyph(AppIcons.glass),
+          title: '播放页进度条高透玻璃',
+          subtitle: '开启后播放页进度条与音量条使用清透玻璃质感',
+          onTap: () {
+            HapticFeedback.selectionClick();
+            _setHiTrans(!_hiTransOn);
+          },
+          trailing: ExcludeSemantics(
+            child: IgnorePointer(
+              child: IosSwitch(value: _hiTransOn, onChanged: _setHiTrans),
+            ),
+          ),
+        ),
+        // d) 滑动时自动收起底栏。
         IosListRow(
           key: const ValueKey<String>('appearance-dock-auto-collapse'),
           leading: IosGlyph(AppIcons.dock),
-          title: '底栏滑动自动收起',
-          subtitle: '列表下翻时自动把底栏收起并与播放条合并，关闭可减少形变开销',
+          title: '滑动时自动收起底栏',
+          subtitle: '向下滑动列表时自动收拢底栏，视野更开阔',
           onTap: () => toggleDock(
             () => skin.setDockAutoCollapse(!skin.dockAutoCollapse),
           ),
@@ -1391,8 +1446,8 @@ class _AppearancePageState extends State<AppearancePage> {
         IosListRow(
           key: const ValueKey<String>('appearance-dock-labels'),
           leading: IosGlyph(AppIcons.tune),
-          title: '显示底栏文字标签',
-          subtitle: '关闭后底栏仅显示图标，视觉更极简',
+          title: '显示底栏文字',
+          subtitle: '关闭后仅保留图标，界面更简洁',
           onTap: () =>
               toggleDock(() => skin.setShowDockLabels(!skin.showDockLabels)),
           trailing: ExcludeSemantics(
@@ -1408,48 +1463,6 @@ class _AppearancePageState extends State<AppearancePage> {
     );
   }
 
-  Widget _interfaceCard(
-    bool dark,
-    double tracking,
-    SkinController skin,
-  ) => IosPlainList(
-    children: [
-      // 液态玻璃总开关：管播放页滑槽那一层。底栏 / 迷你条现在永远走液态
-      // 玻璃，「折射与色散」那个重复子开关已随 Issue #7 移除 —— 折射强度
-      // 直接由上面「底部导航栏与播放条」里的滑块连续调节。
-      IosListRow(
-        key: const ValueKey<String>('appearance-liquid-glass-row'),
-        leading: IosGlyph(AppIcons.glass),
-        title: '液态玻璃',
-        subtitle: '播放页滑槽的玻璃；底栏与播放条始终使用液态玻璃。',
-        onTap: () {
-          HapticFeedback.selectionClick();
-          _setHiTrans(!_hiTransOn);
-        },
-        trailing: ExcludeSemantics(
-          child: IgnorePointer(
-            child: IosSwitch(value: _hiTransOn, onChanged: _setHiTrans),
-          ),
-        ),
-      ),
-      // 播放页那层 mesh 流体背景的静止开关（源码 MeshStaticModeKey）。
-      IosListRow(
-        leading: IosGlyph(AppIcons.equalizer),
-        title: '动态背景静止模式',
-        subtitle: '开着就不转，省电也不晃眼。',
-        onTap: () {
-          HapticFeedback.selectionClick();
-          _setMeshStatic(!_meshStaticOn);
-        },
-        trailing: ExcludeSemantics(
-          child: IgnorePointer(
-            child: IosSwitch(value: _meshStaticOn, onChanged: _setMeshStatic),
-          ),
-        ),
-      ),
-    ],
-  );
-
   /// 播放页设置：与全局主题彻底分开，只控制播放页自己的背景。
   Widget _playerCard(bool dark, double tracking, SkinController skin) =>
       IosPlainList(
@@ -1457,7 +1470,7 @@ class _AppearancePageState extends State<AppearancePage> {
           IosListRow(
             leading: IosGlyph(AppIcons.playback),
             title: '播放页背景',
-            subtitle: '仅作用于播放页，与全局主题完全分开',
+            subtitle: '独立控制播放页底图，不影响其他页面',
             trailing: IosPopUpButton<PlayerBackground>(
               options: const [
                 PlayerBackground.cover,
@@ -1473,14 +1486,28 @@ class _AppearancePageState extends State<AppearancePage> {
               },
             ),
           ),
-          // 封面环境光从设置页搬进来：它和下面几条一样是「播放页长什么样」
-          // 的视觉开关，分散在两页只会让人来回找。四条按「背景 → 光 → 动效 →
-          // 全屏」从大到小排，与播放页里的层级一致。
+          // 静态背景（从 _interfaceCard 搬来，紧跟播放页背景，保持原逻辑）。
+          IosListRow(
+            key: const ValueKey<String>('appearance-mesh-static'),
+            leading: IosGlyph(AppIcons.equalizer),
+            title: '静态背景（省电）',
+            subtitle: '暂停流光背景流动，更省电且不晃眼',
+            onTap: () {
+              HapticFeedback.selectionClick();
+              _setMeshStatic(!_meshStaticOn);
+            },
+            trailing: ExcludeSemantics(
+              child: IgnorePointer(
+                child: IosSwitch(value: _meshStaticOn, onChanged: _setMeshStatic),
+              ),
+            ),
+          ),
+          // 封面边缘光晕（原「封面环境光」）。
           IosListRow(
             key: const ValueKey<String>('appearance-ambient-breath'),
             leading: IosGlyph(AppIcons.blur),
-            title: '封面环境光',
-            subtitle: '封面取色在播放页边缘缓慢呼吸，关掉更省电',
+            title: '封面边缘光晕',
+            subtitle: '播放页四周呈现柔和的封面色光晕，关闭更省电',
             onTap: () {
               HapticFeedback.selectionClick();
               _setAmbient(!_ambientOn);
@@ -1495,7 +1522,7 @@ class _AppearancePageState extends State<AppearancePage> {
             key: const ValueKey<String>('appearance-animated-art'),
             leading: IosGlyph(AppIcons.sparkle),
             title: '动态封面',
-            subtitle: '关闭后专辑、歌手与全屏播放页封面保持静止，更省电',
+            subtitle: '专辑、歌手与播放页封面缓慢呼吸，关闭更省电',
             onTap: () {
               HapticFeedback.selectionClick();
               skin.setAnimatedArt(!skin.animatedArt);
@@ -1512,8 +1539,8 @@ class _AppearancePageState extends State<AppearancePage> {
           IosListRow(
             key: const ValueKey<String>('appearance-full-bleed-cover'),
             leading: IosGlyph(AppIcons.image),
-            title: '全屏封面',
-            subtitle: '播放页顶部铺满 3:4 动态封面并融入背景',
+            title: '全屏大封面',
+            subtitle: '播放页顶部铺满 3:4 封面并与背景自然融合',
             onTap: () {
               HapticFeedback.selectionClick();
               skin.setFullBleedCover(!skin.fullBleedCover);
@@ -1530,7 +1557,10 @@ class _AppearancePageState extends State<AppearancePage> {
         ],
       );
 
-  Widget _resetCard(bool dark, double tracking, SkinController skin) =>
+  Widget _resetCard(bool dark, double tracking, SkinController skin) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
       IosPlainList(
         children: [
           Semantics(
@@ -1555,7 +1585,7 @@ class _AppearancePageState extends State<AppearancePage> {
                 alignment: Alignment.center,
                 color: pressed ? MeiloSkin.segmentTrack(dark) : _transparent,
                 child: Text(
-                  '恢复默认',
+                  '恢复外观默认设置',
                   style: MeiloType.body(tracking).copyWith(
                     fontWeight: FontWeight.w600,
                     color: MeiloSkin.destructive(dark),
@@ -1565,7 +1595,12 @@ class _AppearancePageState extends State<AppearancePage> {
             ),
           ),
         ],
-      );
+      ),
+      const IosFooterText(
+        '仅重置外观、材质与动效，不影响账号、歌单与播放设置。',
+      ),
+    ],
+  );
 
   /// 配色主题预览块：每格是一张「纸面缩略图 + 强调点」，选中的加粗描边。
   /// 深色模式下看的是 elevated 一档，避免整格糊进深色卡。

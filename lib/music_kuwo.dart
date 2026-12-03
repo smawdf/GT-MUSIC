@@ -3,7 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'music_feed.dart';
+import 'music_lyrics.dart';
 import 'music_platform.dart';
+
+/// 酷我官方歌词进程内缓存（musicId → Lrc）。
+final Map<String, Lrc> _kuwoLyricCache = <String, Lrc>{};
 
 /// 酷我的歌单 / 专辑详情（匿名，实测 2026-11-04）。
 ///
@@ -35,6 +39,32 @@ class KuwoMusicClient implements MusicClient {
   @override
   Future<List<MusicSong>> songs(MusicPlaylist playlist) =>
       songsPage(playlist, offset: 0, limit: 1000);
+
+  /// 酷我官方歌词：`m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=<id>`（匿名可用）。
+  Future<Lrc> lyric(String musicId) async {
+    final id = musicId.trim();
+    if (id.isEmpty) return Lrc.empty;
+    final cached = _kuwoLyricCache[id];
+    if (cached != null) return cached;
+    final uri = Uri.parse(
+      'https://m.kuwo.cn/newh5/singles/songinfoandlrc'
+      '?musicId=$id&httpsStatus=1',
+    );
+    final req = await _client.getUrl(uri).timeout(timeout);
+    req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
+    req.headers.set(HttpHeaders.refererHeader, 'https://m.kuwo.cn/');
+    final resp = await req.close().timeout(timeout);
+    final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+    if (resp.statusCode != HttpStatus.ok) return Lrc.empty;
+    final lrc = LyricParser.normalize(parseKuwoLrcBody(body));
+    if (lrc.isNotEmpty) {
+      if (_kuwoLyricCache.length >= 128) {
+        _kuwoLyricCache.remove(_kuwoLyricCache.keys.first);
+      }
+      _kuwoLyricCache[id] = lrc;
+    }
+    return lrc;
+  }
 
   @override
   /// [order] 只为统一艺术家页的调用口径；酷我没有可靠的发行时间排序参数，
@@ -335,6 +365,31 @@ Object? _decodeJs(String body) {
       return null;
     }
   }
+}
+
+/// 解析酷我 `songinfoandlrc` 返回的 `data.lrclist[]`：每条是
+/// `{"lineLyric": "...", "time": "12.34"}`（秒浮点）。
+Lrc parseKuwoLrcBody(String body) {
+  final root = _mapOf(_decode(body));
+  final data = _mapOf(root?['data']);
+  final list = data?['lrclist'];
+  if (list is! List || list.isEmpty) return Lrc.empty;
+  final lines = <LyricLine>[];
+  for (final item in list) {
+    final m = _mapOf(item);
+    if (m == null) continue;
+    final text = _strOf(m['lineLyric']);
+    if (text.isEmpty || LyricParser.isCreditLine(text)) continue;
+    final sec = double.tryParse(_strOf(m['time']));
+    if (sec == null || sec < 0 || !sec.isFinite) continue;
+    lines.add(
+      LyricLine(
+        at: Duration(milliseconds: (sec * 1000).round()),
+        text: text,
+      ),
+    );
+  }
+  return Lrc.fromLines(lines);
 }
 
 Map<String, Object?>? _mapOf(Object? v) {

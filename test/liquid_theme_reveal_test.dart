@@ -937,19 +937,26 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(skin.liquidSound, isFalse);
-      // 滚到「液体切换与音效」那一段再点，而不是按固定像素硬拖 ——
+      // 滚到「细节与切换动效」那一段再点，而不是按固定像素硬拖 ——
       // 版块顺序调过之后，写死的位移会把目标要么拖过头、要么停在顶栏底下。
       final Finder scrollable = find.byType(Scrollable).first;
-      final Finder soundRow = find.text('液体切换音效');
+      final Finder soundRow = find.text('切屏水波纹音效');
       await tester.scrollUntilVisible(soundRow, 200, scrollable: scrollable);
       await tester.pumpAndSettle();
       expect(soundRow, findsOneWidget);
+      await Scrollable.ensureVisible(tester.element(soundRow), alignment: 0.5);
+      await tester.pumpAndSettle();
       await tester.tap(soundRow);
       await tester.pumpAndSettle();
       expect(skin.liquidSound, isTrue);
 
-      final Finder previewRow = find.text('液体切换预览');
+      final Finder previewRow = find.text('体验切换效果');
       await tester.scrollUntilVisible(previewRow, 200, scrollable: scrollable);
+      await tester.pumpAndSettle();
+      await Scrollable.ensureVisible(
+        tester.element(previewRow),
+        alignment: 0.5,
+      );
       await tester.pumpAndSettle();
       await tester.tap(previewRow);
       await tester.pumpAndSettle();

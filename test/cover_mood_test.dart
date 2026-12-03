@@ -43,4 +43,56 @@ void main() {
     expect(chroma, lessThan(6));
     MeiloSkin.vividCover = false;
   });
+
+  test('浅色模式下鲜艳档画布彩度也明显高于低调档，且卡片更亮形成层次', () {
+    final preset = coverPreset(const Color(0xFF0A84FF));
+    MeiloSkin.vividCover = false;
+    final calmSurfaces = MeiloSkin.surfacesOf(preset, false);
+    MeiloSkin.vividCover = true;
+    final vividSurfaces = MeiloSkin.surfacesOf(preset, false);
+    final cCalm = Hct.fromInt(calmSurfaces.page.toARGB32()).chroma;
+    final cVivid = Hct.fromInt(vividSurfaces.page.toARGB32()).chroma;
+    expect(cVivid, greaterThan(cCalm));
+    expect(
+      Hct.fromInt(vividSurfaces.card.toARGB32()).tone,
+      greaterThan(Hct.fromInt(vividSurfaces.page.toARGB32()).tone),
+    );
+    MeiloSkin.vividCover = false;
+  });
+
+  test('双色封面渐变产出 3 段过渡色，且 activeCoverSeed2 写入会触发 kCoverSeed2 通知', () {
+    var notified = 0;
+    void onSeed2() => notified++;
+    kCoverSeed2.addListener(onSeed2);
+    addTearDown(() {
+      kCoverSeed2.removeListener(onSeed2);
+      kCoverSeed2.value = null;
+      MeiloSkin.activePreset = kThemePresets.first;
+      MeiloSkin.activeStyle = ThemeStyle.solid;
+      MeiloSkin.vividCover = false;
+    });
+
+    MeiloSkin.activeCoverSeed2 = const Color(0xFF0A84FF);
+    expect(notified, 1);
+    MeiloSkin.activeStyle = ThemeStyle.gradient;
+    MeiloSkin.vividCover = true;
+    MeiloSkin.activePreset = coverPreset(
+      const Color(0xFFFF375F),
+      seed2: MeiloSkin.activeCoverSeed2,
+    );
+    final grad = MeiloSkin.pageGradient(true);
+    expect(grad.colors.length, 3);
+    expect(grad.stops, const <double>[0.0, 0.48, 1.0]);
+  });
+
+  test('SkinController.accentFor 在动态主题 / 封面取色开启时跟随 kCoverSeed', () {
+    addTearDown(() => kCoverSeed.value = null);
+    final skin = SkinController(dynamicTheme: true);
+    kCoverSeed.value = const Color(0xFF0A84FF);
+    final dynamicAccent = skin.accentFor(false);
+    expect(Hct.fromInt(dynamicAccent.toARGB32()).chroma, greaterThan(20));
+
+    final fixedSkin = SkinController(dynamicTheme: false);
+    expect(fixedSkin.accentFor(false), MeiloSkin.accentDefault);
+  });
 }

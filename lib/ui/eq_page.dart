@@ -141,12 +141,12 @@ class _EqPageState extends State<EqPage> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            KeyedSubtree(
-              key: const ValueKey<String>('eq-master-switch'),
-              child: IosPlainList(
-                dark: dark,
-                children: [
-                  IosListRow(
+            IosPlainList(
+              dark: dark,
+              children: [
+                KeyedSubtree(
+                  key: const ValueKey<String>('eq-master-switch'),
+                  child: IosListRow(
                     leading: IosGlyph(AppIcons.equalizer),
                     title: '启用均衡器',
                     subtitle: enabled ? '当前：${preset.label}' : '已关闭，打开后恢复上次预设',
@@ -163,11 +163,31 @@ class _EqPageState extends State<EqPage> {
                       ),
                     ),
                   ),
-                ],
-              ),
+                ),
+                KeyedSubtree(
+                  key: const ValueKey<String>('settings-sound-check-switch'),
+                  child: IosListRow(
+                    leading: IosGlyph(AppIcons.volumeUp),
+                    title: '音量平衡',
+                    subtitle: '自动平衡不同歌曲与音源的响度差异',
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      widget.state.markSoundCheck(!widget.state.soundCheck);
+                    },
+                    trailing: ExcludeSemantics(
+                      child: IgnorePointer(
+                        child: IosSwitch(
+                          value: widget.state.soundCheck,
+                          onChanged: widget.state.markSoundCheck,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: MeiloSkin.gapCard),
-            const _EqSectionTitle('5 段频响调节'),
+            const _EqSectionTitle('5 段均衡调节'),
             KeyedSubtree(
               key: const ValueKey<String>('eq-curve-card'),
               child: _EqNumberAxisConsole(
@@ -217,11 +237,9 @@ class _EqPageState extends State<EqPage> {
               '「重置平坦」回到关闭。',
             ),
             // 音量平衡（Sound Check）与均衡器是两套独立的音效：前者按曲目响度
-            // 做归一化，后者改频响。说明留在这一页底部，用户不必猜「为什么这里
-            // 没有响度开关」。
+            // 做归一化，后者改各频段音色，两者开关都在本页顶部。
             const IosFooterText(
-              '音量平衡（Sound Check）与均衡器相互独立：它按每首歌的响度自动'
-              '归一，在「设置 → 播放与歌词 → 音效与均衡」里开关。',
+              '音量平衡与均衡器相互独立：音量平衡负责拉齐不同歌曲的响度，均衡器负责调节各频段音色。',
             ),
           ],
         );

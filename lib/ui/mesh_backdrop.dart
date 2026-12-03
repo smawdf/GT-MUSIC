@@ -746,23 +746,26 @@ class AmbientSoftPainter {
 
     if (colors.isEmpty) return;
     final short = size.shortestSide;
+    // 与 ambient_flow.frag 同口径：time 默认按 flowSpeed=0.25 累加，×4 还原为秒。
+    final t = time * 4.0;
     for (var i = 0; i < colors.length && i < anchors.length; i++) {
       final a = anchors[i];
-      // 慢速漂移：0.03 的幅度、不同相位，像云在呼吸一样挪一点点。
-      final driftX = 0.03 * math.sin(time * 0.21 + i * 1.7);
-      final driftY = 0.03 * math.cos(time * 0.17 + i * 2.3);
+      // 柔和的轨道漂移 + 轻微半径呼吸：与主 GLSL 流体保持同节奏。
+      final driftX = 0.11 * math.sin(t * 0.24 + i * 1.7);
+      final driftY = 0.11 * math.cos(t * 0.19 + i * 2.3);
       final center = Offset(
         (a[0] + driftX) * size.width,
         (a[1] + driftY) * size.height,
       );
-      final radius = short * (0.46 + 0.07 * (i % 3));
+      final pulse = 1.0 + 0.08 * math.sin(t * 0.27 + i * 1.1);
+      final radius = short * (0.48 + 0.08 * (i % 3)) * pulse;
       final color = _scale(colors[i], base);
       final shader = ui.Gradient.radial(
         center,
         radius,
         <Color>[
-          color.withValues(alpha: 0.52),
-          color.withValues(alpha: 0.20),
+          color.withValues(alpha: 0.56),
+          color.withValues(alpha: 0.22),
           color.withValues(alpha: 0.0),
         ],
         const <double>[0.0, 0.55, 1.0],

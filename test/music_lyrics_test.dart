@@ -312,4 +312,55 @@ void main() {
       expect(lrc.isEmpty, isTrue);
     });
   });
+
+  group('KRC / YRC 内置 offset 与时间轴对齐校验', () {
+    test('parseKrc 解析文本内置 [offset:-500] 并同时平移行与词', () {
+      final lrc = LyricParser.parseKrc(
+        '[id:\$00000000]\n'
+        '[offset:-500]\n'
+        '[2000,1500]<0,500,0>你<500,500,0>好',
+      );
+      expect(lrc.lines.single.at, const Duration(milliseconds: 1500));
+      expect(
+        lrc.lines.single.words.first.at,
+        const Duration(milliseconds: 1500),
+      );
+      expect(
+        lrc.lines.single.words.last.at,
+        const Duration(milliseconds: 2000),
+      );
+    });
+
+    test('parseYrc 解析文本内置 [offset:300] 并同时平移行与词', () {
+      final lrc = LyricParser.parseYrc(
+        '[offset:300]\n'
+        '[1000,2000](1000,500,0)你(1500,500,0)好',
+      );
+      expect(lrc.lines.single.at, const Duration(milliseconds: 1300));
+      expect(
+        lrc.lines.single.words.last.at,
+        const Duration(milliseconds: 1800),
+      );
+    });
+
+    test('alignsInTime 放行同版时间轴、拦截前奏错位 3 秒的异版', () {
+      final ref = LyricParser.parse(
+        '[00:10.00]第一句\n[00:15.00]第二句\n[00:20.00]第三句\n[00:25.00]第四句',
+      );
+      final aligned = LyricParser.parseYrc(
+        '[10150,2000](10150,500,0)第一句\n'
+        '[15200,2000](15200,500,0)第二句\n'
+        '[19900,2000](19900,500,0)第三句\n'
+        '[25100,2000](25100,500,0)第四句',
+      );
+      final shifted = LyricParser.parseYrc(
+        '[13000,2000](13000,500,0)第一句\n'
+        '[18000,2000](18000,500,0)第二句\n'
+        '[23000,2000](23000,500,0)第三句\n'
+        '[28000,2000](28000,500,0)第四句',
+      );
+      expect(LyricParser.alignsInTime(aligned, ref), isTrue);
+      expect(LyricParser.alignsInTime(shifted, ref), isFalse);
+    });
+  });
 }

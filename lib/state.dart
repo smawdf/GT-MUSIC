@@ -54,6 +54,28 @@ class AppState extends ChangeNotifier {
   /// （Issue #6）。零传参共享，谁都不必再往下一层层背一个控制器。
   final ActiveLyricController activeLyrics = ActiveLyricController();
 
+  /// 跨平台换源后实际正在播放的曲目 rid（例如原曲是网易云，智能换源切到了
+  /// QQ 的 `qq:...` 或酷狗的 `kg:...`）。空串表示仍在原平台播放。
+  /// 歌词控制器优先按此 rid 走实际播放平台的官方歌词，避免跨平台母带前奏差。
+  String activePlaybackRid = '';
+
+  /// 当前音频是否正在缓冲/装载：缓冲期间冻住歌词切行定时器与逐字时钟，
+  /// 防止声音卡住时歌词独自往前跑偏。
+  bool buffering = false;
+
+  void markActivePlaybackRid(String rid) {
+    final next = rid.trim();
+    if (activePlaybackRid == next) return;
+    activePlaybackRid = next;
+    _syncActiveLyrics();
+  }
+
+  void markBuffering(bool v) {
+    if (buffering == v) return;
+    buffering = v;
+    activeLyrics.setBuffering(v);
+  }
+
   @override
   void dispose() {
     activeLyrics.dispose();
@@ -78,8 +100,11 @@ class AppState extends ChangeNotifier {
       final total = (book?.total ?? 0) > 0
           ? book!.total
           : (book?.episodes.length ?? 0);
+      final effectiveRid = activePlaybackRid.isNotEmpty
+          ? activePlaybackRid
+          : (ep?.rid ?? '');
       activeLyrics.bindTrack(
-        rid: ep?.rid ?? '',
+        rid: effectiveRid,
         // 多回目（B 站分 P / 有声书）按这一集的标题查词；单集歌沿用书名。
         title: total > 1 && epTitle.isNotEmpty
             ? epTitle
@@ -96,6 +121,7 @@ class AppState extends ChangeNotifier {
       activeLyrics.setSimplified(lyricSimplified);
       activeLyrics.setOffsetMs(effectiveLyricOffsetMs(ep?.rid ?? ''));
     }
+    activeLyrics.setBuffering(buffering);
     activeLyrics.setPlaying(playing);
     activeLyrics.setPosition(position);
   }
@@ -658,6 +684,8 @@ class AppState extends ChangeNotifier {
     _ensureWholeBookQueue(id, ep);
     bookId = id;
     epIndex = ep;
+    activePlaybackRid = '';
+    buffering = false;
     _writePosition(Duration.zero);
     duration = Duration.zero;
     touchHistory();
@@ -672,6 +700,8 @@ class AppState extends ChangeNotifier {
     // 折成单条之后同样要补回整本。
     _ensureWholeBookQueue(bookId, index);
     epIndex = index;
+    activePlaybackRid = '';
+    buffering = false;
     _writePosition(Duration.zero);
     duration = Duration.zero;
     touchHistory();
@@ -711,6 +741,8 @@ class AppState extends ChangeNotifier {
     _playbackModifiedByUser = true;
     bookId = item.bookId;
     epIndex = item.epIndex;
+    activePlaybackRid = '';
+    buffering = false;
     _writePosition(Duration.zero);
     duration = Duration.zero;
     touchHistory();

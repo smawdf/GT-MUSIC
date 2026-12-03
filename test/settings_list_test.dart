@@ -57,7 +57,7 @@ void main() {
 
       expect(find.byType(IosGroupedCard), findsNothing);
       expect(find.byType(IosPlainList), findsWidgets);
-      expect(find.text('播放与歌词'), findsOneWidget);
+      expect(find.text('播放与音质'), findsOneWidget);
       expect(find.text('设置'), findsOneWidget);
     });
 
@@ -66,14 +66,14 @@ void main() {
 
       final list = find.byType(IosPlainList).first;
       final listLeft = tester.getTopLeft(list).dx;
-      final rowLeft = tester.getTopLeft(find.text('播放与歌词').first).dx;
+      final rowLeft = tester.getTopLeft(find.text('播放与音质').first).dx;
       expect(rowLeft - listLeft, closeTo(54, 0.01));
     });
 
     testWidgets('二级页同样是列表', (tester) async {
       final key = await pumpSettings(tester);
 
-      await tester.tap(find.text('播放与歌词'));
+      await tester.tap(find.text('播放与音质'));
       await tester.pumpAndSettle();
 
       expect(find.text('断点自动续听'), findsOneWidget);

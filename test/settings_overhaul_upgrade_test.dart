@@ -77,18 +77,29 @@ void main() {
 
   // ── ① 目录页 EQ 入口 + 旗舰均衡器页 ────────────────────────────────────
   group('均衡器', () {
-    testWidgets('目录页「应用」段直接有均衡器入口，点开就是 EqPage 与实时曲线', (tester) async {
+    testWidgets('目录页「听歌与播放」段直接有均衡器入口，点开就是 EqPage 与实时曲线', (tester) async {
       useTallSurface(tester);
       final state = AppState();
       await tester.pumpWidget(settingsHost(state: state));
       await tester.pumpAndSettle();
 
+      expect(find.text('听歌与播放'), findsOneWidget);
       final entry = find.byKey(
         const ValueKey<String>('settings-root-eq-entry'),
       );
       expect(entry, findsOneWidget);
-      expect(find.text('均衡器与音效'), findsOneWidget);
-      // 行尾直接报当前预设，不点进去也知道 EQ 现在是关着的。
+      expect(
+        find.descendant(of: entry, matching: find.text('均衡器与音效')),
+        findsOneWidget,
+      );
+      // 副标报音量平衡的开/关，行尾报当前预设，不点进去也知道 EQ 现在是关着的。
+      expect(
+        find.descendant(
+          of: entry,
+          matching: find.text('5 段均衡 · 音量平衡关'),
+        ),
+        findsOneWidget,
+      );
       expect(
         find.descendant(of: entry, matching: find.text('关闭')),
         findsOneWidget,
@@ -102,13 +113,19 @@ void main() {
         find.byKey(const ValueKey<String>('eq-master-switch')),
         findsOneWidget,
       );
+      // 音量平衡已收进 EqPage，不再藏在播放页里。
+      expect(
+        find.byKey(const ValueKey<String>('settings-sound-check-switch')),
+        findsOneWidget,
+      );
       expect(
         find.byKey(const ValueKey<String>('eq-curve-card')),
         findsOneWidget,
       );
       // 5 根竖向数轴推子一根不少（audio_eq_soundcheck_test 也锁着这个数）。
       expect(find.byType(EqBandFader), findsNWidgets(kEqBandCount));
-      expect(find.text('5 段频响调节'), findsOneWidget);
+      expect(find.text('5 段均衡调节'), findsOneWidget);
+      expect(find.text('5 段频响调节'), findsNothing);
     });
 
     testWidgets('主开关：关掉记住自定义 5 段，打开原样恢复；曲线卡两种状态都在', (tester) async {
@@ -230,6 +247,9 @@ void main() {
       );
       expect(refractionRow, findsOneWidget);
       expect(transparencyRow, findsOneWidget);
+      expect(find.text('玻璃立体光泽'), findsOneWidget);
+      expect(find.text('玻璃通透度'), findsOneWidget);
+      expect(find.text('静态背景（省电）'), findsOneWidget);
       // 磨砂 / 纯色三段与重复的布尔子开关都已移除（「纯色」仍出现在
       // 主题风格菜单里，所以按旧分段的 Key 判断，不做全页文字匹配）。
       expect(
@@ -243,18 +263,39 @@ void main() {
         findsOneWidget,
       );
 
-      // 自然层级：风格方案与两个滑块排在「液体切换与音效」之上。
+      // 五个分组顺序固定；玻璃滑块与高透玻璃行在「细节与切换动效」之前，
+      // 环境光晕/静态背景则收在「播放页视觉」里。
+      final colY = tester.getTopLeft(find.text('外观与配色')).dy;
+      final sceneY = tester.getTopLeft(find.text('一键质感方案')).dy;
+      final dockY = tester.getTopLeft(find.text('底部导航与玻璃质感')).dy;
+      final playerY = tester.getTopLeft(find.text('播放页视觉')).dy;
+      final detailY = tester.getTopLeft(find.text('细节与切换动效')).dy;
+      expect(colY, lessThan(sceneY));
+      expect(sceneY, lessThan(dockY));
+      expect(dockY, lessThan(playerY));
+      expect(playerY, lessThan(detailY));
       final sliderY = tester.getTopLeft(refractionRow).dy;
-      final sceneY = tester.getTopLeft(find.text('风格方案')).dy;
-      final liquidY = tester.getTopLeft(find.text('液体切换与音效')).dy;
-      expect(sceneY, lessThan(liquidY), reason: '风格方案该在液体切换之前');
-      expect(sliderY, lessThan(liquidY), reason: '底部导航栏该在液体切换之前');
+      final liquidY = tester.getTopLeft(
+        find.byKey(const ValueKey<String>('appearance-liquid-glass-row')),
+      ).dy;
+      expect(sliderY, lessThan(playerY), reason: '玻璃滑块该在播放页视觉之前');
+      expect(liquidY, lessThan(playerY), reason: '高透玻璃行该在播放页视觉之前');
+      final ambientY = tester.getTopLeft(
+        find.byKey(const ValueKey<String>('appearance-ambient-breath')),
+      ).dy;
+      final meshY = tester.getTopLeft(
+        find.byKey(const ValueKey<String>('appearance-mesh-static')),
+      ).dy;
+      expect(ambientY, greaterThan(playerY));
+      expect(ambientY, lessThan(detailY));
+      expect(meshY, greaterThan(playerY));
+      expect(meshY, lessThan(detailY));
 
-      // ① 清透水滴：高透明 + 轻折射 + 静止动效，且**不关**总开关。
+      // ① 轻盈省电：高透明 + 轻折射 + 静止动效，且**不关**总开关。
       state.markHiTransGlass(false);
       kGlassHiTrans = false;
       await tester.pumpAndSettle();
-      await tester.tap(find.text('清透水滴'));
+      await tester.tap(find.text('轻盈省电'));
       await tester.pumpAndSettle();
       expect(skin.glassRefraction, 0.18);
       expect(skin.glassTransparency, 0.88);
@@ -266,16 +307,16 @@ void main() {
         reason: '取消纯色后预设不该再关总开关，否则老用户升级后底栏没有玻璃',
       );
 
-      // ② 液态棱镜：高折射 + 适中通透 + 动态封面。
-      await tester.tap(find.text('液态棱镜'));
+      // ② 立体玻璃：高折射 + 适中通透 + 动态封面。
+      await tester.tap(find.text('立体玻璃'));
       await tester.pumpAndSettle();
       expect(skin.glassRefraction, 0.95);
       expect(skin.glassTransparency, 0.55);
       expect(skin.animatedArt, isTrue);
       expect(state.meshStatic, isFalse);
 
-      // ③ 均衡通透：回到默认 0.60 / 0.40。
-      await tester.tap(find.text('均衡通透'));
+      // ③ 均衡默认：回到默认 0.60 / 0.40。
+      await tester.tap(find.text('均衡默认'));
       await tester.pumpAndSettle();
       expect(skin.glassRefraction, kDefaultGlassRefraction);
       expect(skin.glassTransparency, kDefaultGlassTransparency);
@@ -326,82 +367,121 @@ void main() {
       await tester.pumpAndSettle();
       expect(skin.showDockLabels, isFalse);
 
-      // ⑥ 封面环境光开关写回 AppState。
+      // ⑥ 封面边缘光晕开关写回 AppState。
       expect(state.ambientBreath, isTrue);
-      await tester.tap(find.text('封面环境光'));
+      await tester.tap(find.text('封面边缘光晕'));
       await tester.pumpAndSettle();
       expect(state.ambientBreath, isFalse);
 
       await tester.pump(const Duration(seconds: 3));
     });
   });
-  // ── ③ 设置 → 外观与界面（去掉重名子行 + 内联材质三段） ──────────────────
-  group('设置 · 外观与界面', () {
-    testWidgets('不再出现重名子行，主题模式还在，液态玻璃只报摘要并可跳转外观页', (tester) async {
+  // ── ③ 设置 → 外观与主题（目录行一点直达 AppearancePage） ────────────────
+  group('设置 · 外观与主题', () {
+    testWidgets('目录行直接推 AppearancePage，没有四行桩子页，玻璃滑块在那边', (tester) async {
       useTallSurface(tester);
       final state = AppState();
+      final theme = ThemeController();
       final skin = SkinController(glassRefraction: 0.83, glassTransparency: 0.12);
       addTearDown(skin.dispose);
       final key = GlobalKey<SettingsViewState>();
 
       await tester.pumpWidget(
-        settingsHost(state: state, key: key, skin: skin),
+        settingsHost(state: state, key: key, skin: skin, themeController: theme),
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('外观与界面'));
-      await tester.pumpAndSettle();
-
-      // 这一层本身就是「外观与界面」：里面不该再有一个同名子行。
-      // 顶栏标题当然还叫这个名字，所以判据取「行标题」而不是「屏幕上有这串字」。
+      final entry = find.byKey(
+        const ValueKey<String>('settings-root-appearance-entry'),
+      );
+      expect(entry, findsOneWidget);
       expect(
-        find.byWidgetPredicate((w) => w is IosListRow && w.title == '外观与界面'),
-        findsNothing,
+        find.descendant(of: entry, matching: find.text('外观与主题')),
+        findsOneWidget,
       );
-      expect(find.text('高级外观与主题定制'), findsOneWidget);
-      // settings_shell_test 的既有契约：点进这一层就能看到主题模式。
-      expect(find.text('界面主题模式'), findsOneWidget);
-
-      // 内联三段控件已移除：只剩一行摘要，读到的是皮肤里的当前值。
+      // 行尾摘要报当前主题模式，用户不点进去也知道现在是浅/深/跟随系统。
+      expect(
+        find.descendant(of: entry, matching: find.textContaining('跟随系统')),
+        findsOneWidget,
+      );
+      // 旧版「外观与界面」那四行桩子页已彻底删掉。
+      expect(find.text('外观与界面'), findsNothing);
+      expect(find.text('高级外观与主题定制'), findsNothing);
+      expect(find.text('界面主题模式'), findsNothing);
       expect(
         find.byKey(const ValueKey<String>('settings-appearance-bar-material')),
         findsNothing,
       );
       expect(
         find.byKey(const ValueKey<String>('settings-appearance-glass-summary')),
-        findsOneWidget,
+        findsNothing,
       );
 
-      final summary = find.byKey(
-        const ValueKey<String>('settings-appearance-glass-summary'),
-      );
-      expect(summary, findsOneWidget);
-      expect(
-        find.descendant(of: summary, matching: find.text('液态玻璃')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: summary, matching: find.text('折射 83% · 透明 12%')),
-        findsOneWidget,
-      );
-      expect(find.text('封面环境光'), findsOneWidget);
-
-      // 点摘要行进入外观页（滑块在那里）。
-      await tester.tap(summary);
+      // 一次点击直达独立外观页：没有中间层，设置栈也没进入深层。
+      await tester.tap(entry);
       await tester.pumpAndSettle();
       expect(find.byType(AppearancePage), findsOneWidget);
+      expect(key.currentState!.hasDeepPage, isFalse);
       expect(
         find.byKey(const ValueKey<String>('appearance-glass-refraction')),
         findsOneWidget,
       );
+      expect(
+        find.byKey(const ValueKey<String>('appearance-glass-transparency')),
+        findsOneWidget,
+      );
+      // 旧桩子页里的四行都不该跟着出现。
+      expect(find.text('高级外观与主题定制'), findsNothing);
+      expect(find.text('界面主题模式'), findsNothing);
 
       await tester.pump(const Duration(seconds: 3));
     });
   });
 
-  // ── ④ 设置 → 播放与歌词（分组标题 + 三个新歌词项 + Wi-Fi 预加载） ────────
-  group('设置 · 播放与歌词', () {
-    testWidgets('五段小标题分组，歌词翻译/罗马音/偏移重置与仅在 Wi-Fi 预加载都在', (tester) async {
+  // ── ④ 设置 → 播放与音质 / 歌词显示（独立歌词页） ────────────────────────
+  group('设置 · 播放与音质 / 歌词显示', () {
+    testWidgets('播放页四段分组，EQ/音量平衡/Wi-Fi/歌词/暂停历史都已迁出', (tester) async {
+      useTallSurface(tester);
+      final state = AppState();
+      final key = GlobalKey<SettingsViewState>();
+
+      await tester.pumpWidget(settingsHost(state: state, key: key));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('播放与音质'));
+      await tester.pumpAndSettle();
+
+      for (final header in <String>[
+        '播放与切歌',
+        '输出与定时',
+        '音质与移动网络',
+        '有声内容',
+      ]) {
+        expect(find.text(header), findsOneWidget, reason: '缺了分组标题「$header」');
+      }
+      // 已经搬到别处的控件不能再出现在这里。
+      for (final k in <String>[
+        'eq-master-switch',
+        'settings-eq-entry',
+        'settings-sound-check-switch',
+        'settings-download-wifi-preload',
+        'settings-wifi-only-preload',
+        'settings-lyric-trans',
+        'settings-lyric-romaji',
+        'settings-lyric-simplified',
+        'settings-lyric-offset-reset',
+        'settings-pause-history',
+      ]) {
+        expect(find.byKey(ValueKey<String>(k)), findsNothing, reason: '$k 不该在播放页');
+      }
+      expect(find.text('仅在 Wi-Fi 下预加载'), findsNothing);
+      expect(find.text('显示歌词翻译'), findsNothing);
+      expect(find.text('暂停记录听歌历史'), findsNothing);
+
+      await tester.pump(const Duration(seconds: 3));
+    });
+
+    testWidgets('独立歌词页三段分组，翻译/罗马音/转简体/偏移重置都在并写回 state', (tester) async {
       useTallSurface(tester);
       final state = AppState();
       state.markLyricOffset(1200);
@@ -411,45 +491,22 @@ void main() {
       await tester.pumpWidget(settingsHost(state: state, key: key));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('播放与歌词'));
+      await tester.tap(find.text('歌词显示'));
       await tester.pumpAndSettle();
 
-      for (final header in <String>[
-        '音效与均衡',
-        '播放行为',
-        '歌词显示',
-        '音质与移动网络',
-        '定时与隐私',
-      ]) {
+      for (final header in <String>['样式与排版', '语言与辅助', '时间轴校准']) {
         expect(find.text(header), findsOneWidget, reason: '缺了分组标题「$header」');
       }
-
-      expect(
-        find.byKey(const ValueKey<String>('settings-lyric-trans')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey<String>('settings-lyric-romaji')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey<String>('settings-lyric-offset-reset')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey<String>('settings-wifi-only-preload')),
-        findsOneWidget,
-      );
-      // 既有键一个不少：省流、私密听歌、音效开关。
       for (final k in <String>[
-        'settings-sound-check-switch',
-        'settings-eq-entry',
-        'settings-cellular-saver',
-        'settings-cellular-quality',
-        'settings-pause-history',
+        'settings-lyric-trans',
+        'settings-lyric-romaji',
+        'settings-lyric-simplified',
+        'settings-lyric-offset-reset',
       ]) {
         expect(find.byKey(ValueKey<String>(k)), findsOneWidget, reason: '缺了 $k');
       }
+      // Wi-Fi 预加载不在这页。
+      expect(find.text('仅在 Wi-Fi 下预加载'), findsNothing);
 
       // 翻译默认开 → 点一下关掉，并写回 state。
       expect(state.showLyricTranslation, isTrue);
@@ -471,23 +528,17 @@ void main() {
       expect(state.lyricOffsetMs, 0);
       expect(state.lyricOffsetForRid('wy:1'), 0);
 
-      // Wi-Fi 预加载默认关 → 点一下开。
-      expect(state.wifiOnlyPreload, isFalse);
-      await tester.tap(find.text('仅在 Wi-Fi 下预加载'));
-      await tester.pumpAndSettle();
-      expect(state.wifiOnlyPreload, isTrue);
-
       await tester.pump(const Duration(seconds: 3));
     });
 
-    testWidgets('播放行为里「单曲」取代了听书味的「单回」', (tester) async {
+    testWidgets('播放页里「单曲」取代了听书味的「单回」', (tester) async {
       useTallSurface(tester);
       final state = AppState();
       final key = GlobalKey<SettingsViewState>();
       await tester.pumpWidget(settingsHost(state: state, key: key));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('播放与歌词'));
+      await tester.tap(find.text('播放与音质'));
       await tester.pumpAndSettle();
 
       expect(find.text('单曲'), findsOneWidget);
@@ -568,8 +619,8 @@ void main() {
     });
   });
 
-  // ── ⑥ 设置 → 数据与存储（文件备份 / 隐私镜像 / 恢复默认） ────────────────
-  group('设置 · 数据与存储', () {
+  // ── ⑥ 设置 → 数据与隐私（文件备份 / 隐私镜像 / 恢复默认） ────────────────
+  group('设置 · 数据与隐私', () {
     testWidgets('文件导出与文件导入入口都在，备份卡仍报剪贴板两条', (tester) async {
       useTallSurface(tester);
       final state = AppState();
@@ -578,7 +629,7 @@ void main() {
       await tester.pumpWidget(settingsHost(state: state, key: key));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('数据与存储'));
+      await tester.tap(find.text('数据与隐私'));
       await tester.pumpAndSettle();
 
       expect(find.byType(BackupCard), findsOneWidget);
@@ -615,7 +666,7 @@ void main() {
       await tester.pumpWidget(settingsHost(state: state, key: key));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('数据与存储'));
+      await tester.tap(find.text('数据与隐私'));
       await tester.pumpAndSettle();
 
       // 内容中性的说法：不再有「书架收藏 / 本次书库」。
@@ -660,7 +711,7 @@ void main() {
       await tester.pumpWidget(settingsHost(state: state, key: key));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('数据与存储'));
+      await tester.tap(find.text('数据与隐私'));
       await tester.pumpAndSettle();
 
       expect(state.pauseListeningHistory, isFalse);
@@ -683,7 +734,7 @@ void main() {
       await tester.pumpWidget(settingsHost(state: state, key: key));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('数据与存储'));
+      await tester.tap(find.text('数据与隐私'));
       await tester.pumpAndSettle();
 
       final resetRow = find.byKey(
@@ -716,8 +767,8 @@ void main() {
     });
   });
 
-  // ── ⑦ 设置 → 服务与支持（曲库口径） ─────────────────────────────────────
-  group('设置 · 服务与支持', () {
+  // ── ⑦ 设置 → 关于与更新（曲库口径） ─────────────────────────────────────
+  group('设置 · 关于与更新', () {
     testWidgets('信息板块报「曲库」，不再出现听书味的「书库」', (tester) async {
       useTallSurface(tester);
       final state = AppState();
@@ -726,7 +777,7 @@ void main() {
       await tester.pumpWidget(settingsHost(state: state, key: key));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('服务与支持'));
+      await tester.tap(find.text('关于与更新'));
       await tester.pumpAndSettle();
 
       expect(find.text('曲库'), findsOneWidget);

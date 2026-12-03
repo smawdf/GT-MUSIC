@@ -294,22 +294,28 @@ void main() {
       await pumpSettings(tester, state);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('播放与歌词'));
-      await tester.pumpAndSettle();
-
-      final switchKey = find.byKey(
-        const ValueKey<String>('settings-sound-check-switch'),
+      // 一级目录只有「均衡器与音效」入口，均衡器开关与音量平衡都在 EqPage 内。
+      final eqKey = find.byKey(
+        const ValueKey<String>('settings-root-eq-entry'),
       );
-      final eqKey = find.byKey(const ValueKey<String>('settings-eq-entry'));
-      expect(switchKey, findsOneWidget);
       expect(eqKey, findsOneWidget);
-      expect(find.text('关闭'), findsWidgets);
-
+      await Scrollable.ensureVisible(tester.element(eqKey), alignment: 0.5);
+      await tester.pumpAndSettle();
       await tester.tap(eqKey);
       await tester.pumpAndSettle();
+
       expect(find.byType(EqPage), findsOneWidget);
-      expect(find.text('均衡器'), findsWidgets);
-      expect(find.text('5 段频响调节'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('eq-master-switch')),
+        findsOneWidget,
+      );
+      expect(find.text('启用均衡器'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('settings-sound-check-switch')),
+        findsOneWidget,
+      );
+      expect(find.text('音量平衡'), findsOneWidget);
+      expect(find.text('5 段均衡调节'), findsOneWidget);
       expect(find.text('60 Hz'), findsOneWidget);
       expect(find.text('14 kHz'), findsOneWidget);
       // 5 根**竖向数轴推子**（不是横向 IosSlider）：曲线与推子同一套坐标系。
@@ -350,11 +356,20 @@ void main() {
       final state = AppState();
       await pumpSettings(tester, state);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('播放与歌词'));
-      await tester.pumpAndSettle();
 
       expect(state.soundCheck, isFalse);
+      // 音量平衡现在收在 EqPage 里，先点目录里的「均衡器与音效」进去。
+      final entry = find.byKey(
+        const ValueKey<String>('settings-root-eq-entry'),
+      );
+      await Scrollable.ensureVisible(tester.element(entry), alignment: 0.5);
+      await tester.pumpAndSettle();
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+
       final row = find.text('音量平衡');
+      await Scrollable.ensureVisible(tester.element(row), alignment: 0.5);
+      await tester.pumpAndSettle();
       await tester.tap(row);
       await tester.pumpAndSettle();
       expect(state.soundCheck, isTrue);

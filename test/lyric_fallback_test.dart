@@ -148,18 +148,20 @@ void main() {
     expect(server.hits, isEmpty);
   });
 
-  test('中文歌先问酷狗、拉丁先问 lrclib', () {
+  test('中文歌先问 QQ 与酷狗、拉丁先问 lrclib', () {
     final cjk = defaultLyricChain(const LyricQuery(title: '晴天'));
     final latin = defaultLyricChain(const LyricQuery(title: 'Blank Space'));
     expect(cjk.map((f) => f.name).toList(), <String>[
+      'qq',
       'kugou',
       'lunabeat',
       'lrclib',
     ]);
     expect(latin.map((f) => f.name).toList(), <String>[
       'lrclib',
-      'lunabeat',
+      'qq',
       'kugou',
+      'lunabeat',
     ]);
   });
 
@@ -411,11 +413,11 @@ void main() {
       expect(const LyricQuery(title: '晴天').hasCjk, isTrue);
     });
 
-    test('中文歌先问酷狗（国内源），拉丁歌先问 lrclib', () {
+    test('中文歌先问国内官方源（QQ），拉丁歌先问 lrclib', () {
       final cjk = defaultLyricChain(
         const LyricQuery(title: 'Hello', artist: '周杰伦'),
       );
-      expect(cjk.first.name, 'kugou');
+      expect(cjk.first.name, 'qq');
       final latin = defaultLyricChain(
         const LyricQuery(title: 'Hello', artist: 'Adele'),
       );

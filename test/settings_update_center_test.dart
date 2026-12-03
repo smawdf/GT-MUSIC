@@ -84,14 +84,16 @@ void main() {
     ),
   );
 
-  group('服务与支持 · 检查更新 / 更新日志', () {
+  group('关于与更新 · 检查更新 / 更新日志', () {
     testWidgets('两个新入口都在，原有版本 / 曲库 / 复制诊断信息一条不少', (tester) async {
       useTallSurface(tester);
       final state = AppState();
       await tester.pumpWidget(host(state));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('服务与支持'));
+      await tester.ensureVisible(find.text('关于与更新'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('关于与更新'));
       await tester.pumpAndSettle();
 
       expect(find.text('版本'), findsOneWidget);
@@ -111,7 +113,9 @@ void main() {
       await tester.pumpWidget(host(state));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('服务与支持'));
+      await tester.ensureVisible(find.text('关于与更新'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('关于与更新'));
       await tester.pumpAndSettle();
 
       // 检查之前行尾没有状态字（只剩披露箭头）。
@@ -160,7 +164,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('服务与支持'));
+      await tester.ensureVisible(find.text('关于与更新'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('关于与更新'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('检查更新'));
       await tester.pumpAndSettle();
@@ -178,7 +184,9 @@ void main() {
       await tester.pumpWidget(host(state));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('服务与支持'));
+      await tester.ensureVisible(find.text('关于与更新'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('关于与更新'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('更新日志'));
       await tester.pumpAndSettle();
@@ -203,7 +211,9 @@ void main() {
       await tester.pumpWidget(host(state, service: failing));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('服务与支持'));
+      await tester.ensureVisible(find.text('关于与更新'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('关于与更新'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('更新日志'));
       await tester.pumpAndSettle();
@@ -223,7 +233,9 @@ void main() {
       await tester.pumpWidget(host(state));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(IosListRow, '音源'));
+      await tester.ensureVisible(find.widgetWithText(IosListRow, '音源与媒体库'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(IosListRow, '音源与媒体库'));
       await tester.pumpAndSettle();
 
       final row = find.byWidgetPredicate(

@@ -16,7 +16,6 @@ import '../app_update.dart';
 import '../audio_cache.dart';
 import '../audio_output.dart';
 import '../core/lyric_style.dart';
-import '../core/liquid_theme_reveal.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/player_log_formatter.dart';
@@ -25,6 +24,7 @@ import '../audio_eq.dart';
 import '../core/settings_backup.dart';
 import '../core/skin_controller.dart';
 import '../core/theme_controller.dart';
+import '../core/theme_preset.dart';
 import '../cover_cache.dart';
 import '../custom_playlist_store.dart';
 import '../downloaded_library.dart';
@@ -75,12 +75,13 @@ const List<double> _kSpeeds = [0.5, 1.0, 1.25, 1.5, 2.0];
 /// 「我的缓存」、备份恢复没有落脚点、倍速与片头片尾只在播放页里改得到。
 enum SettingsGroup {
   account('账号', '网易云 / QQ 音乐 / 酷狗 / B站', AppIcons.account),
-  playback('播放与歌词', null, AppIcons.playback),
-  appearance('外观与界面', null, AppIcons.appearance),
+  playback('播放与音质', null, AppIcons.playback),
+  lyrics('歌词显示', null, AppIcons.lyrics),
+  appearance('外观与主题', null, AppIcons.appearance),
+  sources('音源与媒体库', null, AppIcons.hub),
   download('下载与缓存', null, AppIcons.download),
-  data('数据与存储', null, AppIcons.data),
-  sources('音源', null, AppIcons.hub),
-  support('服务与支持', null, AppIcons.support);
+  data('数据与隐私', null, AppIcons.data),
+  support('关于与更新', null, AppIcons.support);
 
   const SettingsGroup(this.title, this.summary, this.icon);
 
@@ -237,9 +238,6 @@ class SettingsViewState extends State<SettingsView> {
   /// 进设置与进「数据与存储」时各读一次（只在本地账本里，不联网）。
   int _listeningEventCount = 0;
 
-  /// 主题模式切换行锚点：液体切换以按钮底部中心作为流出起点。
-  final GlobalKey _themeRowKey = GlobalKey();
-
   /// 检查更新的服务。只在「服务与支持 → 检查更新 / 更新日志」里用到，
   /// 所以懒建：绝大多数用户从进设置到退出都不会碰它。
   AppUpdateService? _updateService;
@@ -273,7 +271,13 @@ class SettingsViewState extends State<SettingsView> {
   void _syncDeep() => widget.onDeepChanged?.call(hasDeepPage);
 
   /// Home 头像入口：直接跳到账号板块。
-  void openGroup(SettingsGroup group) => _setOpen(group);
+  void openGroup(SettingsGroup group) {
+    if (group == SettingsGroup.appearance) {
+      _openAppearance();
+      return;
+    }
+    _setOpen(group);
+  }
 
   /// 内层深层页的开关都从这里走：改完状态立刻同步一次给 Shell。
   ///
@@ -305,6 +309,11 @@ class SettingsViewState extends State<SettingsView> {
   }
 
   void _setOpen(SettingsGroup? group) {
+    // 外观不再有二级目录页：目录行直达独立的 AppearancePage。
+    if (group == SettingsGroup.appearance) {
+      _openAppearance();
+      return;
+    }
     if (_open == group) {
       // 同一个板块再进来也要收掉内层：否则从深层页退出去再点回来，会直接
       // 落在那一页上，看起来像「音源」变成了另一个页面。
@@ -1008,69 +1017,6 @@ class SettingsViewState extends State<SettingsView> {
     /// 一条列表；卡里那套 16 内距是给圆角让位的。
     Widget list(List<Widget> children) => IosPlainList(children: children);
 
-    String themeModeLabel(ThemeMode mode) => switch (mode) {
-      ThemeMode.system => '跟随系统',
-      ThemeMode.light => '浅色模式',
-      ThemeMode.dark => '深色模式',
-    };
-
-    Widget themeTile() {
-      final controller = widget.themeController;
-      if (controller == null) {
-        return actionTile(
-          icon: AppIcons.appearance,
-          title: '界面主题模式',
-          value: isDark ? '深色模式' : '浅色模式',
-          onTap: () => showToast('主题跟随系统设置'),
-        );
-      }
-      final LiquidThemeRevealController? reveal =
-          LiquidThemeRevealScope.maybeOf(context);
-      final Listenable listenable = reveal == null
-          ? controller
-          : Listenable.merge(<Listenable>[controller, reveal]);
-      return ListenableBuilder(
-        listenable: listenable,
-        builder: (context, _) {
-          final ThemeMode currentMode =
-              reveal?.effectiveThemeMode(controller.themeMode) ??
-              controller.themeMode;
-          return KeyedSubtree(
-            key: _themeRowKey,
-            child: actionTile(
-              icon: AppIcons.appearance,
-              title: '界面主题模式',
-              value: themeModeLabel(currentMode),
-              onTap: () {
-                HapticFeedback.selectionClick();
-                final ThemeMode nextMode = switch (currentMode) {
-                  ThemeMode.system => ThemeMode.light,
-                  ThemeMode.light => ThemeMode.dark,
-                  ThemeMode.dark => ThemeMode.system,
-                };
-                final LiquidThemeRevealController? activeReveal =
-                    LiquidThemeRevealScope.readOf(context);
-                if (activeReveal != null) {
-                  activeReveal.requestThemeMode(
-                    context: context,
-                    currentMode: controller.themeMode,
-                    targetMode: nextMode,
-                    origin: LiquidThemeRevealController.originFromKey(
-                      _themeRowKey,
-                    ),
-                    onCommit: controller.setThemeMode,
-                  );
-                } else {
-                  controller.setThemeMode(nextMode);
-                }
-                showToast('主题已切换为：${themeModeLabel(nextMode)}');
-              },
-            ),
-          );
-        },
-      );
-    }
-
     /// 倍速的显示写法：与播放页 $_PlayViewState.speedLabel 一致
     /// （1.25x 而不是 1.2x），两处读同一档倍速时不能给出两种数字。
     String speedShort(double v) {
@@ -1085,25 +1031,32 @@ class SettingsViewState extends State<SettingsView> {
       },
     );
 
-    /// 播放板块摘要：倍速 + EQ + 淡化。
-    ///
-    /// 「跳片 0/2」是听书时代留在这行的尾巴：音乐模式下它永远是 0，占着位置
-    /// 却什么也没说。换成 EQ —— 音乐模式下它才真的常被改。详细取值在二级页。
+    /// 播放板块摘要：倍速 + 播放模式（+ 已设的定时关闭）。
     String playbackSummary() {
-      final eq = widget.state.eqEnabled
-          ? EqPreset.fromId(widget.state.eqPreset).label
-          : '关';
-      final fade = widget.state.crossFadeSeconds > 0
-          ? '淡化 ${widget.state.crossFadeSeconds}s'
-          : '淡化${widget.state.crossFade ? '开' : '关'}';
-      return '${speedShort(widget.state.speed)} · EQ $eq · $fade';
+      final modeIdx = _kPlayModes.indexOf(widget.player.mode);
+      final mode = const ['顺序', '单曲', '随机', '播完停']
+          [modeIdx < 0 ? 0 : modeIdx];
+      final parts = <String>[speedShort(widget.state.speed), mode];
+      if (_sleepMinutes > 0) parts.add('定时 $_sleepMinutes 分');
+      return parts.join(' · ');
     }
 
-    /// 外观板块摘要：主题模式 + 封面环境光开关。
+    /// 歌词板块摘要：当前字体 + 已开启的辅助功能（翻译 / 罗马音）。
+    String lyricsSummary() {
+      final parts = <String>[widget.state.lyricFont.label];
+      if (widget.state.showLyricTranslation) parts.add('翻译');
+      if (widget.state.showLyricRomaji) parts.add('罗马音');
+      if (parts.length == 1) parts.add('原文');
+      return parts.join(' · ');
+    }
+
+    /// 外观板块摘要：主题模式 + 当前配色（固定配色名或封面取色）。
     String appearanceSummary() {
-      final mode = widget.themeController?.modeLabel ?? '跟随系统';
-      final glow = widget.state.ambientBreath ? '开' : '关';
-      return '$mode · 环境光$glow';
+      final modeLabel = widget.themeController?.modeLabel ?? '跟随系统';
+      final themeSourceLabelText = skin?.themeSource == ThemeSource.cover
+          ? '封面取色'
+          : (skin?.preset.name ?? '默认配色');
+      return '$modeLabel · $themeSourceLabelText';
     }
 
     /// 下载板块的一句话摘要：当前预加载档位 + 已占多少。
@@ -1142,6 +1095,7 @@ class SettingsViewState extends State<SettingsView> {
       summary: switch (g) {
         SettingsGroup.account => _acctCount == 0 ? null : '$_acctCount 个已登录',
         SettingsGroup.playback => playbackSummary(),
+        SettingsGroup.lyrics => lyricsSummary(),
         SettingsGroup.appearance => appearanceSummary(),
         SettingsGroup.download => downloadSummary(),
         SettingsGroup.data => dataSummary(),
@@ -1150,6 +1104,10 @@ class SettingsViewState extends State<SettingsView> {
       },
       onTap: () {
         HapticFeedback.selectionClick();
+        if (g == SettingsGroup.appearance) {
+          _openAppearance();
+          return;
+        }
         _setOpen(g);
       },
     );
@@ -1216,7 +1174,7 @@ class SettingsViewState extends State<SettingsView> {
       return actionTile(
         icon: AppIcons.listArticle,
         title: '社区音源脚本',
-        subtitle: '洛雪 LX 格式',
+        subtitle: '导入社区分享的歌词与音源脚本',
         value: scripts.isEmpty ? '未导入' : '$on/${scripts.length} 个已启用',
         valueColor: scripts.isEmpty ? null : accent,
         onTap: () => _openDeep(_DeepPage.lxScripts),
@@ -1244,7 +1202,7 @@ class SettingsViewState extends State<SettingsView> {
       return actionTile(
         icon: AppIcons.swapVert,
         title: '智能换源',
-        subtitle: '母带失败自动降级 · 跨脚本 / 跨平台',
+        subtitle: '某首歌放不出来时自动换其他来源',
         value: '',
         onTap: () => showSmartFailoverSheet(
           context: context,
@@ -1276,36 +1234,35 @@ class SettingsViewState extends State<SettingsView> {
     Widget catalogue() => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        // 账号置顶，且不给它节标题：这一段里只有一行，标题与行名都是「账号」，
-        // 那句小标题唯一的效果是把整页推低 34dp。
+        // 账号置顶且不设节标题：单行成段，标题与行名重复只会把整页推低。
         list(<Widget>[groupRow(SettingsGroup.account)]),
-        section('应用'),
+        section('听歌与播放'),
         list(<Widget>[
           groupRow(SettingsGroup.playback),
-          // 均衡器从「播放与歌词」里提一行到目录：它是这一版最常被调的开关，
-          // 藏在二十多行里要点两层才够得着。行尾直接报当前预设，副标同时交代
-          // 「均衡器 + 音量平衡」两件事 —— 这一页管的是全部音效，不只是 EQ。
+          groupRow(SettingsGroup.lyrics),
           KeyedSubtree(
             key: const ValueKey<String>('settings-root-eq-entry'),
             child: actionTile(
               icon: AppIcons.equalizer,
               title: '均衡器与音效',
-              subtitle: '5 段频响 · 音量平衡${widget.state.soundCheck ? '开' : '关'}',
+              subtitle: '5 段均衡 · 音量平衡${widget.state.soundCheck ? '开' : '关'}',
               value: EqPreset.fromId(widget.state.eqPreset).label,
               valueColor: widget.state.eqEnabled ? accent : null,
               onTap: () => _openDeep(_DeepPage.eq),
             ),
           ),
-          groupRow(SettingsGroup.appearance),
+          KeyedSubtree(
+            key: const ValueKey<String>('settings-root-appearance-entry'),
+            child: groupRow(SettingsGroup.appearance),
+          ),
+        ]),
+        section('音源与存储'),
+        list(<Widget>[
+          groupRow(SettingsGroup.sources),
           groupRow(SettingsGroup.download),
           groupRow(SettingsGroup.data),
         ]),
-        // 音源只用一行入口：链路 / 脚本 / 自建库 / 体检四件事都在二级页里分组。
-        // 一级页原来摊五行，加上小标题把整页挤成十三行，第一屏看不到底。
-        section('音源'),
-        list(<Widget>[groupRow(SettingsGroup.sources)]),
-        // 排障与信息合成一段：都是「平时不看、出事才看」的只读内容。
-        section('诊断与信息'),
+        section('诊断与关于'),
         list(<Widget>[playerLogTile(), groupRow(SettingsGroup.support)]),
       ],
     );
@@ -1334,65 +1291,14 @@ class SettingsViewState extends State<SettingsView> {
       ],
     );
 
-    /// 播放与歌词板块：五段各有小标题 —— 音效 / 播放行为 / 歌词显示 / 音质与网络 /
-    /// 定时与隐私。
-    ///
-    /// 二十多行平铺时是一堵没有段落的墙，找「歌词翻译」得逐行扫；分组之后
-    /// 每一段只说一件事，扫一眼就知道该去哪一段。倍速与歌词字号做成行尾弹层
-    /// 而不是开关 —— 一个五档一个三档，开关表达不了。
+    /// 播放与音质：四段各有小标题 —— 播放与切歌 / 输出与定时 / 音质与移动网络 /
+    /// 有声内容。歌词已独立成 [lyricsPage]，音效入口上提到目录页，
+    /// 「仅在 Wi-Fi 下预加载」只留在「下载与缓存」。
     Widget playbackPage() => Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        subSection('音效与均衡'),
-        list(<Widget>[
-          KeyedSubtree(
-            key: const ValueKey<String>('settings-sound-check-switch'),
-            child: switchTile(
-              icon: AppIcons.volumeUp,
-              title: '音量平衡',
-              subtitle: '自动平衡不同歌曲与音源的响度',
-              value: widget.state.soundCheck,
-              onChanged: widget.state.markSoundCheck,
-            ),
-          ),
-          KeyedSubtree(
-            key: const ValueKey<String>('settings-eq-entry'),
-            child: actionTile(
-              icon: AppIcons.equalizer,
-              title: '均衡器',
-              subtitle: 'Apple Music 风格 5 段数轴与预设',
-              value: EqPreset.fromId(widget.state.eqPreset).label,
-              valueColor: widget.state.eqPreset == 'off' ? null : accent,
-              onTap: () => _openDeep(_DeepPage.eq),
-            ),
-          ),
-          // 音频输出：蓝牙 / 耳机 / 本机扬声器就地换，不必回播放页翻那一层弹层。
-          // 行尾报当前设备名 —— 「现在到底从哪儿出声」是这一行唯一的信息。
-          KeyedSubtree(
-            key: const ValueKey<String>('settings-audio-output'),
-            child: ListenableBuilder(
-              listenable: _audioOutput,
-              builder: (context, _) => actionTile(
-                icon: AppIcons.airplay,
-                title: '音频输出',
-                subtitle: _audioOutput.hasExternalActive
-                    ? '正在用外接设备播放'
-                    : '蓝牙 / 耳机 / 本机扬声器',
-                value: _audioOutput.activeDevice.name,
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  showAudioOutputSheet(
-                    context: context,
-                    controller: _audioOutput,
-                    dark: isDark,
-                  );
-                },
-              ),
-            ),
-          ),
-        ]),
-        subSection('播放行为'),
+        subSection('播放与切歌'),
         list(<Widget>[
           switchTile(
             icon: AppIcons.history,
@@ -1400,16 +1306,48 @@ class SettingsViewState extends State<SettingsView> {
             value: widget.state.autoResume,
             onChanged: widget.state.markAutoResume,
           ),
-          // 焦点与「同时播放」排在淡化三项之后：先讲这一首怎么起、怎么接，
-          // 再讲「别的 App 出声时我怎么反应」。
+          IosListRow(
+            leading: IosGlyph(AppIcons.repeat),
+            title: '播放模式',
+            subtitle: switch (_kPlayModes.indexOf(widget.player.mode)) {
+              1 => '反复播放当前这一首',
+              2 => '下一首随机挑，队列顺序不变',
+              3 => '播完队列最后一首就停',
+              _ => '按顺序播完整个队列',
+            },
+            footer: Padding(
+              padding: const EdgeInsets.only(top: 2, bottom: 2),
+              child: IosSegmented(
+                labels: const ['顺序', '单曲', '随机', '播完停'],
+                selected: () {
+                  final modeIdx = _kPlayModes.indexOf(widget.player.mode);
+                  return modeIdx < 0 ? 0 : modeIdx;
+                }(),
+                onChanged: (index) {
+                  HapticFeedback.selectionClick();
+                  widget.player.setMode(_kPlayModes[index]);
+                  setState(() {});
+                },
+              ),
+            ),
+          ),
+          IosListRow(
+            leading: IosGlyph(AppIcons.speed),
+            title: '默认倍速',
+            trailing: IosPopUpButton<double>(
+              options: _kSpeeds,
+              selected: widget.state.speed,
+              labelOf: speedShort,
+              onChanged: (value) {
+                widget.player.setSpeed(value);
+                setState(() {});
+              },
+            ),
+          ),
           switchTile(
-            // 起播淡入用「播放」字形：不要再和均衡器 / 交叉淡化共用同一枚
-            // `equalizer` —— 三个开关顶着同一颗图标，等于告诉用户它们是一件事。
             icon: AppIcons.play,
             title: '起播淡入',
-            // 「起播淡入」与下面的「交叉淡化」是两件事：这里只管这一首起播那
-            // 一下，交叉淡化才是两首交叠。副标写清楚，免得用户以为重复了。
-            subtitle: '单曲起播时平滑淡入，不改变两首之间的交叠',
+            subtitle: '单曲起播时柔和渐入，不影响两首之间的交叠',
             value: widget.state.crossFade,
             onChanged: widget.state.markCrossFade,
           ),
@@ -1429,8 +1367,6 @@ class SettingsViewState extends State<SettingsView> {
                       ? '关'
                       : '${widget.state.crossFadeSeconds} 秒',
                   style: MeiloType.body(letterSpacing).copyWith(
-                    // 「关」是「没有这一档」，不该亮成强调色 —— 亮着会让人以为
-                    // 当前生效的是某个值（0 秒其实就是没开）。
                     color: widget.state.crossFadeSeconds == 0
                         ? MeiloSkin.sub(isDark)
                         : accent,
@@ -1447,8 +1383,6 @@ class SettingsViewState extends State<SettingsView> {
                       onChanged: (value) =>
                           widget.state.markCrossFadeSeconds(value.round()),
                     ),
-                    // 两端刻度：IosSlider 没有 divisions，光看滑块位置说不出
-                    // 「最多能拖多长」。
                     Row(
                       children: [
                         Text(
@@ -1488,59 +1422,111 @@ class SettingsViewState extends State<SettingsView> {
             value: widget.state.allowAudioMixing,
             onChanged: widget.state.markAllowAudioMixing,
           ),
-          IosListRow(
-            leading: IosGlyph(AppIcons.speed),
-            title: '默认倍速',
-            trailing: IosPopUpButton<double>(
-              options: _kSpeeds,
-              selected: widget.state.speed,
-              labelOf: speedShort,
-              onChanged: (value) {
-                widget.player.setSpeed(value);
-                setState(() {});
-              },
+        ]),
+        subSection('输出与定时'),
+        list(<Widget>[
+          KeyedSubtree(
+            key: const ValueKey<String>('settings-audio-output'),
+            child: ListenableBuilder(
+              listenable: _audioOutput,
+              builder: (context, _) => actionTile(
+                icon: AppIcons.airplay,
+                title: '音频输出',
+                subtitle: _audioOutput.hasExternalActive
+                    ? '正在用外接设备播放'
+                    : '蓝牙 / 耳机 / 本机扬声器',
+                value: _audioOutput.activeDevice.name,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  showAudioOutputSheet(
+                    context: context,
+                    controller: _audioOutput,
+                    dark: isDark,
+                  );
+                },
+              ),
             ),
           ),
-          // 模式统一读取队列，包含队列页独立控制的「播完即停」。
-          //
-          // 四段控件下沉到 footer：塞在 `width: 190` 的 trailing 里时，「播完停」
-          // 会被挤成「播完…」，用户看不出第四档到底是什么。
-          IosListRow(
-            leading: IosGlyph(AppIcons.repeat),
-            title: '播放模式',
-            subtitle: switch (_kPlayModes.indexOf(widget.player.mode)) {
-              1 => '反复播放当前这一首',
-              2 => '下一首随机挑，队列顺序不变',
-              3 => '播完队列最后一首就停',
-              _ => '按顺序播完整个队列',
-            },
-            footer: Padding(
-              padding: const EdgeInsets.only(top: 2, bottom: 2),
-              child: IosSegmented(
-                // 「单曲」而不是「单回」：那个「回」是听书时代的量词，
-                // 摆在音乐里没人知道它指的是一首歌。
-                labels: const ['顺序', '单曲', '随机', '播完停'],
-                selected: () {
-                  final modeIdx = _kPlayModes.indexOf(widget.player.mode);
-                  return modeIdx < 0 ? 0 : modeIdx;
-                }(),
-                onChanged: (index) {
+          actionTile(
+            icon: AppIcons.timer,
+            title: '定时关闭',
+            value: _sleepMinutes == 0 ? '关闭' : '$_sleepMinutes 分钟',
+            onTap: _pickSleep,
+            valueColor: _sleepMinutes == 0 ? null : accent,
+          ),
+        ]),
+        subSection('音质与移动网络'),
+        list(<Widget>[
+          KeyedSubtree(
+            key: const ValueKey<String>('settings-cellular-saver'),
+            child: switchTile(
+              icon: AppIcons.speed,
+              title: '移动网络限制音质',
+              subtitle: '使用蜂窝数据时按下方上限降低音质，省流量',
+              value: widget.state.cellularDataSaver,
+              onChanged: widget.state.markCellularDataSaver,
+            ),
+          ),
+          KeyedSubtree(
+            key: const ValueKey<String>('settings-cellular-quality'),
+            child: IosListRow(
+              leading: IosGlyph(AppIcons.musicNote),
+              title: '移动网络最高音质',
+              enabled: widget.state.cellularDataSaver,
+              trailing: IosPopUpButton<MusicQuality>(
+                enabled: widget.state.cellularDataSaver,
+                options: const [
+                  MusicQuality.k128,
+                  MusicQuality.k320,
+                  MusicQuality.flac,
+                ],
+                selected: widget.state.cellularQuality,
+                labelOf: (q) => q.label,
+                onChanged: (q) {
                   HapticFeedback.selectionClick();
-                  widget.player.setMode(_kPlayModes[index]);
+                  widget.state.markCellularQuality(q);
                   setState(() {});
                 },
               ),
             ),
           ),
         ]),
-        subSection('歌词显示'),
+        const SizedBox(height: MeiloSkin.gapCard),
+        list(<Widget>[
+          for (final platform in MusicQualityPrefs.selectable)
+            qualityRow(platform),
+        ]),
+        subSection('有声内容'),
+        list(<Widget>[
+          switchTile(
+            icon: AppIcons.skipNext,
+            title: '跳过片头',
+            subtitle: '每集开头 15 秒 · 仅有声内容生效',
+            value: widget.state.skipIntro,
+            onChanged: widget.state.markSkipIntro,
+          ),
+          switchTile(
+            icon: AppIcons.skipPrevious,
+            title: '跳过片尾',
+            subtitle: '每集结尾 20 秒 · 仅有声内容生效',
+            value: widget.state.skipOutro,
+            onChanged: widget.state.markSkipOutro,
+          ),
+        ]),
+      ],
+    );
+
+    /// 歌词显示独立子页：样式与排版 / 语言与辅助 / 时间轴校准。
+    Widget lyricsPage() => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        subSection('样式与排版'),
         list(<Widget>[
           LyricFontSizeRow(
             state: widget.state,
             leading: IosGlyph(AppIcons.textSize),
           ),
-          // 对齐与字体是「同一句话怎么排」，跟字号摆在一起：用户调这三项时
-          // 心里是同一个动作。
           IosListRow(
             leading: IosGlyph(AppIcons.alignLeft),
             title: '歌词对齐',
@@ -1577,13 +1563,9 @@ class SettingsViewState extends State<SettingsView> {
             state: widget.state,
             leading: IosGlyph(AppIcons.speed),
           ),
-          // 快捷微调入口：这一根滑杆改的是**全局**偏移，口径与歌词页那张
-          // 「歌词显示」表里的「时间轴校正」完全一致（同一个 state 字段）。
-          // 摆在这里是因为「重置」那一行紧挨着它 —— 先能微调，再谈清零。
-          LyricOffsetRow(
-            state: widget.state,
-            leading: IosGlyph(AppIcons.timer),
-          ),
+        ]),
+        subSection('语言与辅助'),
+        list(<Widget>[
           KeyedSubtree(
             key: const ValueKey<String>('settings-lyric-trans'),
             child: switchTile(
@@ -1604,9 +1586,6 @@ class SettingsViewState extends State<SettingsView> {
               onChanged: widget.state.markShowLyricRomaji,
             ),
           ),
-          // 繁简：只影响歌词正文，是「同一句词怎么写」的最后一档。
-          // 与播放页「更多操作」表里那一格是同一份状态（AppState.lyricSimplified），
-          // 关掉后播放条与播放页同时按源站原文显示。
           KeyedSubtree(
             key: const ValueKey<String>('settings-lyric-simplified'),
             child: switchTile(
@@ -1620,6 +1599,13 @@ class SettingsViewState extends State<SettingsView> {
               },
             ),
           ),
+        ]),
+        subSection('时间轴校准'),
+        list(<Widget>[
+          LyricOffsetRow(
+            state: widget.state,
+            leading: IosGlyph(AppIcons.timer),
+          ),
           KeyedSubtree(
             key: const ValueKey<String>('settings-lyric-offset-reset'),
             child: IosListRow(
@@ -1629,8 +1615,6 @@ class SettingsViewState extends State<SettingsView> {
                   ? '全局偏移 ${lyricOffsetLabel(widget.state.lyricOffsetMs)}，'
                         '按曲校正一并清零'
                   : '现在没有任何偏移，不必重置',
-              // 全局与按曲都是 0 时置灰且点不动：一颗能点却什么都不改变的按钮
-              // 会让人以为「点了没生效」。
               trailing: IosRowAction(
                 label: '重置',
                 color: _lyricOffsetDirty ? accent : MeiloSkin.faint(isDark),
@@ -1646,188 +1630,8 @@ class SettingsViewState extends State<SettingsView> {
             ),
           ),
         ]),
-        subSection('音质与移动网络'),
-        // 移动网络省流：只在蜂窝网络下把实际音质封顶，不影响 Wi-Fi。
-        list(<Widget>[
-          KeyedSubtree(
-            key: const ValueKey<String>('settings-cellular-saver'),
-            child: switchTile(
-              icon: AppIcons.speed,
-              title: '移动网络限制音质',
-              subtitle: '使用蜂窝数据时按下方上限降低音质，省流量',
-              value: widget.state.cellularDataSaver,
-              onChanged: widget.state.markCellularDataSaver,
-            ),
-          ),
-          KeyedSubtree(
-            key: const ValueKey<String>('settings-cellular-quality'),
-            child: IosListRow(
-              leading: IosGlyph(AppIcons.musicNote),
-              title: '移动网络最高音质',
-              enabled: widget.state.cellularDataSaver,
-              trailing: IosPopUpButton<MusicQuality>(
-                enabled: widget.state.cellularDataSaver,
-                options: const [
-                  MusicQuality.k128,
-                  MusicQuality.k320,
-                  MusicQuality.flac,
-                ],
-                selected: widget.state.cellularQuality,
-                labelOf: (q) => q.label,
-                onChanged: (q) {
-                  HapticFeedback.selectionClick();
-                  widget.state.markCellularQuality(q);
-                  setState(() {});
-                },
-              ),
-            ),
-          ),
-          KeyedSubtree(
-            key: const ValueKey<String>('settings-wifi-only-preload'),
-            child: switchTile(
-              icon: AppIcons.cloud,
-              title: '仅在 Wi-Fi 下预加载',
-              subtitle: '蜂窝网络下不主动预下载下一首，正在放的照常播',
-              value: widget.state.wifiOnlyPreload,
-              onChanged: widget.state.markWifiOnlyPreload,
-            ),
-          ),
-        ]),
-        const SizedBox(height: MeiloSkin.gapCard),
-        // 音质只给真有档位的平台（≥ 2 档）：B 站、评书、自建库都不分档。
-        list(<Widget>[
-          for (final platform in MusicQualityPrefs.selectable)
-            qualityRow(platform),
-        ]),
-        // 片头片尾只对有声内容生效（音乐单曲不剪），所以从「定时与隐私」里
-        // 搬出来单独成段：把它们摆在「暂停记录听歌历史」下面，等于说这两件事
-        // 是一类隐私开关。
-        subSection('有声内容'),
-        list(<Widget>[
-          switchTile(
-            icon: AppIcons.skipNext,
-            title: '跳过片头',
-            subtitle: '每集开头 15 秒 · 仅有声内容生效',
-            value: widget.state.skipIntro,
-            onChanged: widget.state.markSkipIntro,
-          ),
-          switchTile(
-            icon: AppIcons.skipPrevious,
-            title: '跳过片尾',
-            subtitle: '每集结尾 20 秒 · 仅有声内容生效',
-            value: widget.state.skipOutro,
-            onChanged: widget.state.markSkipOutro,
-          ),
-        ]),
-        subSection('定时与隐私'),
-        list(<Widget>[
-          actionTile(
-            icon: AppIcons.timer,
-            title: '定时关闭',
-            value: _sleepMinutes == 0 ? '关闭' : '$_sleepMinutes 分钟',
-            onTap: _pickSleep,
-            valueColor: _sleepMinutes == 0 ? null : accent,
-          ),
-          KeyedSubtree(
-            key: const ValueKey<String>('settings-pause-history'),
-            child: switchTile(
-              icon: AppIcons.lock,
-              title: '暂停记录听歌历史',
-              subtitle: '开启后不写入最近播放与音乐回忆统计',
-              value: widget.state.pauseListeningHistory,
-              onChanged: widget.state.markPauseListeningHistory,
-            ),
-          ),
-        ]),
       ],
     );
-
-    /// 外观二级页：只留四行 —— 整页入口、主题模式、液态玻璃摘要、封面环境光。
-    ///
-    /// 整页入口那一行原先也叫「外观与界面」，和这一层（以及目录页那一行）
-    /// 三处同名：点进去之前没人分得清「哪一层是哪个外观」。现在它叫
-    /// 「高级外观与主题定制」，副标写明里面有什么。
-    Widget appearancePage() {
-      final double refraction = skin?.glassRefraction ?? kGlassRefraction;
-      final double transparency = skin?.glassTransparency ?? kGlassTransparency;
-      // 材质档已取消：这里只报当前连续参数，改值一律进外观页（那里有
-      // 实时预览，调起来才有参照）。点击整行与上面的入口是同一个去处。
-      final String summary =
-          '折射 ${(refraction * 100).round()}% · '
-          '透明 ${(transparency * 100).round()}%';
-      // 窄屏（< 380dp）把读数挪进副标题、行尾只留一颗箭头：
-      // 「折射 83% · 透明 12%」这串字塞在 trailing 里会把 IosListRow 的
-      // Row 顶出去（320dp 实测溢出 80px、390dp 也还有 9.5px，chevron 直接
-      // 被挤出屏幕边缘）。副标题那一栏有整行宽度可用，读数放得下，
-      // 标题也不会被挤成两行。
-      final double screenWidth = MediaQuery.sizeOf(context).width;
-      final bool compact = screenWidth < 380;
-      return list(<Widget>[
-        IosListRow(
-          leading: IosGlyph(AppIcons.tune),
-          title: '高级外观与主题定制',
-          subtitle: '主题配色 · 强调色 · 播放页与动态封面',
-          onTap: _openAppearance,
-          trailing: Icon(
-            AppIcons.chevronRight,
-            size: 18,
-            color: MeiloSkin.faint(isDark),
-          ),
-        ),
-        themeTile(),
-        // 连续参数只读摘要：这里不再放磨砂/纯色三段控件，改值与实时预览
-        // 都在外观页那两块滑块上。
-        KeyedSubtree(
-          key: const ValueKey<String>('settings-appearance-glass-summary'),
-          child: IosListRow(
-            leading: IosGlyph(AppIcons.glass),
-            title: '液态玻璃',
-            subtitle: compact ? summary : '折射强度与透明度在外观页实时调节',
-            onTap: _openAppearance,
-            trailing: compact
-                ? Icon(
-                    AppIcons.chevronRight,
-                    size: 16,
-                    color: MeiloSkin.faint(isDark),
-                  )
-                : ConstrainedBox(
-                    // 宽屏也留一道上限：极端字号（2x）下同样不许顶穿整行。
-                    constraints: const BoxConstraints(maxWidth: 176),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            summary,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: MeiloType.body(MeiloType.defaultTracking)
-                                .copyWith(color: MeiloSkin.sub(isDark)),
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          AppIcons.chevronRight,
-                          size: 16,
-                          color: MeiloSkin.faint(isDark),
-                        ),
-                      ],
-                    ),
-                  ),
-          ),
-        ),
-        switchTile(
-          icon: AppIcons.blur,
-          title: '封面环境光',
-          subtitle: '封面取色在播放页边缘缓慢呼吸',
-          value: widget.state.ambientBreath,
-          onChanged: (value) {
-            widget.state.markAmbientBreath(value);
-            kAmbientBreath = value;
-          },
-        ),
-      ]);
-    }
 
     /// 信息板块：版本与曲库这些「它是什么」的事实，外加一份能直接粘给开发者的
     /// 诊断摘要。
@@ -2038,12 +1842,15 @@ class SettingsViewState extends State<SettingsView> {
         subSection('隐私与清理'),
         // 隐私开关的镜像：用户找「我的听歌记录怎么不记了」时会翻数据页，
         // 而不是播放页。写的是同一个 state.pauseListeningHistory。
-        PauseHistoryRow(
-          value: widget.state.pauseListeningHistory,
-          onChanged: (value) {
-            widget.state.markPauseListeningHistory(value);
-            setState(() {});
-          },
+        KeyedSubtree(
+          key: const ValueKey<String>('settings-pause-history'),
+          child: PauseHistoryRow(
+            value: widget.state.pauseListeningHistory,
+            onChanged: (value) {
+              widget.state.markPauseListeningHistory(value);
+              setState(() {});
+            },
+          ),
         ),
         const SizedBox(height: MeiloSkin.gapCard),
         ClearHistoryRow(
@@ -2106,7 +1913,9 @@ class SettingsViewState extends State<SettingsView> {
             body: (_) => switch (open) {
               SettingsGroup.account => accountPage(),
               SettingsGroup.playback => playbackPage(),
-              SettingsGroup.appearance => appearancePage(),
+              SettingsGroup.lyrics => lyricsPage(),
+              // 外观直达独立 AppearancePage，不会停留在这个目录子页里。
+              SettingsGroup.appearance => const SizedBox.shrink(),
               SettingsGroup.download => downloadPage(),
               SettingsGroup.data => dataPage(),
               SettingsGroup.sources => sourcesPage(),

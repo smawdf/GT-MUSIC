@@ -36,15 +36,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> tapRow(WidgetTester tester, String label) async {
-    final row = find.text(label);
-    await centerRow(tester, row);
-    await tester.tap(row);
-    await tester.pumpAndSettle();
-  }
-
-  /// 「液态玻璃」现在同时出现在底栏材质三段控件与总开关行上，
-  /// 所以按 Key 定位总开关那一行，而不是靠全页文字匹配。
+  /// 「播放页进度条高透玻璃」是外观页的总开关行，按 Key 定位而非全页文字匹配。
   final Finder liquidRow = find.byKey(
     const ValueKey<String>('appearance-liquid-glass-row'),
   );
@@ -68,14 +60,14 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('液态玻璃只剩一个总开关：写进 AppState，同时同步材质读口', (tester) async {
+  testWidgets('播放页进度条高透玻璃是唯一总开关：写进 AppState，同时同步材质读口', (tester) async {
     final state = AppState();
     final skin = SkinController();
     await pumpPage(tester, state, skin);
 
     expect(liquidRow, findsOneWidget);
     expect(
-      find.descendant(of: liquidRow, matching: find.text('液态玻璃')),
+      find.descendant(of: liquidRow, matching: find.text('播放页进度条高透玻璃')),
       findsOneWidget,
     );
     // 设置页那一行的重名开关已并进这里，不该再出现两个同义开关。
@@ -169,17 +161,27 @@ void main() {
     expect(skin.glassRefraction, 0.35);
   });
 
-  testWidgets('动态背景静止模式：写进 AppState（源码 MeshStaticModeKey）', (tester) async {
+  testWidgets('静态背景（省电）：写进 AppState（源码 MeshStaticModeKey）', (tester) async {
     final state = AppState();
     final skin = SkinController();
     await pumpPage(tester, state, skin);
     expect(state.meshStatic, isFalse);
-    expect(find.text('动态背景静止模式'), findsOneWidget);
+    // 静态背景行位于「播放页视觉」段，按 Key 定位。
+    final meshRow = find.byKey(const ValueKey<String>('appearance-mesh-static'));
+    expect(meshRow, findsOneWidget);
+    expect(
+      find.descendant(of: meshRow, matching: find.text('静态背景（省电）')),
+      findsOneWidget,
+    );
 
-    await tapRow(tester, '动态背景静止模式');
+    await centerRow(tester, meshRow);
+    await tester.tap(meshRow);
+    await tester.pumpAndSettle();
     expect(state.meshStatic, isTrue);
 
-    await tapRow(tester, '动态背景静止模式');
+    await centerRow(tester, meshRow);
+    await tester.tap(meshRow);
+    await tester.pumpAndSettle();
     expect(state.meshStatic, isFalse);
   });
 
@@ -194,7 +196,13 @@ void main() {
       expect(find.bySemanticsLabel('强调色 ${choice.name}'), findsOneWidget);
     }
 
-    await tester.tap(find.bySemanticsLabel('强调色 靛蓝'));
+    final accent = find.bySemanticsLabel('强调色 靛蓝');
+    // 色点在 800x600 视口底部：先 ensureVisible + pumpAndSettle，再 centerRow
+    // 把它挪到视口正中（顶栏遮罩会吃掉贴边的点击）。
+    await tester.ensureVisible(accent);
+    await tester.pumpAndSettle();
+    await centerRow(tester, accent);
+    await tester.tap(accent);
     await tester.pumpAndSettle();
     expect(skin.accent.toARGB32(), const Color(0xFF5E5CE6).toARGB32());
   });

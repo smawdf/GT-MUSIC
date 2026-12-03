@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 
 import 'lyric_fallback.dart';
 import 'lyric_script.dart';
+import 'music_kugou.dart';
+import 'music_kuwo.dart';
 import 'music_lyrics.dart';
 import 'music_netease.dart';
 import 'music_platform.dart';
@@ -49,6 +51,7 @@ class ActiveLyricSnapshot {
     this.failed = false,
     this.activeIndex = -1,
     this.revision = 0,
+    this.syncSeq = 0,
     this.playing = false,
     this.position = Duration.zero,
     this.simplified = true,
@@ -83,6 +86,9 @@ class ActiveLyricSnapshot {
   /// 界面拿它判断「要不要重新量行高」，而不是每次通知都重量一遍。
   final int revision;
 
+  /// 位置强对齐序号：行内 seek 或缓冲恢复跳变时递增，驱动逐字扫光即时对齐。
+  final int syncSeq;
+
   final bool playing;
 
   /// 这份快照发布时的时间轴位置（已含播放器上报，不含倍速）。
@@ -114,6 +120,7 @@ class ActiveLyricSnapshot {
     bool? failed,
     int? activeIndex,
     int? revision,
+    int? syncSeq,
     bool? playing,
     Duration? position,
     bool? simplified,
@@ -127,6 +134,7 @@ class ActiveLyricSnapshot {
     failed: failed ?? this.failed,
     activeIndex: activeIndex ?? this.activeIndex,
     revision: revision ?? this.revision,
+    syncSeq: syncSeq ?? this.syncSeq,
     playing: playing ?? this.playing,
     position: position ?? this.position,
     simplified: simplified ?? this.simplified,
@@ -160,7 +168,11 @@ class ActiveLyricController extends ChangeNotifier {
     this.chain,
     this.neteaseLoader,
     this.qqLyricLoader,
+    this.kugouLyricLoader,
+    this.kuwoLyricLoader,
+    // ignore: prefer_initializing_formals
   }) : _simplified = simplified,
+       // ignore: prefer_initializing_formals
        _offsetMs = offsetMs,
        _speed = speed <= 0 ? 1.0 : speed {
     _upgradeSub = lyricCacheUpgrades.listen(_onCacheUpgrade);
@@ -174,6 +186,12 @@ class ActiveLyricController extends ChangeNotifier {
 
   /// 注入点：QQ 直连歌词口（按 mid）。null 时走 [QqMusicClient]。
   final Future<Lrc> Function(String mid)? qqLyricLoader;
+
+  /// 注入点：酷狗直连歌词口（按音频指纹 hash）。null 时走 [KugouFetcher.fetchByHash]。
+  final Future<Lrc> Function(String hash, Duration? duration)? kugouLyricLoader;
+
+  /// 注入点：酷我直连歌词口（按 musicId）。null 时走 [KuwoMusicClient.lyric]。
+  final Future<Lrc> Function(String musicId)? kuwoLyricLoader;
 
   final ValueNotifier<ActiveLyricSnapshot> _snapshot =
       ValueNotifier<ActiveLyricSnapshot>(const ActiveLyricSnapshot());
@@ -203,9 +221,12 @@ class ActiveLyricController extends ChangeNotifier {
   bool _failed = false;
   int _activeIndex = -1;
   int _revision = 0;
+  int _syncSeq = 0;
 
   Duration _position = Duration.zero;
   bool _playing = false;
+  bool _buffering = false;
+  bool _fetchedWithoutDuration = false;
   double _speed;
   int _offsetMs;
   bool _simplified;
@@ -262,6 +283,7 @@ class ActiveLyricController extends ChangeNotifier {
         episodeCount == _episodeCount;
     if (same) return;
 
+    final prevDuration = _duration;
     final songChanged = rid != _rid || title != _title || artist != _artist;
     _rid = rid;
     _title = title;
@@ -279,15 +301,30 @@ class ActiveLyricController extends ChangeNotifier {
       _source = '';
       _activeIndex = -1;
       _failed = false;
+      _fetchedWithoutDuration = false;
       _revision++;
       _query = _buildQuery();
       _publish();
       _fetch();
       return;
     }
-    // 同一首只是时长 / 回目名变了：已取到的词不清空，只重建查询键。
+    // 同一首只是时长 / 回目名变了：若真实时长刚落定（之前无时长模糊拉词）或与
+    // 之前查词时长相差 ≥ 3 秒且当前词时长不符，则按真时长重新校验/重拉，
+    // 避免跨源换源或起播未解码时落下的错版词一直钉在屏上。
     _query = _buildQuery();
-    if (_lrc.isEmpty) _fetch();
+    final durationShifted =
+        nextDuration != null &&
+        (prevDuration == null ||
+            (nextDuration - prevDuration).abs() >= const Duration(seconds: 3));
+    final mismatched =
+        _rawLrc.isNotEmpty &&
+        nextDuration != null &&
+        !lyricFitsDuration(_rawLrc, nextDuration);
+    if (_lrc.isEmpty ||
+        mismatched ||
+        (durationShifted && _fetchedWithoutDuration)) {
+      _fetch();
+    }
   }
 
   static Duration? _pickDuration(Duration? a, Duration? b) {
@@ -322,13 +359,20 @@ class ActiveLyricController extends ChangeNotifier {
 
   /// 播放位置变化（播放器 200ms 一次的上报，或切行定时器自己钉的边界）。
   ///
-  /// 只有行号真的变了才发布 —— 每 200ms 发一次会让两个界面都白重建。
+  /// 顺播不换行的 200ms 上报不重建界面；但发生行内 seek（回退 >120ms 或单次
+  /// 前跳 >600ms）时递增 [_syncSeq] 立即发布，让逐字扫光时钟马上对齐到新位置。
   void setPosition(Duration position) {
+    final prev = _position;
     final before = _activeIndex;
     _position = position;
     _activeIndex = _lrc.isEmpty ? -1 : _lrc.indexAt(position);
+    final jumped =
+        _lrc.isNotEmpty &&
+        (position < prev - const Duration(milliseconds: 120) ||
+            position > prev + const Duration(milliseconds: 600));
+    if (jumped) _syncSeq++;
     _reschedule();
-    if (before != _activeIndex) _publish();
+    if (before != _activeIndex || jumped) _publish();
   }
 
   /// 播放 / 暂停。暂停时立刻撤掉切行定时器（不留悬挂 timer）。
@@ -338,6 +382,17 @@ class ActiveLyricController extends ChangeNotifier {
     _reschedule();
     _publish();
   }
+
+  /// 缓冲态：音频缓冲卡顿时冻住切行定时器与逐字时钟，恢复后再按真实位置继续。
+  void setBuffering(bool buffering) {
+    if (_buffering == buffering) return;
+    _buffering = buffering;
+    if (!buffering) _syncSeq++;
+    _reschedule();
+    _publish();
+  }
+
+  bool get _effectivePlaying => _playing && !_buffering;
 
   /// 播放倍速：切行定时器按它折算成墙钟。
   void setSpeed(double speed) {
@@ -421,12 +476,25 @@ class ActiveLyricController extends ChangeNotifier {
     }
   }
 
-  /// 统一拉取链路：QQ 直连 → 逐字+译文合并 → 兜底链 →（空手时）松时长再问。
+  /// 统一拉取链路：**各平台先走自己官方歌词口，没有再走其他平台兜底**。
+  ///
+  /// - 网易云 (`wy:`)：网易云官方（含 yrc 逐字 + 译文 + 罗马音）→ 兜底链
+  /// - QQ (`qq:`)：QQ 官方（含译文 + 罗马音）；仅当别家逐字词与 QQ 官方时间轴
+  ///   对齐时才合并逐字，否则死守 QQ 官方原词，绝不为逐字牺牲同步 → 兜底链
+  /// - 酷狗 (`kg:<hash>`)：酷狗官方按音频指纹 `hash` 精确拉 KRC/LRC → 兜底链
+  /// - 酷我 (`kw:<id>`)：酷我官方 `songinfoandlrc` → 兜底链
+  /// - 咪咕 / B 站 / 本地：直接走兜底链（含 QQ + 酷狗 + ttml-hub + lrclib）
   Future<LyricsFound> _pull(LyricQuery q) async {
-    Lrc? direct;
-    if (MusicPlatform.fromRid(_rid) == MusicPlatform.qq) {
+    final platform = MusicPlatform.fromRid(_rid);
+    final exclude = <String>{};
+
+    // 1. QQ 音乐：优先走 QQ 官方歌词口（按 songMID）。
+    if (platform == MusicPlatform.qq &&
+        (qqLyricLoader != null || chain == null)) {
       final track = qqTrackOf(_rid);
       if (track != null && track.mid.isNotEmpty) {
+        exclude.add('qq');
+        Lrc? direct;
         final loader = qqLyricLoader;
         try {
           if (loader != null) {
@@ -440,34 +508,107 @@ class ActiveLyricController extends ChangeNotifier {
             }
           }
         } catch (_) {
-          // 取不到就走兜底链。
+          // 取不到就走其他平台兜底链。
+        }
+        if (direct != null && !lyricFitsDuration(direct, _duration)) {
+          direct = null;
+        }
+        // QQ 原生是行级 + 译文/罗马音：仅当兜底链有**时间轴完全对齐**的逐字词时
+        // 才把译文贴过去升级，偏差超过阈值直接丢弃逐字候选，保住 QQ 官方同步词。
+        final allowUpgrade = chain == null || chain!.isNotEmpty;
+        if (direct != null &&
+            direct.isNotEmpty &&
+            !direct.hasWords &&
+            allowUpgrade) {
+          final worded = await findLyrics(
+            q,
+            chain: chain,
+            netease: neteaseLoader,
+            excludeSources: exclude,
+          );
+          if (worded.lrc.hasWords &&
+              LyricParser.alignsInTime(worded.lrc, direct)) {
+            direct = LyricParser.attachTranslations(worded.lrc, direct);
+          }
+        }
+        if (direct != null && direct.isNotEmpty) {
+          return rememberDirectLyrics(q, LyricsFound(direct, 'qq'));
         }
       }
     }
-    // 按 mid 取词只保证「同一首歌」，不保证「同一版」：时长对不上就当没取到。
-    if (direct != null && !lyricFitsDuration(direct, _duration)) direct = null;
 
-    // QQ 原生只有「行级 + 译文」；兜底链（ttml-hub）有逐字时把译文贴上去，
-    // 得到「逐字 + 翻译」。
-    if (direct != null && direct.isNotEmpty && !direct.hasWords) {
-      final worded = await findLyrics(
-        q,
-        chain: chain,
-        netease: neteaseLoader,
-      );
-      if (worded.lrc.hasWords) {
-        direct = LyricParser.attachTranslations(worded.lrc, direct);
+    // 2. 酷狗：优先按音轨指纹 hash 精确走酷狗官方歌词口（直接拿 KRC 逐字）。
+    if (platform == MusicPlatform.kugou &&
+        (kugouLyricLoader != null || chain == null)) {
+      final hash = kugouHashOf(_rid);
+      if (hash != null && hash.isNotEmpty) {
+        exclude.add('kugou');
+        Lrc? direct;
+        try {
+          final loader = kugouLyricLoader;
+          if (loader != null) {
+            direct = await loader(hash, _duration);
+          } else {
+            direct = await KugouFetcher(
+              timeout: const Duration(seconds: 5),
+            ).fetchByHash(
+              hash,
+              duration: _duration,
+              title: q.title,
+              artist: q.artist ?? '',
+            );
+          }
+        } catch (_) {
+          // 取不到就走其他平台兜底链。
+        }
+        if (direct != null &&
+            direct.isNotEmpty &&
+            lyricFitsDuration(direct, _duration)) {
+          return rememberDirectLyrics(q, LyricsFound(direct, 'kugou'));
+        }
       }
     }
 
-    if (direct != null && direct.isNotEmpty) {
-      return rememberDirectLyrics(q, LyricsFound(direct, 'qq'));
+    // 3. 酷我：优先走酷我官方 songinfoandlrc 接口。
+    if (platform == MusicPlatform.kuwo &&
+        (kuwoLyricLoader != null || chain == null)) {
+      final id = kuwoIdOf(_rid);
+      if (id != null && id.isNotEmpty) {
+        exclude.add('kuwo');
+        Lrc? direct;
+        try {
+          final loader = kuwoLyricLoader;
+          if (loader != null) {
+            direct = await loader(id);
+          } else {
+            final client = KuwoMusicClient(timeout: const Duration(seconds: 5));
+            try {
+              direct = await client.lyric(id);
+            } finally {
+              client.close();
+            }
+          }
+        } catch (_) {
+          // 取不到就走其他平台兜底链。
+        }
+        if (direct != null &&
+            direct.isNotEmpty &&
+            lyricFitsDuration(direct, _duration)) {
+          return rememberDirectLyrics(q, LyricsFound(direct, 'kuwo'));
+        }
+      }
     }
 
-    var found = await findLyrics(q, chain: chain, netease: neteaseLoader);
+    // 4. 网易云（findLyrics 内置优先走 neteaseId 官方口）与其余平台兜底链。
+    var found = await findLyrics(
+      q,
+      chain: chain,
+      netease: neteaseLoader,
+      excludeSources: exclude,
+    );
     if (found.isEmpty && !found.failed && q.duration != null) {
-      // 集表时长与真实音轨差十几秒的现场版 / 翻唱：松掉时长再问一次。
-      // 歌名与歌手仍在，只是放宽精度。
+      // 集表时长与真实音轨差几秒的版本：松掉检索时长再问一次，但仍拿真实时长
+      // 做底线复核，绝不把长出一大截的现场版/串烧放进时间轴。
       final loose = LyricQuery(
         title: q.title,
         artist: q.artist,
@@ -478,8 +619,11 @@ class ActiveLyricController extends ChangeNotifier {
         loose,
         chain: chain,
         netease: neteaseLoader,
+        excludeSources: exclude,
       );
-      if (retry.lrc.isNotEmpty) found = retry;
+      if (retry.lrc.isNotEmpty && lyricFitsDuration(retry.lrc, q.duration)) {
+        found = retry;
+      }
     }
     return found;
   }
@@ -488,6 +632,7 @@ class ActiveLyricController extends ChangeNotifier {
     _query = q;
     _rawLrc = stripLyricMeta(found.lrc, q);
     _source = found.source;
+    _fetchedWithoutDuration = q.duration == null && _rawLrc.isNotEmpty;
     _loading = false;
     _failed = found.failed;
     _rebuildLrc();
@@ -504,6 +649,9 @@ class ActiveLyricController extends ChangeNotifier {
     if (upgraded == null || upgraded.lrc.isEmpty) return;
     // 只接受「升级」：已有逐字时，别被一条更晚到的行级结果顶掉。
     if (_lrc.isNotEmpty && !upgraded.lrc.hasWords) return;
+    if (_rawLrc.isNotEmpty && !LyricParser.alignsInTime(upgraded.lrc, _rawLrc)) {
+      return;
+    }
     if (identical(upgraded.lrc, _rawLrc)) return;
     _applyFound(upgraded, q);
   }
@@ -516,12 +664,12 @@ class ActiveLyricController extends ChangeNotifier {
     return i < _lrc.lines.length ? _lrc.lines[i].at : null;
   }
 
-  /// 排下一枚切行定时器。只在 `playing && 有词` 时排。
+  /// 排下一枚切行定时器。只在 `playing && !buffering && 有词` 时排。
   void _reschedule() {
     _boundary?.cancel();
     _boundary = null;
     if (_disposed) return;
-    if (!_playing || _lrc.isEmpty) return;
+    if (!_effectivePlaying || _lrc.isEmpty) return;
     final next = _nextBoundary;
     if (next == null) return;
     final delta = next - _position;
@@ -532,7 +680,7 @@ class ActiveLyricController extends ChangeNotifier {
 
   void _onBoundary() {
     _boundary = null;
-    if (!_playing || _lrc.isEmpty) return;
+    if (!_effectivePlaying || _lrc.isEmpty) return;
     final target = _nextBoundary;
     if (target != null && target > _position) _position = target;
     final before = _activeIndex;
@@ -554,7 +702,8 @@ class ActiveLyricController extends ChangeNotifier {
       failed: _failed,
       activeIndex: _activeIndex,
       revision: _revision,
-      playing: _playing,
+      syncSeq: _syncSeq,
+      playing: _effectivePlaying,
       position: _position,
       simplified: _simplified,
     );
@@ -565,6 +714,7 @@ class ActiveLyricController extends ChangeNotifier {
     'netease' => '网易云音乐',
     'qq' => 'QQ 音乐',
     'kugou' => '酷狗音乐',
+    'kuwo' => '酷我音乐',
     'lrclib' => 'lrclib',
     'lunabeat' => 'ttml-hub',
     _ => source,

@@ -31,14 +31,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 音源收进二级页之后，先从目录进「音源」，入口才在那一页里。
+    // 音源与媒体库收进二级页之后，先从目录进这一组，入口才在那一页里。
     await tester.dragUntilVisible(
-      find.text('音源').last,
+      find.text('音源与媒体库').last,
       find.byType(CustomScrollView),
       const Offset(0, -160),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('音源').last);
+    await tester.tap(find.text('音源与媒体库').last);
     await tester.pumpAndSettle();
     await tester.dragUntilVisible(
       find.text('音源优先级'),
@@ -61,7 +61,7 @@ void main() {
     expect(state.scriptsFirst, isFalse);
     expect(player.sources.scriptsFirst, isFalse);
 
-    // 退回「音源」页后，行尾跟着变成「脚本兜底」。
+    // 退回「音源与媒体库」页后，行尾跟着变成「脚本兜底」。
     await tester.tap(find.bySemanticsLabel('返回设置'));
     await tester.pumpAndSettle();
     await tester.dragUntilVisible(

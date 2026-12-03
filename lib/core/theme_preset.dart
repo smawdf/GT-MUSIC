@@ -3,6 +3,10 @@ import 'package:flutter/material.dart';
 /// 当前播放封面的种子色（全局「封面取色」主题用它）。Shell 换封面时更新。
 final ValueNotifier<Color?> kCoverSeed = ValueNotifier<Color?>(null);
 
+/// 当前播放封面的第二色相种子（双色渐变用）。与 [kCoverSeed] 同步订阅，
+/// 避免第二色相异步到达时全局背景漏刷。
+final ValueNotifier<Color?> kCoverSeed2 = ValueNotifier<Color?>(null);
+
 /// 一套全局配色主题：只存「种子色 + 名字」，具体面颜色由
 /// [MeiloSkin.surfacesOf] 按种子色的色相现算（低彩度、按亮度分深浅）。
 ///

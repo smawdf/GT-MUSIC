@@ -195,11 +195,17 @@ class SkinController extends ChangeNotifier {
 
   /// 种子色按页面亮度校正后的强调色。
   ///
-  /// 为什么不在 getter 里直接算：getter 没有 context，算不出深浅；而 MeiloX
-  /// 的强调色是跟着 MaterialTheme 走的（`MainActivity.kt:517-523` 浅深两套
-  /// 默认值 + `ColorExtractionUtils` 的 HCT 对比度二分）。
-  Color accentFor(bool isDark) =>
-      MeiloAccent.resolve(_accentCustom ? _accent : null, isDark: isDark);
+  /// 当「歌曲动态主题」开启或主题来源为「封面取色」且当前已有封面种子时，
+  /// 跟随当前封面主色（经 [MeiloAccent.resolve] 保证 ≥4.5:1 对比度），与外观页
+  /// 「强调色 · 跟随封面」文案一致；尚未播歌或关闭动态主题时回落到用户选色/墨色。
+  Color accentFor(bool isDark) {
+    final coverSeed = kCoverSeed.value;
+    if ((_dynamicTheme || _themeSource == ThemeSource.cover) &&
+        coverSeed != null) {
+      return MeiloAccent.resolve(coverSeed, isDark: isDark);
+    }
+    return MeiloAccent.resolve(_accentCustom ? _accent : null, isDark: isDark);
+  }
 
   /// 界面字间距，**绝对值**（逻辑像素 / sp），不是倍率。
   ///
@@ -342,10 +348,18 @@ class SkinController extends ChangeNotifier {
   Future<void> setThemeSource(ThemeSource source) async {
     if (_themeSource == source) return;
     _themeSource = source;
+    MeiloSkin.vividCover =
+        source == ThemeSource.cover && _coverMood == CoverMood.vivid;
     // 封面取色本身就是双色渐变（主色相 + 第二色相），切到它时把风格也置为渐变。
     if (source == ThemeSource.cover) {
       _themeStyle = ThemeStyle.gradient;
       MeiloSkin.activeStyle = ThemeStyle.gradient;
+      final seed = kCoverSeed.value;
+      if (seed != null) {
+        MeiloSkin.activePreset = coverPreset(seed, seed2: kCoverSeed2.value);
+      }
+    } else {
+      MeiloSkin.activePreset = preset;
     }
     notifyListeners();
     await _put((sp) => sp.setString(_kSource, themeSourceId(source)));
@@ -360,6 +374,8 @@ class SkinController extends ChangeNotifier {
   Future<void> setCoverMood(CoverMood mood) async {
     if (_coverMood == mood) return;
     _coverMood = mood;
+    MeiloSkin.vividCover =
+        _themeSource == ThemeSource.cover && mood == CoverMood.vivid;
     notifyListeners();
     await _put((sp) => sp.setString(_kCoverMood, coverMoodId(mood)));
   }

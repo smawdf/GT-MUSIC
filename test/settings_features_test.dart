@@ -32,7 +32,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('播放与歌词'));
+    await tester.tap(find.text('播放与音质'));
     await tester.pumpAndSettle();
 
     final row = find.text('允许与其他应用同时播放');
@@ -185,7 +185,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('数据与存储'));
+    final dataGroup = find.text('数据与隐私');
+    await tester.ensureVisible(dataGroup);
+    await tester.pumpAndSettle();
+    await tester.tap(dataGroup);
     await tester.pumpAndSettle();
 
     expect(find.byType(DataSummaryCard), findsOneWidget);

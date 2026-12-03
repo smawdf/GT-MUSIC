@@ -469,21 +469,17 @@ void main() {
       await tester.pumpWidget(harness(AppState()));
       await tester.pumpAndSettle();
 
-      // 自建库现在收在「音源」二级页里：先进音源，再滚到它。
-      await tester.dragUntilVisible(
-        find.text('音源').last,
-        find.byType(CustomScrollView),
-        const Offset(0, -160),
+      // 自建库现在收在「音源与媒体库」二级页里：先进音源，再滚到它。
+      final sourceEntry = find.text('音源与媒体库');
+      await Scrollable.ensureVisible(
+        tester.element(sourceEntry),
+        alignment: 0.5,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('音源').last);
+      await tester.tap(sourceEntry);
       await tester.pumpAndSettle();
       final row = find.text('连接自建库');
-      await tester.scrollUntilVisible(
-        row,
-        120,
-        scrollable: find.byType(Scrollable).first,
-      );
+      await Scrollable.ensureVisible(tester.element(row), alignment: 0.5);
       await tester.pumpAndSettle();
 
       // 未配置时标题写成邀请「连接自建库」，不再摆一个「未配置」的坏消息。
@@ -514,20 +510,16 @@ void main() {
       await tester.pumpWidget(harness(AppState()));
       await tester.pumpAndSettle();
 
-      await tester.dragUntilVisible(
-        find.text('音源').last,
-        find.byType(CustomScrollView),
-        const Offset(0, -160),
+      final sourceEntry = find.text('音源与媒体库');
+      await Scrollable.ensureVisible(
+        tester.element(sourceEntry),
+        alignment: 0.5,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('音源').last);
+      await tester.tap(sourceEntry);
       await tester.pumpAndSettle();
       final row = find.text('自建库');
-      await tester.scrollUntilVisible(
-        row,
-        120,
-        scrollable: find.byType(Scrollable).first,
-      );
+      await Scrollable.ensureVisible(tester.element(row), alignment: 0.5);
       await tester.pumpAndSettle();
 
       expect(find.textContaining('已配置'), findsOneWidget);
