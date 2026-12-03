@@ -47,7 +47,12 @@ class LyricQuery {
     return '$t|$a|${duration?.inSeconds ?? 0}|${neteaseId ?? ''}';
   }
 
-  bool get hasCjk => RegExp(r'[\u4e00-\u9fff]').hasMatch(title);
+  bool get hasCjk => _cjk.hasMatch('$title ${artist ?? ''}');
+
+  /// 汉字判据。带上 Ext-A 与兼容区：歌词标题里偶尔有「㐀」「豈」这类字。
+  static final RegExp _cjk = RegExp(
+    r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]',
+  );
 }
 
 /// 取词结果 + 是谁给的。界面只认 [lrc]，但出错时要知道该怪谁，
@@ -588,6 +593,21 @@ final Map<String, LyricsFound> _cache = <String, LyricsFound>{};
 /// 歌词页仍要重新联网，屏上就会先闪一帧「正在取歌词…」。进程内有效、不落盘。
 final Map<String, LyricsFound> _directCache = <String, LyricsFound>{};
 
+/// 歌词缓存**升级**广播：行级先上屏、逐字（TTML / yrc）后来才到时，[_upgradeCache]
+/// 会把新词写进内存缓存，并在这里发出那条缓存键（[LyricQuery.key]）。
+///
+/// 为什么需要它：歌词页早已拿着行级那份词在唱，后台悄悄升到逐字后，如果界面
+/// 不重读缓存，用户这一整首看到的还是行级扫光 —— 「下次进歌词页才是逐字」。
+/// [ActiveLyricController] 监听这条流，命中当前曲的键就无感换词（同一份 LRC、
+/// 同一份繁简、同一份偏移，切行不闪）。
+///
+/// 广播流：可以有多个监听者（歌词页 + 播放条），且**永不关闭**（进程级单例）。
+final StreamController<String> _upgradeEvents =
+    StreamController<String>.broadcast();
+
+/// 歌词缓存升级事件流，事件是 [LyricQuery.key]。
+Stream<String> get lyricCacheUpgrades => _upgradeEvents.stream;
+
 /// 同步内存缓存查询：命中即「这首词已经在本进程里」。
 ///
 /// 界面层（`LyricsPane._load`）拿它来跳过 `_Phase.loading`：同一首第二次进歌词页
@@ -704,8 +724,10 @@ Future<LyricsFound> findLyrics(
         if (lrc.hasWords) {
           if (!completer.isCompleted) {
             finish(hit);
-          } else if (useDisk) {
-            // 行级已经先上屏，逐字晚到时悄悄升级缓存，下次进歌词页直接是逐字。
+          } else {
+            // 行级已经先上屏，逐字晚到时悄悄升级**内存**缓存并广播，界面收到
+            // 自己的键就无感换词（见 ActiveLyricController）。
+            // 磁盘只在生产链路写（注入假链的测试不该落盘）。
             _upgradeCache(q, hit, persist: useDisk);
           }
         } else {
@@ -889,6 +911,8 @@ void _upgradeCache(LyricQuery q, LyricsFound hit, {bool persist = false}) {
   final cur = _cache[q.key];
   if (cur != null && cur.lrc.hasWords) return;
   _remember(q, hit, persist: persist);
+  // 通知界面：这首词已经升到逐字，正在唱的那一屏可以无感换过去。
+  if (!_upgradeEvents.isClosed) _upgradeEvents.add(q.key);
 }
 
 /// 歌词磁盘缓存：一首一条 JSON，进程重启后第一屏也是本地读盘。

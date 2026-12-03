@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/ui/ios/edge_swipe_back.dart';
@@ -60,6 +62,29 @@ void main() {
     });
   });
 
+  group('松手弹簧（速度继承）', () {
+    test('临界阻尼：mass 1 / stiffness 380 / ratio 1.0', () {
+      expect(kEdgeSwipeSpring.mass, 1);
+      expect(kEdgeSwipeSpring.stiffness, 380);
+      // 临界阻尼的阻尼系数 = 2 * sqrt(mass * stiffness)。
+      expect(
+        kEdgeSwipeSpring.damping,
+        closeTo(2 * math.sqrt(380), 1e-9),
+      );
+    });
+
+    test('归一化速度按屏宽换算，并夹在 ±8 之内', () {
+      // 390dp 上 780px/s = 2 屏宽/秒。
+      expect(edgeSwipeNormalizedVelocity(780, 390), closeTo(2, 1e-9));
+      expect(edgeSwipeNormalizedVelocity(-390, 390), closeTo(-1, 1e-9));
+      // 离谱速度夹住，免得第一帧就冲到端点（看起来像硬切）。
+      expect(edgeSwipeNormalizedVelocity(99999, 390), 8.0);
+      expect(edgeSwipeNormalizedVelocity(-99999, 390), -8.0);
+      // 宽度非法时不产生 NaN。
+      expect(edgeSwipeNormalizedVelocity(500, 0), 0);
+    });
+  });
+
   group('IosEdgeSwipeBack 手势', () {
     const screen = Size(390, 844);
 
@@ -98,7 +123,9 @@ void main() {
       }
       await gesture.up();
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      // 收尾是临界阻尼弹簧（不是固定 200ms 的 easeOut）：从半屏滑出要
+      // ~0.4s 才落定，所以这里等动画自然跑完，而不是拍一个固定时长。
+      await tester.pumpAndSettle();
     }
 
     testWidgets('左边缘 x=8 右拖超过 35% 屏宽，实时上报进度并触发 onDismiss',
@@ -187,6 +214,33 @@ void main() {
       expect(dismissed, 0);
       expect(progress, isEmpty);
       expect(rowSwipes, greaterThan(0));
+    });
+
+    testWidgets('快速右甩（位移只有 15%）也提交：松手速度被弹簧继承', (tester) async {
+      tester.view.physicalSize = screen;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var dismissed = 0;
+      await tester.pumpWidget(
+        host(
+          enabled: true,
+          onProgress: (_) {},
+          onDismiss: () => dismissed++,
+          child: const ColoredBox(color: Colors.white),
+        ),
+      );
+
+      // 只拖 60dp（15% 屏宽），但甩速 1250 px/s：够快，位移远不到 35%。
+      //
+      // 用 flingFrom 而不是 startGesture：TestPointer 的默认时间戳是 0，
+      // 手搓的 moveTo 序列在速度跟踪器眼里「瞬时完成」，报出来的
+      // primaryVelocity 恒为 0 —— 那就测不到「继承速度」这件事了。
+      await tester.flingFrom(const Offset(8, 400), const Offset(60, 0), 1250);
+      await tester.pumpAndSettle();
+
+      expect(dismissed, 1);
     });
 
     testWidgets('enabled: false 时左边缘拖动不触发返回', (tester) async {

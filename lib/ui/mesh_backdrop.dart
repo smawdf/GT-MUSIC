@@ -10,20 +10,20 @@ import '../core/anim_scope.dart';
 import '../core/motion.dart';
 import '../core/theme_preset.dart';
 import '../mesh/album_texture.dart';
-import '../mesh/bhp_mesh.dart';
 import '../models.dart';
 
 /// 流体背景的默认流速（源码 MeshFlowSpeedKey 的默认值 0.25）。
 ///
 /// 0.25 意味着「UV 每秒转 0.5 弧度」—— 慢到几乎看不出在动，这正是桌面端
 /// 动态背景该有的手感：抬眼看它在呼吸，低头听书时又不抢注意力。
+/// 现在它直接喂给 `shaders/ambient_flow.frag` 的 `uTime`。
 const double kMeshFlowSpeed = 0.25;
 
 /// 1/255 的 dither 噪声：AGSL 逐像素加噪是为了压住 32x32 色浆放大后的色带。
 ///
-/// 这里预生成一张 [side]×[side] 的 128±1 灰噪，铺屏时用 `TileMode.repeated`
-/// 平铺、走 `BlendMode.overlay` —— overlay 在 0.5 附近近似恒等，所以
-/// 灰度 128±1 只把亮度抖动 ±1 级：色带被打断，但看不出颗粒。
+/// 新的注入式背景（`ambient_flow.frag`）在片元里自己算这层抖动，不再需要
+/// 一张噪点图；这个函数留给 `test/dither_noise_test.dart` 当纯函数基线
+/// （生成逻辑与颜色范围仍有测试价值），生产链路不再调用。
 Future<ui.Image> buildDitherNoise({int side = 64, int seed = 0x5eed}) {
   final random = math.Random(seed);
   final pixels = Uint8List(side * side * 4);
@@ -45,46 +45,13 @@ Future<ui.Image> buildDitherNoise({int side = 64, int seed = 0x5eed}) {
   return completer.future;
 }
 
-ui.Image? _sharedNoiseImage;
-Future<ui.Image>? _sharedNoisePending;
-
-Future<ui.Image> _ensureSharedNoise() {
-  final cached = _sharedNoiseImage;
-  if (cached != null) return Future<ui.Image>.value(cached);
-  return _sharedNoisePending ??= buildDitherNoise().then((img) {
-    _sharedNoiseImage = img;
-    return img;
-  });
-}
-
-/// 每个 patch 的细分段数。源码 50（5x5 控制点 → 4 万顶点），照抄。
+/// 每个 patch 的细分数。**只作为历史常量保留**。
 ///
-/// 2026-11-07 从 32 提到 50：32 段在 720p 上单格 5.6px，色带交界那条「波浪」
-/// 会露出折线；50 段 3.6px，波浪是软的。代价是顶点 16.6k → 40.4k（每帧重算
-/// uv 约 320KB），中端机仍在 1ms 内；哪台低端机掉帧再单独退回 32。
+/// 老实现（BHP 网格 + drawVertices）用它算顶点密度：50 段 × 4 patch = 200×200
+/// = 40,401 个顶点、8 万个三角形。现在背景是一个全屏矩形 + GLSL 片元着色器，
+/// 这个常量不再影响渲染；`BhpMesh` 的单测与旧的 control point 数据仍在用它。
 const int kMeshSubdivision = 50;
 
-/// 播放页的流体背景：把封面压成 32x32 色浆，铺在一张 BHP 网格上慢慢转。
-///
-/// 与 MeiloX 的 FluidBackground 的对应关系：
-///   - 网格：lib/mesh/bhp_mesh.dart 一比一复刻，几何按画布尺寸缓存一次
-///   - 色浆：lib/mesh/album_texture.dart 一比一复刻（六步调色 + 四趟模糊）
-///   - 采样：源码用 AGSL 片元着色器逐像素算 `finalUV`，这里把同一个公式
-///     算在「逐顶点纹理坐标」上 —— 三角形内是线性插值，而旋转本身是线性
-///     变换，两者数学等价，于是不需要着色器也能跑在 GPU 上（双线性由
-///     ImageShader 的 FilterQuality 提供）
-///   - 时间：只有「正在播放且没开静态模式」才累加，暂停时冻在当前角度
-///
-/// 为什么不用 ImageShader 的 local matrix 上旋转（最初就是这么写的）：
-/// Impeller 在 drawVertices 上不认那个矩阵 —— 改矩阵后每帧都重绘画布，
-/// 但整块图案一动不动。改成旋转画布更糟：转的是整块几何，屏幕四角会露黑。
-/// 所以旋转落在纹理坐标上，每帧重算 16384 个顶点的 uv（约 128KB）。
-///
-/// 唯一没搬的是音频频谱响应（scale/contrast/saturation 随低/中/高频抖动）：
-/// 本 App 的播放链路没有 FFT 输出 —— just_audio 只给 `androidAudioSessionId`，
-/// 拿频谱要么走 Android Visualizer（要 RECORD_AUDIO，听书 App 不接受）、
-/// 要么自己解 PCM 跑 FFT。两条都不划算，于是取常数 1.0，
-/// 代价是少了「低音一沉、背景跟着胀」那一下。
 /// 网格底图的整体亮度乘子。
 ///
 /// 上游 MeiloX 在 `AlbumTextureProcessor` 里把封面降到 32×32 之后还要过
@@ -108,6 +75,93 @@ double effectiveMeshBrightness(double baseBrightness, double averageLuminance) {
   return baseBrightness * (1.0 - 0.36 * t);
 }
 
+/// 流体背景的刷新间隔：约 30fps。
+///
+/// 背景是 0.25 rad/s 的慢流体，肉眼根本分不出 30 与 120fps；而 120Hz 手机上
+/// 每一帧都要重采样一次整屏（2 次纹理采样 + 抖动 + 暗角），白白多烧 75% 的
+/// GPU（Issue #9）。低于这个间隔的 tick 直接跳过，时间照样累加。
+const Duration kAmbientFlowFrameInterval = Duration(milliseconds: 32);
+
+/// 全屏矩形的 shader 程序（进程级缓存）。
+///
+/// `FragmentProgram.fromAsset` 是一次 100–300ms 的编译；播放页每次展开都重新
+/// 编译一遍会让首帧明显卡一下。程序本身是不可变对象，可以安全共享；每个
+/// `_MeshPainter` 各自 `fragmentShader()` 一份，避免交叉淡入的两层在同一帧
+/// 互相覆盖 uniform。
+ui.FragmentProgram? _ambientFlowProgram;
+Future<ui.FragmentProgram?>? _ambientFlowPending;
+
+/// 资源路径：与 `pubspec.yaml` 的 `flutter: shaders:` 一一对应。
+const String kAmbientFlowShaderAsset = 'shaders/ambient_flow.frag';
+
+/// 取（必要时编译）`ambient_flow.frag`。测试环境 / 不支持 shader 的平台返回
+/// null，调用方平滑降级到纯 Flutter 的径向柔光。
+Future<ui.FragmentProgram?> ensureAmbientFlowProgram() {
+  final cached = _ambientFlowProgram;
+  if (cached != null) return Future<ui.FragmentProgram?>.value(cached);
+  return _ambientFlowPending ??= () async {
+    try {
+      final program = await ui.FragmentProgram.fromAsset(
+        kAmbientFlowShaderAsset,
+      );
+      _ambientFlowProgram = program;
+      return program;
+    } catch (_) {
+      // 单元测试里没有 shader 资产、老设备不支持 RuntimeEffect：静默降级。
+      return null;
+    }
+  }();
+}
+
+/// 仅供测试：清掉程序缓存，模拟「第一次进播放页」。
+@visibleForTesting
+void debugResetAmbientFlowProgram() {
+  _ambientFlowProgram = null;
+  _ambientFlowPending = null;
+}
+
+/// 从 32×32 色浆里取几块柔和光斑的颜色（降级路径的颜料）。
+///
+/// 不用 `toByteData`（异步、每帧都要等）：[AlbumTexture.sampleArgb] 是纯 Dart
+/// 的镜像双线性采样，32×32 上取 6 个点共 6 次查表，可以忽略不计。
+List<Color> albumSoftLightColors(AlbumTexture texture) {
+  const points = <List<double>>[
+    <double>[0.22, 0.24],
+    <double>[0.74, 0.20],
+    <double>[0.50, 0.52],
+    <double>[0.18, 0.76],
+    <double>[0.80, 0.72],
+    <double>[0.52, 0.90],
+  ];
+  final out = <Color>[];
+  for (final p in points) {
+    final argb = texture.sampleArgb(p[0], p[1]);
+    final hsl = HSLColor.fromColor(Color(argb));
+    // 光斑要「发光」而不是「一块色块」：亮度抬到 0.5 以上，饱和度收一点，
+    // 否则暗封面的降级背景几乎是一整片黑。
+    out.add(
+      HSLColor.fromAHSL(
+        1,
+        hsl.hue,
+        hsl.saturation.clamp(0.0, 0.72),
+        math.max(hsl.lightness, 0.46),
+      ).toColor(),
+    );
+  }
+  return out;
+}
+
+/// 播放页的流体背景：把封面压成 32×32 色浆，交给 GLSL 弥散流体铺满整屏。
+///
+/// 与 MeiloX 的 FluidBackground 的对应关系：
+///   - 色浆：`lib/mesh/album_texture.dart` 一比一复刻（六步调色 + 模糊）
+///   - 流体：`shaders/ambient_flow.frag` 逐像素做两级域扭曲 + 两层反向旋转，
+///     只画 **1 个全屏矩形（2 个三角形）**。旧实现是 40,401 顶点 / 8 万三角形
+///     的 CPU 网格（Issue #3 的性能问题）
+///   - 时间：只有「正在播放且没开静态模式」才累加，暂停时冻在当前角度
+///
+/// 降级：测试环境或拿不到 shader 时走 [AmbientSoftPainter] 的纯 Flutter
+/// 径向柔光 —— 没有任何 `BlendMode.overlay`，也不再画自折叠网格。
 class MeshFlowBackdrop extends StatefulWidget {
   const MeshFlowBackdrop({
     super.key,
@@ -127,21 +181,22 @@ class MeshFlowBackdrop extends StatefulWidget {
   final bool playing;
 
   /// 静止模式（源码 `MeshStaticModeKey`，设置页可关）：冻在当前角度不转，
-  /// 只留一张静态网格底色。省电，也让「不想看东西一直动」的人有处可关。
+  /// 只留一张静态底色。省电，也让「不想看东西一直动」的人有处可关。
   final bool staticMode;
 
   /// 色浆还没就绪（或封面缺失）时铺在下面的东西：播放页传旧的模糊光斑。
   final Widget fallback;
 
+  /// 历史参数：老网格的细分段数。GLSL 路径不再使用，保留是为了不改调用方。
   final int subdivision;
   final double flowSpeed;
 
-  /// 固定控制点组合用（测试与截图需要可复现），默认按封面地址取。
+  /// 历史参数：老网格的控制点种子。GLSL 路径不再使用。
   final int? seed;
   final double brightness;
 
-  /// 预热当前封面的色浆、GPU 纹理、网格与抖动噪声：在首页换歌时提前做好，
-  /// 这样点开播放页第 0 帧就有彩色流体底，避免展开中途才解码建网掉帧或闪灰。
+  /// 预热当前封面的色浆与 shader 程序：在首页换歌时提前做好，这样点开播放页
+  /// 第 0 帧就有彩色流体底，避免展开中途才解码建网掉帧或闪灰。
   static Future<void> prewarm(
     String url, {
     int subdivision = kMeshSubdivision,
@@ -149,12 +204,9 @@ class MeshFlowBackdrop extends StatefulWidget {
   }) async {
     if (url.isEmpty) return;
     try {
-      final effectiveSeed = seed ?? url.hashCode;
-      BhpMesh.buildForSeed(effectiveSeed, subdivision: subdivision);
-      final noiseFuture = _ensureSharedNoise();
+      unawaited(ensureAmbientFlowProgram());
       final texture = await loadAlbumTexture(url);
       if (texture != null) await texture.toImage();
-      await noiseFuture;
     } catch (_) {
       // 预热只是提速，失败不阻断任何主流程。
     }
@@ -171,25 +223,27 @@ class _MeshFlowBackdropState extends State<MeshFlowBackdrop>
   Ticker? _ticker;
   Duration _lastElapsed = Duration.zero;
 
+  /// 上一次真正发布新时间的 tick（30fps 限频用）。
+  Duration _lastPublish = Duration.zero;
+
+  /// 被限频吃掉的时长，攒到下一次发布一起加上（不丢时间）。
+  double _pendingSeconds = 0;
+
   ui.Image? _image;
-  ui.Image? _noise;
-  BhpMesh? _mesh;
+  List<Color> _colors = const <Color>[];
 
   /// 当前色浆的平均感知亮度：喂给 [effectiveMeshBrightness] 做自适应压暗。
-  /// 命中预热缓存与异步解码完成两条路径都会写这里。
   double _avgLuminance = 0;
 
-  /// 换封面时的上一帧图层：垫在新图层下面做交叉淡入，淡完之后立刻清掉
-  /// （静止渲染不再多画一遍 4 万顶点）。
+  /// 换封面时的上一帧图层：垫在新图层下面做交叉淡入，淡完之后立刻清掉。
   ui.Image? _prevImage;
-  BhpMesh? _prevMesh;
+  List<Color> _prevColors = const <Color>[];
   double _prevBrightness = kMeshBrightness;
 
-  /// 是否需要淡入：首帧已从预热缓存同步命中时直接满透绘制，省去展开期整屏 Opacity 层。
+  /// 是否需要淡入：首帧已从预热缓存同步命中时直接满透绘制。
   bool _fadeIn = true;
 
-  /// 当前这次淡入是不是「换封面交叉淡入」（560ms easeInOutCubic），
-  /// 而不是首次异步解码完成后的常规淡入（500ms Motion.enter）。
+  /// 当前这次淡入是不是「换封面交叉淡入」（560ms easeInOutCubic）。
   bool _crossFade = false;
 
   /// 换封面交叉淡入时长。与封面态/展开态的其他 560ms 过渡同一节奏。
@@ -198,82 +252,79 @@ class _MeshFlowBackdropState extends State<MeshFlowBackdrop>
   /// 换封面时作废旧请求（异步解码回来时封面早就切了）。
   int _token = 0;
 
+  /// 已编译好的 shader 程序。测试环境里一直是 null → 走降级画笔。
+  ui.FragmentProgram? _program;
+
+  /// [TickerMode.valuesOf] 的缓存值：didChangeDependencies 里更新。
+  bool _tickerMode = true;
+
   @override
   void initState() {
     super.initState();
     _ticker = createTicker(_onTick);
-    // 形变期间停表：流体每帧都新建 Vertices + 128KB 的 Float32List 再
-    // drawVertices(a 整屏 imageShader)，这笔开销叠在缩放/裁剪上就是必掉帧。
-    // 停表的视觉效果几乎为零 —— 这段只有 0.7 秒，画面本来在缩放。
+    // 形变期间停表：这段只有 0.7 秒，画面本来在缩放，停表看不出来。
     playerSheetAnimating.addListener(_syncTicker);
+    // 进后台 / 多任务栏：立刻停表，回来时不补帧（见 [appInForeground]）。
+    appInForeground.addListener(_syncTicker);
+    unawaited(_loadProgram());
     if (_hydrateFromCache()) {
       _fadeIn = false;
-      if (_noise == null) {
-        unawaited(
-          _ensureSharedNoise().then((n) {
-            if (mounted && _noise == null) setState(() => _noise = n);
-          }),
-        );
-      }
     } else {
       _load();
     }
+  }
+
+  Future<void> _loadProgram() async {
+    final program = await ensureAmbientFlowProgram();
+    if (!mounted || program == null) return;
+    setState(() => _program = program);
   }
 
   bool _hydrateFromCache() {
     final cachedTex = cachedAlbumTexture(widget.url);
     final cachedImg = cachedTex?.cachedImage;
     if (cachedImg == null) return false;
-    final effectiveSeed = widget.seed ?? widget.url.hashCode;
-    final cachedMesh =
-        BhpMesh.cachedForSeed(effectiveSeed, subdivision: widget.subdivision) ??
-        BhpMesh.buildForSeed(effectiveSeed, subdivision: widget.subdivision);
     _image = cachedImg;
-    _mesh = cachedMesh;
-    _noise = _sharedNoiseImage;
-    _avgLuminance = cachedTex!.averageLuminance;
+    _colors = albumSoftLightColors(cachedTex!);
+    _avgLuminance = cachedTex.averageLuminance;
     return true;
   }
 
   /// 换封面时怎么过渡：有旧图层就把它垫在下面、新图层 0 → 1 交叉淡入；
   /// 没有旧图层（首次打开命中预热缓存）就直出，不加任何 Opacity 层。
-  ///
-  /// [instantWhenNoPrev] 为 true 时，「没有旧图层」走 0ms 直出；为 false 时
-  /// 走常规 500ms 淡入（异步解码完成的首帧）。
   void _startFade({
     required ui.Image? oldImage,
-    required BhpMesh? oldMesh,
+    required List<Color> oldColors,
     required double oldBrightness,
     required bool instantWhenNoPrev,
   }) {
     final newImage = _image;
     final canCrossFade =
         oldImage != null &&
-        oldMesh != null &&
         newImage != null &&
         !identical(oldImage, newImage) &&
         !Motion.reduced(context);
     if (canCrossFade) {
       _prevImage = oldImage;
-      _prevMesh = oldMesh;
+      _prevColors = oldColors;
       _prevBrightness = oldBrightness;
       _fadeIn = true;
       _crossFade = true;
     } else {
       _prevImage = null;
-      _prevMesh = null;
+      _prevColors = const <Color>[];
       _crossFade = false;
       _fadeIn = !instantWhenNoPrev;
     }
   }
 
-  /// 交叉淡入结束：把上一帧图层摘掉，静止态不再多画一遍 4 万顶点。
+  /// 交叉淡入结束：把上一帧图层摘掉，静止态不再多画一遍。
   void _onFadeEnd() {
     if (!mounted) return;
-    if (_prevImage == null && _prevMesh == null) return;
+    if (_prevImage == null) return;
     setState(() {
       _prevImage = null;
-      _prevMesh = null;
+      _prevColors = const <Color>[];
       _crossFade = false;
     });
   }
@@ -281,6 +332,8 @@ class _MeshFlowBackdropState extends State<MeshFlowBackdrop>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // TickerMode 变化（页签被盖住 / 播放页收起）会走到这里。
+    _tickerMode = TickerMode.valuesOf(context).enabled;
     _syncTicker();
   }
 
@@ -289,9 +342,9 @@ class _MeshFlowBackdropState extends State<MeshFlowBackdrop>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.url != widget.url) {
       // 先留住「此刻屏上这一帧」：命中缓存时 _hydrateFromCache 会当场覆盖
-      // _image/_mesh，不先存下来就没有旧图层可淡出了。
+      // _image，不先存下来就没有旧图层可淡出了。
       final oldImage = _image;
-      final oldMesh = _mesh;
+      final oldColors = _colors;
       final oldBrightness = effectiveMeshBrightness(
         oldWidget.brightness,
         _avgLuminance,
@@ -300,7 +353,7 @@ class _MeshFlowBackdropState extends State<MeshFlowBackdrop>
         _token++;
         _startFade(
           oldImage: oldImage,
-          oldMesh: oldMesh,
+          oldColors: oldColors,
           oldBrightness: oldBrightness,
           // 首次打开就命中预热缓存：0ms 直出，不额外挂一层 Opacity。
           instantWhenNoPrev: true,
@@ -308,13 +361,14 @@ class _MeshFlowBackdropState extends State<MeshFlowBackdrop>
       } else {
         // 缓存没命中：旧图层先撤掉，等 _load 解完再按同一规则决定是否淡入。
         _prevImage = null;
-        _prevMesh = null;
+        _prevColors = const <Color>[];
         _crossFade = false;
         _load();
       }
     }
     if (oldWidget.playing != widget.playing ||
-        oldWidget.staticMode != widget.staticMode) {
+        oldWidget.staticMode != widget.staticMode ||
+        oldWidget.flowSpeed != widget.flowSpeed) {
       _syncTicker();
     }
   }
@@ -322,6 +376,7 @@ class _MeshFlowBackdropState extends State<MeshFlowBackdrop>
   @override
   void dispose() {
     playerSheetAnimating.removeListener(_syncTicker);
+    appInForeground.removeListener(_syncTicker);
     _ticker?.dispose();
     _time.dispose();
     super.dispose();
@@ -334,9 +389,14 @@ class _MeshFlowBackdropState extends State<MeshFlowBackdrop>
         widget.playing &&
         !widget.staticMode &&
         !Motion.reduced(context) &&
-        !playerSheetAnimating.value;
+        !playerSheetAnimating.value &&
+        appInForeground.value &&
+        _tickerMode;
     if (want && !ticker.isActive) {
+      // 从「此刻」重新起表：后台待过一段时间也不会攒出一个巨大的 dt。
       _lastElapsed = Duration.zero;
+      _lastPublish = Duration.zero;
+      _pendingSeconds = 0;
       ticker.start();
     } else if (!want && ticker.isActive) {
       ticker.stop();
@@ -344,13 +404,19 @@ class _MeshFlowBackdropState extends State<MeshFlowBackdrop>
   }
 
   void _onTick(Duration elapsed) {
-    final dt = _lastElapsed == Duration.zero
-        ? Duration.zero
-        : elapsed - _lastElapsed;
+    if (_lastElapsed == Duration.zero) {
+      _lastElapsed = elapsed;
+      _lastPublish = elapsed;
+      return;
+    }
+    final dt = elapsed - _lastElapsed;
     _lastElapsed = elapsed;
-    // 30fps 的间隔是 33ms；掉帧到 100ms 以上按 100ms 算，
-    // 免得后台待久了回来一下子转过去一大截。
-    final seconds = (dt.inMicroseconds / 1e6).clamp(0.0, 0.1);
+    // 掉到 100ms 以上按 100ms 算（后台回来 / 主线程卡顿），不要一次转一大截。
+    _pendingSeconds += (dt.inMicroseconds / 1e6).clamp(0.0, 0.1);
+    if (elapsed - _lastPublish < kAmbientFlowFrameInterval) return;
+    _lastPublish = elapsed;
+    final seconds = _pendingSeconds;
+    _pendingSeconds = 0;
     if (seconds <= 0) return;
     _time.value += seconds * widget.flowSpeed;
   }
@@ -359,59 +425,43 @@ class _MeshFlowBackdropState extends State<MeshFlowBackdrop>
     final token = ++_token;
     final loaded = await loadAlbumTexture(widget.url);
     if (!mounted || token != _token) return;
-    // Keep the current album visible while its replacement loads.
-    //
     // `loadAlbumTexture` 只有两种 null：拿不到字节（4 秒预算超时 / 断网）或
     // 解码失败。那是「这一次没取到图」，不是「这张封面没有颜色」—— 一律回落
-    // flatGray 会让整块背景在用户眼皮底下从暖橙变成纯灰，而且 url 不变就不会
-    // 重载（实拍 shots/q_09_after_back.png：R=G=B、饱和度 0.00）。所以失败时
-    // 保留屏上已有的纹理，只有还没有任何纹理可用时才退回中性灰。
+    // flatGray 会让整块背景在用户眼皮底下从暖橙变成纯灰。
     if (loaded == null && _image != null) return;
     final texture = loaded ?? AlbumTexture.flatGray();
 
     final image = await texture.toImage();
     if (!mounted || token != _token) return;
 
-    final effectiveSeed = widget.seed ?? widget.url.hashCode;
-    final mesh = BhpMesh.buildForSeed(
-      effectiveSeed,
-      subdivision: widget.subdivision,
-    );
-
-    final noise = _noise ??= await _ensureSharedNoise();
-    if (!mounted || token != _token) return;
-
     final oldImage = _image;
-    final oldMesh = _mesh;
+    final oldColors = _colors;
     final oldBrightness = effectiveMeshBrightness(
       widget.brightness,
       _avgLuminance,
     );
     _image = image;
-    _mesh = mesh;
-    _noise = noise;
+    _colors = albumSoftLightColors(texture);
     _avgLuminance = texture.averageLuminance;
-    // 从一首有封面的歌换到另一首：旧色浆垫在下面做 560ms 交叉淡入；
-    // 首次加载（还没有旧图）仍走常规 500ms 淡入。
     _startFade(
       oldImage: oldImage,
-      oldMesh: oldMesh,
+      oldColors: oldColors,
       oldBrightness: oldBrightness,
       instantWhenNoPrev: false,
     );
     setState(() {});
   }
 
-  /// 把一张色浆铺成一层。prev/current 共用同一份噪点与时间轴。
-  Widget _layer(ui.Image image, BhpMesh mesh, double brightness) {
+  /// 把一张色浆铺成一层。prev/current 共用同一份时间轴。
+  Widget _layer(ui.Image image, List<Color> colors, double brightness) {
     return RepaintBoundary(
       child: CustomPaint(
         painter: _MeshPainter(
-          mesh: mesh,
           image: image,
-          noise: _noise,
+          colors: colors,
           time: _time,
           brightness: brightness,
+          program: _program,
         ),
         child: const SizedBox.expand(),
       ),
@@ -421,18 +471,16 @@ class _MeshFlowBackdropState extends State<MeshFlowBackdrop>
   @override
   Widget build(BuildContext context) {
     final image = _image;
-    final mesh = _mesh;
-    final painted = image != null && mesh != null
+    final painted = image != null
         ? _layer(
             image,
-            mesh,
+            _colors,
             effectiveMeshBrightness(widget.brightness, _avgLuminance),
           )
         : null;
     final prevImage = _prevImage;
-    final prevMesh = _prevMesh;
-    final previous = prevImage != null && prevMesh != null
-        ? _layer(prevImage, prevMesh, _prevBrightness)
+    final previous = prevImage != null
+        ? _layer(prevImage, _prevColors, _prevBrightness)
         : null;
     return Stack(
       fit: StackFit.expand,
@@ -521,7 +569,7 @@ class NowPlayingBackdrop extends StatelessWidget {
           ),
         );
       case PlayerBackground.coverGradient:
-        // 纯 Flutter 渐变：零 4 万顶点开销，切歌时颜色自己淡过去。
+        // 纯 Flutter 渐变：零 GPU 采样开销，切歌时颜色自己淡过去。
         return SizedBox.expand(
           child: AnimatedContainer(
             key: const ValueKey<String>('now-playing-bg-cover-gradient'),
@@ -598,202 +646,156 @@ Color _darkTone(Color color, double lightness) {
   ).toColor();
 }
 
+/// 播放页流体背景的画笔。
+///
+/// 两条路径：
+/// 1. **GLSL**（生产）：`ambient_flow.frag` 铺一个全屏矩形，2 个三角形；
+/// 2. **降级**（测试 / 不支持 RuntimeEffect）：[AmbientSoftPainter] 的多层
+///    径向柔光。绝不使用 `BlendMode.overlay` —— 它在不同 GPU 上的 gamma
+///    处理不一致，浅色封面上会突然糊成一片灰。
+///
+/// 类名与 `image` 字段保持不变：`test/now_playing_backdrop_test.dart` 靠
+/// `runtimeType.toString() == '_MeshPainter'` 数图层、靠 `image` 断言
+/// 「最后画的是新色浆」。
 class _MeshPainter extends CustomPainter {
   _MeshPainter({
-    required this.mesh,
     required this.image,
-    required this.noise,
+    required this.colors,
     required this.time,
     required this.brightness,
+    required this.program,
   }) : super(repaint: time);
 
-  final BhpMesh mesh;
   final ui.Image image;
-  final ui.Image? noise;
+  final List<Color> colors;
   final ValueNotifier<double> time;
   final double brightness;
+  final ui.FragmentProgram? program;
 
-  /// 旋转中心：uv 空间里的 (0.2, 0.2)（源码 centered = uv - float2(0.2)）。
-  ///
-  /// 偏心不是笔误 —— 绕正中心转，图案会像唱片一样规规矩矩地原地打转；
-  /// 偏心之后每次转动都从左上往右下抹过去，才有流体的错觉。
-  static const double _centerX = 0.2;
-  static const double _centerY = 0.2;
-
-  /// 铺到屏幕上的顶点（屏幕像素，已按 cover 放大），随画布尺寸缓存。
-  Float32List? _positions;
-  Size? _positionsSize;
-
-  /// 复用 UV 缓冲区与 Shader，避免每帧分配 320KB 临时数组。
-  Float32List? _uvs;
-  ui.ImageShader? _imageShader;
-  ui.Image? _shaderImage;
-  ui.ImageShader? _noiseShader;
-  ui.Image? _shaderNoise;
+  ui.FragmentShader? _shader;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
 
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()..color = const Color(0xFF000000),
-    );
-
-    // 旋转只能算在纹理坐标上，不能交给 ImageShader 的 local matrix：
-    // Impeller 在 drawVertices 上不认那个矩阵（实测改矩阵后整块画面一动不动），
-    // 也不能靠 canvas 旋转 —— 那样转的是「整块几何」，屏幕四角会露黑边。
-    // 于是每帧按源码原式重算一遍 uv：
-    //   finalUV = rotate(uv - 0.2, time * 2) + 0.5
-    //   texel   = finalUV * textureSize
-    // 三角形内是线性插值，而旋转是线性变换，所以这套逐顶点旋转与逐像素
-    // 采样数学等价，不需要额外细分。
-    final edge = image.width.toDouble();
-    final theta = time.value * 2;
-    final cosT = math.cos(theta);
-    final sinT = math.sin(theta);
-    final count = mesh.vertexCount;
-    var uvs = _uvs;
-    if (uvs == null || uvs.length != count * 2) {
-      uvs = Float32List(count * 2);
-      _uvs = uvs;
+    final shader = _shaderFor(size);
+    if (shader != null) {
+      canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
+      return;
     }
-    final srcCoords = mesh.textureCoords;
-    for (var i = 0; i < count; i++) {
-      final i2 = i * 2;
-      final u = srcCoords[i2] - _centerX;
-      final v = srcCoords[i2 + 1] - _centerY;
-      uvs[i2] = (u * cosT - v * sinT + 0.5) * edge;
-      uvs[i2 + 1] = (u * sinT + v * cosT + 0.5) * edge;
-    }
-
-    if (!identical(_shaderImage, image)) {
-      _shaderImage = image;
-      _imageShader = ui.ImageShader(
-        image,
-        TileMode.mirror,
-        TileMode.mirror,
-        Matrix4.identity().storage,
-      );
-    }
-
-    final paint = Paint()
-      ..colorFilter = ColorFilter.matrix([
-        brightness,
-        0,
-        0,
-        0,
-        0,
-        0,
-        brightness,
-        0,
-        0,
-        0,
-        0,
-        0,
-        brightness,
-        0,
-        0,
-        0,
-        0,
-        0,
-        1,
-        0,
-      ])
-      ..filterQuality = FilterQuality.medium
-      ..shader = _imageShader;
-
-    canvas.drawVertices(
-      ui.Vertices.raw(
-        ui.VertexMode.triangles,
-        _positionsFor(size),
-        textureCoordinates: uvs,
-        indices: mesh.indices,
-      ),
-      BlendMode.srcOver,
-      paint,
-    );
-    _paintDither(canvas, size);
-    _paintVignette(canvas, size);
+    AmbientSoftPainter(
+      colors: colors,
+      time: time.value,
+      brightness: brightness,
+    ).paint(canvas, size);
   }
 
-  /// 1/255 dither：overlay 一张 128±1 灰噪，只抖亮度一级。
-  ///
-  /// 放在网格之后、暗角之前 —— 暗角是刻意压暗的，抖动要打断的是色浆的色带。
-  void _paintDither(Canvas canvas, Size size) {
-    final noise = this.noise;
-    if (noise == null) return;
-    if (!identical(_shaderNoise, noise)) {
-      _shaderNoise = noise;
-      _noiseShader = ui.ImageShader(
-        noise,
-        TileMode.repeated,
-        TileMode.repeated,
-        Matrix4.identity().storage,
-      );
-    }
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()
-        ..blendMode = BlendMode.overlay
-        ..filterQuality = FilterQuality.none
-        ..shader = _noiseShader,
-    );
-  }
-
-  /// 顶点铺到屏幕上：按 cover 放大，不拉伸变形。
-  ///
-  /// 几何与纹理分开走 —— 位置用 BHP 的变形网格（鼓包在这里），纹理坐标用
-  /// 未变形的 uv（颜色贴附在这里）。两者混用会让鼓包把图案也一起拧掉。
-  Float32List _positionsFor(Size size) {
-    final cached = _positions;
-    if (cached != null && _positionsSize == size) return cached;
-
-    final count = mesh.vertexCount;
-    final positions = Float32List(count * 2);
-    final aspect = size.width / size.height;
-    final scaleX = aspect > 1 ? 1.0 : 1 / aspect;
-    final scaleY = aspect > 1 ? aspect : 1.0;
-    final halfW = size.width * 0.5;
-    final halfH = size.height * 0.5;
-    for (var i = 0; i < count; i++) {
-      final x = mesh.positions[i * 2] * scaleX;
-      final y = mesh.positions[i * 2 + 1] * scaleY;
-      positions[i * 2] = (x + 1) * halfW;
-      positions[i * 2 + 1] = (1 - y) * halfH;
-    }
-    _positions = positions;
-    _positionsSize = size;
-    return positions;
-  }
-
-  /// 暗角：距中心 0.3 起压暗，0.8 处压到 40%（源码 0.6 + vignette * 0.4）。
-  ///
-  /// 在缩放过的坐标系里画，于是等距线和 uv 空间一一对应 —— 直接把圆画在
-  /// 画布上会变成两个方向压得不一样宽。
-  void _paintVignette(Canvas canvas, Size size) {
-    canvas.save();
-    canvas.scale(size.width, size.height);
-    final shader = ui.Gradient.radial(
-      const Offset(0.5, 0.5),
-      0.8,
-      const <Color>[
-        Color(0x00000000),
-        Color(0x10000000),
-        Color(0x33000000),
-        Color(0x56000000),
-        Color(0x66000000),
-      ],
-      const <double>[0.375, 0.53125, 0.6875, 0.84375, 1.0],
-    );
-    canvas.drawRect(const Rect.fromLTWH(0, 0, 1, 1), Paint()..shader = shader);
-    canvas.restore();
+  /// 复用一个 FragmentShader（uniform 每次 paint 重写）。
+  ui.FragmentShader? _shaderFor(Size size) {
+    final program = this.program;
+    if (program == null) return null;
+    final shader = _shader ??= program.fragmentShader();
+    shader
+      ..setFloat(0, size.width)
+      ..setFloat(1, size.height)
+      ..setFloat(2, time.value)
+      ..setFloat(3, brightness)
+      ..setImageSampler(0, image);
+    return shader;
   }
 
   @override
   bool shouldRepaint(covariant _MeshPainter oldDelegate) =>
-      oldDelegate.mesh != mesh ||
       oldDelegate.image != image ||
-      oldDelegate.noise != noise ||
-      oldDelegate.brightness != brightness;
+      oldDelegate.time != time ||
+      oldDelegate.brightness != brightness ||
+      oldDelegate.program != program;
+}
+
+/// 降级路径：多层径向柔光。
+///
+/// 配方刻意简单：深色底 + 6 团不同色相的低频光斑（位置随时间轻微漂移）+
+/// 一道柔和暗角。全部是 `srcOver` 的径向渐变 —— 没有任何 `BlendMode.overlay`，
+/// 也没有网格，所以**不可能**出现自折叠三角形。
+class AmbientSoftPainter {
+  const AmbientSoftPainter({
+    required this.colors,
+    required this.time,
+    required this.brightness,
+  });
+
+  final List<Color> colors;
+  final double time;
+  final double brightness;
+
+  /// 光斑各自的锚点（相对画布 0..1）。
+  static const List<List<double>> anchors = <List<double>>[
+    <double>[0.22, 0.24],
+    <double>[0.74, 0.20],
+    <double>[0.50, 0.52],
+    <double>[0.18, 0.76],
+    <double>[0.80, 0.72],
+    <double>[0.52, 0.90],
+  ];
+
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final rect = Offset.zero & size;
+    final base = brightness.clamp(0.0, 2.0);
+    canvas.drawRect(rect, Paint()..color = _scale(const Color(0xFF0B0D12), base));
+
+    if (colors.isEmpty) return;
+    final short = size.shortestSide;
+    for (var i = 0; i < colors.length && i < anchors.length; i++) {
+      final a = anchors[i];
+      // 慢速漂移：0.03 的幅度、不同相位，像云在呼吸一样挪一点点。
+      final driftX = 0.03 * math.sin(time * 0.21 + i * 1.7);
+      final driftY = 0.03 * math.cos(time * 0.17 + i * 2.3);
+      final center = Offset(
+        (a[0] + driftX) * size.width,
+        (a[1] + driftY) * size.height,
+      );
+      final radius = short * (0.46 + 0.07 * (i % 3));
+      final color = _scale(colors[i], base);
+      final shader = ui.Gradient.radial(
+        center,
+        radius,
+        <Color>[
+          color.withValues(alpha: 0.52),
+          color.withValues(alpha: 0.20),
+          color.withValues(alpha: 0.0),
+        ],
+        const <double>[0.0, 0.55, 1.0],
+      );
+      canvas.drawRect(rect, Paint()..shader = shader);
+    }
+
+    // 柔和暗角：与 shader 内那条同配方，保证两条路径的观感一致。
+    canvas.save();
+    canvas.scale(size.width, size.height);
+    final vignette = ui.Gradient.radial(
+      const Offset(0.5, 0.5),
+      0.82,
+      const <Color>[
+        Color(0x00000000),
+        Color(0x14000000),
+        Color(0x38000000),
+        Color(0x5C000000),
+        Color(0x6E000000),
+      ],
+      const <double>[0.36, 0.53, 0.70, 0.86, 1.0],
+    );
+    canvas.drawRect(
+      const Rect.fromLTWH(0, 0, 1, 1),
+      Paint()..shader = vignette,
+    );
+    canvas.restore();
+  }
+
+  static Color _scale(Color color, double factor) => Color.from(
+    alpha: color.a,
+    red: (color.r * factor).clamp(0.0, 1.0),
+    green: (color.g * factor).clamp(0.0, 1.0),
+    blue: (color.b * factor).clamp(0.0, 1.0),
+  );
 }

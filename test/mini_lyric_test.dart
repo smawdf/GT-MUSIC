@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gt_listen/active_lyric_controller.dart';
 import 'package:gt_listen/app_mode.dart';
 import 'package:gt_listen/lyric_fallback.dart';
 import 'package:gt_listen/models.dart';
@@ -371,6 +372,55 @@ void main() {
     await tester.pump(const Duration(seconds: 35));
     expect(calls, 2, reason: '查通了但没收录，再问同一家也是白问');
 
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+  });
+
+  testWidgets('共享控制器：不自己取词，跟着控制器切行、统一繁简', (tester) async {
+    final traditional = LyricParser.parse('[00:01.00]我們的愛\n[00:03.00]第二句');
+    var loads = 0;
+    final controller = ActiveLyricController(
+      neteaseLoader: (id) async => traditional,
+    );
+    addTearDown(controller.dispose);
+    controller.bindTrack(
+      rid: 'wy:1',
+      title: '测试歌名',
+      duration: const Duration(seconds: 9),
+    );
+    controller.setPosition(const Duration(seconds: 2));
+    await tester.pump();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 260,
+            child: MiniLyricLine(
+              rid: 'wy:1',
+              title: '测试歌名',
+              artist: '',
+              position: const Duration(seconds: 2),
+              duration: const Duration(seconds: 9),
+              fallback: '歌手',
+              style: const TextStyle(fontSize: 11),
+              controller: controller,
+              loader: (id) async {
+                loads++;
+                return Lrc.empty;
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(loads, 0, reason: '有控制器就不再独立发起请求');
+    expect(find.text('我们的爱'), findsOneWidget, reason: '繁简由控制器统一转');
+
+    controller.setPosition(const Duration(seconds: 4));
+    await tester.pump();
+    expect(find.text('第二句'), findsOneWidget);
     await tester.pumpWidget(const MaterialApp(home: SizedBox()));
   });
 

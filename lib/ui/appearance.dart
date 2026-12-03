@@ -9,6 +9,7 @@
 /// （docs/ui-design.md:3）。
 library;
 
+import 'package:flutter/cupertino.dart' show CupertinoPageRoute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -123,21 +124,57 @@ String accentSummaryOf(SkinController? skin) {
 Color _onAccent(Color color) =>
     color.computeLuminance() > 0.5 ? Colors.black : Colors.white;
 
-/// 一键风格方案：把「材质 + 动效」的几个开关打包成三种常见取向。
+/// 一键风格方案：把「液态玻璃的两个参数 + 动效」打包成三种常见取向。
 ///
-/// 单看「导航栏材质」「动态封面」「动态背景静止」三行，用户得自己推演出
-/// 「省电该怎么配」。三张卡回答的是同一个问题的三种答案，一次点完。
+/// 单看「折射强度」「透明度」「动态封面」三行，用户得自己推演出「清透该怎么配」。
+/// 三张卡回答的是同一个问题的三种答案，一次点完 —— 取消磨砂 / 纯色之后，
+/// 三种取向的差别就落在这两个连续参数上（见各枚举值的 refraction /
+/// transparency）。
 enum _ScenePreset {
-  apple('apple', '经典极简纯色', '纯色 · 不做动效', AppIcons.glass),
-  frosted('frosted', '极速磨砂省电', '磨砂 · 静止封面', AppIcons.blur),
-  liquid('liquid', '液态玻璃沉浸', '折射 · 动态封面', AppIcons.sparkle);
+  clear(
+    'clear',
+    '清透水滴',
+    '高透明 · 轻折射',
+    AppIcons.blur,
+    refraction: 0.18,
+    transparency: 0.88,
+  ),
+  balanced(
+    'balanced',
+    '均衡通透',
+    '默认平衡',
+    AppIcons.glass,
+    refraction: kDefaultGlassRefraction,
+    transparency: kDefaultGlassTransparency,
+  ),
+  prism(
+    'prism',
+    '液态棱镜',
+    '高折射 · 适中通透',
+    AppIcons.sparkle,
+    refraction: 0.95,
+    transparency: 0.55,
+  );
 
-  const _ScenePreset(this.id, this.title, this.subtitle, this.icon);
+  const _ScenePreset(
+    this.id,
+    this.title,
+    this.subtitle,
+    this.icon, {
+    required this.refraction,
+    required this.transparency,
+  });
 
   final String id;
   final String title;
   final String subtitle;
   final IconData icon;
+
+  /// 这套方案写进 [SkinController.setGlassRefraction] 的值。
+  final double refraction;
+
+  /// 这套方案写进 [SkinController.setGlassTransparency] 的值。
+  final double transparency;
 }
 
 /// 深浅判断只有一处：Theme.of(context).brightness（见 theme_controller.dart）。
@@ -160,11 +197,16 @@ class AppearancePage extends StatefulWidget {
   final AppState? state;
 
   /// 独立推一整页：它有自己的一套版式，塞进设置那 44dp 行里两边节奏都会塌。
+  ///
+  /// 用 [CupertinoPageRoute] 而不是 `MaterialPageRoute`：这一页的外观是纯
+  /// iOS 的（返回圆钮 + 34dp 大标题 + 色点 + 滑杆），路由动画也该是原生
+  /// 的「从右推入 + 左边缘跟手右滑返回」。Material 那条路只有淡入 + 上滑，
+  /// 手指从左边划进来什么都不会发生，和整页的手感对不上。
   static Route<void> route({
     SkinController? skin,
     ThemeController? themeController,
     AppState? state,
-  }) => MaterialPageRoute<void>(
+  }) => CupertinoPageRoute<void>(
     builder: (_) => AppearancePage(
       skin: skin,
       themeController: themeController,
@@ -180,7 +222,7 @@ class _AppearancePageState extends State<AppearancePage> {
   // 单测会裸 pump 这一页（树上没有 SkinScope），兜底实例保证不炸。
   //
   // 必须**懒建**：构造一个 SkinController 是有副作用的旧包袱（曾经会把默认
-  // 材质档写进全局 [kNavBarMaterial]）。这一页绝大多数时候都拿着注入的
+  // 折射 / 透明度写进全局读口）。这一页绝大多数时候都拿着注入的
   // `widget.skin` 或 SkinScope 里那个真 controller，dev 里再 new 一个纯粹是
   // 白造一个没人监听的实例。
   SkinController? _ownSkin;
@@ -233,87 +275,53 @@ class _AppearancePageState extends State<AppearancePage> {
     setState(() {});
   }
 
-  /// 视觉上真正生效的材质档。
-  ///
-  /// `navGlassShell` 的判据是「材质档 = liquid **且** [kGlassHiTrans] 为真」——
-  /// 总开关关着时，liquid 会被整条降级成 [SolidNavSurface]。所以「显示哪一档」
-  /// 必须按同一条口径算：否则总开关关掉后分段仍停在「液态玻璃」，用户看到的是
-  /// 一块纯色面配一个「液态玻璃」的勾，点它还会因为「值没变」直接 return，
-  /// 变成一次真正的死点击。
-  NavBarMaterial _displayedMaterial(SkinController skin) =>
-      skin.navBarMaterial == NavBarMaterial.liquid && !_hiTransOn
-      ? NavBarMaterial.solid
-      : skin.navBarMaterial;
-
-  /// 换一档底栏材质。
-  ///
-  /// 选「液态玻璃」时顺手把总开关点亮：`navGlassShell` 的判据是
-  /// 「材质档 = liquid 且 [kGlassHiTrans] 为真」，总开关关着时这一档会被降级
-  /// 成纯色面 —— 用户点了「液态玻璃」却什么都没变，只会以为设置坏了。
-  void _setMaterial(NavBarMaterial material, SkinController skin) {
-    // 判据是**显示**出来的那一档，不是字段值：总开关关着时字段还是 liquid、
-    // 显示已经是纯色，此时点「纯色」不该再提示一次「已切到纯色」。
-    if (_displayedMaterial(skin) == material) return;
-    HapticFeedback.selectionClick();
-    skin.setNavBarMaterial(material);
-    if (material == NavBarMaterial.liquid && !_hiTransOn) _setHiTrans(true);
-    setState(() {});
-    showToast('底栏材质：${material.label}');
-  }
-
   /// 一键套用风格方案。
+  ///
+  /// 三种方案只调「液态玻璃的两个参数 + 动效」，绝不碰 themeSource / preset：
+  /// 播放页背景与全局主题是两条独立的线。也**不会**再关掉液态玻璃总开关 ——
+  /// 取消磨砂/纯色之后关掉它只会让老用户升级后看到一块没有玻璃的底栏。
   Future<void> _applyScene(_ScenePreset scene, SkinController skin) async {
     HapticFeedback.selectionClick();
+    await skin.setGlassRefraction(scene.refraction);
+    await skin.setGlassTransparency(scene.transparency);
     switch (scene) {
-      case _ScenePreset.frosted:
-        // 只动「材质 + 动效」两项，绝不碰 themeSource / preset：播放页背景
-        // 与全局主题是两条独立的线，套一个省电方案不该顺手改掉全局配色。
-        await skin.setNavBarMaterial(NavBarMaterial.frosted);
+      case _ScenePreset.clear:
+        // 清透水滴 = 轻折射 + 高透明 + 静止动效：最省 GPU 的一档。
         await skin.setAnimatedArt(false);
         _setMeshStatic(true);
-        showToast('已套用极速磨砂省电方案');
-      case _ScenePreset.liquid:
-        await skin.setNavBarMaterial(NavBarMaterial.liquid);
-        _setHiTrans(true);
-        // 「液态玻璃沉浸」= 折射 + **动起来**：静止模式若还开着，播放页那颗
-        // 网格会冻在原地，方案名与实拍对不上。
+        showToast('已套用清透水滴方案');
+      case _ScenePreset.balanced:
+        _setMeshStatic(false);
+        await skin.setAnimatedArt(true);
+        showToast('已套用均衡通透方案');
+      case _ScenePreset.prism:
+        // 液态棱镜 = 高折射 + 适中的通透度 + 动起来。
         _setMeshStatic(false);
         await skin.setGlass(true);
         await skin.setAnimatedArt(true);
-        showToast('已套用液态玻璃沉浸方案');
-      case _ScenePreset.apple:
-        await skin.setNavBarMaterial(NavBarMaterial.solid);
-        _setHiTrans(false);
-        await skin.setAnimatedArt(false);
-        showToast('已套用经典极简纯色方案');
+        showToast('已套用液态棱镜方案');
     }
     if (mounted) setState(() {});
   }
 
   /// 这套方案此刻是否已经生效（三张卡右上角打勾用）。
-  bool _sceneActive(_ScenePreset scene, SkinController skin) => switch (scene) {
-    _ScenePreset.frosted =>
-      skin.navBarMaterial == NavBarMaterial.frosted &&
-          !skin.animatedArt &&
-          _meshStaticOn,
-    _ScenePreset.liquid =>
-      skin.navBarMaterial == NavBarMaterial.liquid &&
-          _hiTransOn &&
-          skin.glass &&
-          skin.animatedArt &&
-          // 「液态玻璃沉浸」= 折射 + 动起来：网格冻住时方案名与实拍对不上，
-          // 打勾也不能算数。
-          !_meshStaticOn,
-    _ScenePreset.apple =>
-      skin.navBarMaterial == NavBarMaterial.solid &&
-          !_hiTransOn &&
-          !skin.animatedArt,
-  };
+  bool _sceneActive(_ScenePreset scene, SkinController skin) {
+    bool near(double a, double b) => (a - b).abs() < 0.02;
+    if (!near(skin.glassRefraction, scene.refraction) ||
+        !near(skin.glassTransparency, scene.transparency)) {
+      return false;
+    }
+    return switch (scene) {
+      _ScenePreset.clear => !skin.animatedArt && _meshStaticOn,
+      _ScenePreset.balanced => skin.animatedArt && !_meshStaticOn,
+      _ScenePreset.prism => skin.glass && skin.animatedArt && !_meshStaticOn,
+    };
+  }
 
   /// 开/关总开关。
   ///
-  /// 真值落在 [AppState.markHiTransGlass]（会落盘 + 通知 Shell 重画底栏），
-  /// 全局量 [kGlassHiTrans] 是材质层（[navGlass] / [trackGlass]）的同步读口
+  /// 真值落在 [AppState.markHiTransGlass]（会落盘 + 通知 Shell 重画），
+  /// 全局量 [kGlassHiTrans] 是播放页滑槽材质（[trackGlass]）的同步读口
   /// —— 两处都得写，材质是每帧现读的。没有 AppState 时只动全局量，单测照样能过。
   void _setHiTrans(bool value) {
     final s = widget.state;
@@ -964,11 +972,10 @@ class _AppearancePageState extends State<AppearancePage> {
   // ── 底栏与播放条 ────────────────────────────────────────────────────────
   /// 交互式材质预览：真实材质层（[navGlassShell]）画一遍迷你播放条 + 四格底栏。
   ///
-  /// 这一块不解释材质，它**就是**材质：三档之间的差别（折射 / 磨砂 / 纯色）
-  /// 在同一块底纹上一眼可辨，比任何一句副标都直接。底纹不再写死薰衣草紫 /
-  /// 蓝黑两套死色，改为跟随当前主题（[MeiloSkin.card] → [MeiloSkin.page]），
-  /// 上面压三块高对比度专辑色卡 —— 玻璃得有东西可折射才看得出是玻璃，
-  /// 轻磨砂要把色卡糊成柔团，纯色档则整块挡住，三档差异明确。
+  /// 这一块不解释材质，它**就是**材质：下面两块滑块拖到哪儿，这块预览就
+  /// 实时变成什么样（折射越强棱带越厚、透明度越高越清透）。底纹跟随当前主题
+  /// （[MeiloSkin.card] → [MeiloSkin.page]），上面压三块高对比度专辑色卡 ——
+  /// 玻璃得有东西可折射才看得出是玻璃。
   ///
   /// 布局按真机比例：上方一条**全宽**迷你播放条，下方 Expanded 导航胶囊
   /// + 右侧等高圆形搜索钮（胶囊正圆、中性选中块只在「首页」一格）。
@@ -1005,8 +1012,8 @@ class _AppearancePageState extends State<AppearancePage> {
                 top: -30,
                 child: _previewBlob(const Color(0xFFFF9F0A), 120),
               ),
-              // 模拟内容：三块高对比度色卡压在导航胶囊背后。玻璃档折成柔光、
-              // 轻磨砂糊成色团、纯色档完全挡住 —— 同一块底纹上三档一目了然。
+              // 模拟内容：三块高对比度色卡压在导航胶囊背后。玻璃把它们折成
+              // 柔光与棱带 —— 折射强度、透明度都在同一块底纹上一眼可辨。
               Positioned(
                 left: -10,
                 right: -10,
@@ -1037,13 +1044,7 @@ class _AppearancePageState extends State<AppearancePage> {
                 padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
                 child: Column(
                   children: <Widget>[
-                    _miniPlayer(
-                      context,
-                      dark,
-                      accent,
-                      _displayedMaterial(skin),
-                      skin.glass,
-                    ),
+                    _miniPlayer(context, dark, accent, skin),
                     const SizedBox(height: 10),
                     Expanded(
                       child: _miniDock(context, dark, tracking, skin, accent),
@@ -1089,8 +1090,8 @@ class _AppearancePageState extends State<AppearancePage> {
     ),
   );
 
-  /// 预览里的迷你播放条：材质与底栏同源（[navGlassShell] 的 `material`），
-  /// 否则关掉液态玻璃总开关后预览会继续演一块折射玻璃。
+  /// 预览里的迷你播放条：材质与底栏同源（[navGlassShell]），并把当前
+  /// 折射 / 透明度直接传进去 —— 拖滑块时这块预览必须同一帧跟着变。
   ///
   /// 全宽（不再写死 226 偏左）：预览里的两块面必须与真机一样铺满可用宽度，
   /// 不然「玻璃在窄条上好不好看」永远看不出问题。
@@ -1098,23 +1099,15 @@ class _AppearancePageState extends State<AppearancePage> {
     BuildContext context,
     bool dark,
     Color accent,
-    NavBarMaterial material,
-    bool refract,
+    SkinController skin,
   ) => SizedBox(
     width: double.infinity,
     height: 30,
     child: navGlassShell(
       dark: dark,
-      material: material,
-      // 折射开关（skin.glass）与真机迷你条同一口径：关掉只是压平透镜，
-      // 不是换成纯色面。预览若一直演折射玻璃，这个开关看起来就没生效。
-      settings: refract
-          ? navGlass(context, dark: dark)
-          : navGlass(context, dark: dark).copyWith(
-              thickness: 0,
-              refractiveIndex: 1.0,
-              chromaticAberration: 0,
-            ),
+      // 现算参数而不是读全局量：外观页在滑块拖动时就地重建，预览跟着手走。
+      refraction: skin.glassRefraction,
+      transparency: skin.glassTransparency,
       radius: BorderRadius.circular(15),
       height: 30,
       child: Padding(
@@ -1190,7 +1183,6 @@ class _AppearancePageState extends State<AppearancePage> {
     ];
     const labels = <String>['首页', '发现', '书库', '设置'];
     final showLabels = skin.showDockLabels;
-    final material = _displayedMaterial(skin);
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints c) {
         final double h = c.maxHeight.isFinite ? c.maxHeight : 60;
@@ -1200,16 +1192,8 @@ class _AppearancePageState extends State<AppearancePage> {
             Expanded(
               child: navGlassShell(
                 dark: dark,
-                material: material,
-                settings: skin.glass
-                    ? navGlass(context, dark: dark)
-                    : navGlass(context, dark: dark).copyWith(
-                        // 「折射与色散」关掉时播放条必须跟着压平：这一条就贴在
-                        // 底栏上方，一条有棱一条没有，看起来像两块不同的材质。
-                        thickness: 0,
-                        refractiveIndex: 1.0,
-                        chromaticAberration: 0,
-                      ),
+                refraction: skin.glassRefraction,
+                transparency: skin.glassTransparency,
                 radius: pill,
                 height: h,
                 child: LayoutBuilder(
@@ -1292,8 +1276,8 @@ class _AppearancePageState extends State<AppearancePage> {
               height: h,
               child: navGlassShell(
                 dark: dark,
-                material: material,
-                settings: navGlass(context, dark: dark),
+                refraction: skin.glassRefraction,
+                transparency: skin.glassTransparency,
                 radius: BorderRadius.circular(h / 2),
                 width: h,
                 height: h,
@@ -1312,19 +1296,8 @@ class _AppearancePageState extends State<AppearancePage> {
     );
   }
 
-  /// 材质档 + 两个底栏开关：这一段的每一行都直接决定底栏怎么画。
+  /// 液态玻璃的两个连续参数 + 两个底栏开关：这一段每一行都直接决定底栏怎么画。
   Widget _barCard(bool dark, double tracking, SkinController skin) {
-    final material = _displayedMaterial(skin);
-    final selected = switch (material) {
-      NavBarMaterial.liquid => 0,
-      NavBarMaterial.frosted => 1,
-      NavBarMaterial.solid => 2,
-    };
-    String impactOf(NavBarMaterial m) => switch (m) {
-      NavBarMaterial.liquid => '真折射与高光效果，视觉最通透（GPU 开销较高）',
-      NavBarMaterial.frosted => '轻量磨砂模糊，关闭折射 shader 与全屏采样，显著省电流畅',
-      NavBarMaterial.solid => '零模糊纯色卡片，最低渲染开销，老机型首选',
-    };
     void toggleDock(VoidCallback change) {
       HapticFeedback.selectionClick();
       change();
@@ -1333,24 +1306,68 @@ class _AppearancePageState extends State<AppearancePage> {
 
     return IosPlainList(
       children: <Widget>[
-        KeyedSubtree(
-          key: const ValueKey<String>('appearance-bar-material'),
-          child: IosListRow(
-            leading: IosGlyph(AppIcons.glass),
-            title: '底栏与播放条材质',
-            subtitle: impactOf(material),
-            // 分段控件放行下而不是行尾：三个中文标签横排要 170dp 以上，
-            // 挤在行尾会把「底栏与播放条材质」压成两行。
-            footer: Padding(
-              padding: const EdgeInsets.only(top: 2, bottom: 2),
-              child: IosSegmented(
-                // 标签与 NavBarMaterial.liquid.label、设置页内联三段保持
-                // 逐字一致：三处写的是同一个枚举，说法不该分成两套。
-                labels: const <String>['液态玻璃', '轻磨砂', '纯色'],
-                selected: selected,
-                onChanged: (index) =>
-                    _setMaterial(NavBarMaterial.values[index], skin),
-              ),
+        // 折射强度：0% = 无透镜/无色散，100% = 最强折射。滑块与上面的
+        // `_barPreview` 同一个真值来源，拖动时预览与全 App 底栏一起变。
+        IosListRow(
+          key: const ValueKey<String>('appearance-glass-refraction'),
+          leading: IosGlyph(AppIcons.sparkle),
+          title: '折射强度',
+          subtitle: '越大透镜越厚、边缘色散越明显；0% 为无折射',
+          // 行尾读数给一个宽度上限并允许淡出：320dp 窄屏 + 2x 字号下，
+          // 一个「100%」也撑不出 IosListRow 那一行（百分号是唯一的横向
+          // 富余，宁可它淡出，也不要整行被顶出屏幕）。
+          trailing: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 64),
+            child: Text(
+              '${(skin.glassRefraction * 100).round()}%',
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.fade,
+              textAlign: TextAlign.right,
+              style: MeiloType.body(
+                tracking,
+              ).copyWith(color: MeiloSkin.sub(dark)),
+            ),
+          ),
+          footer: Transform.translate(
+            offset: const Offset(0, 6),
+            child: IosSlider(
+              value: skin.glassRefraction,
+              min: 0.0,
+              max: 1.0,
+              step: 0.01,
+              onChanged: skin.setGlassRefraction,
+            ),
+          ),
+        ),
+        // 透明度：越大越清透、越小越厚实。玻璃的「厚/薄」全部落在这里
+        // （frostOpacity + 容器色 + 深色体色压暗三者联动）。
+        IosListRow(
+          key: const ValueKey<String>('appearance-glass-transparency'),
+          leading: IosGlyph(AppIcons.blur),
+          title: '透明度',
+          subtitle: '越大越清透，越小越厚实',
+          trailing: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 64),
+            child: Text(
+              '${(skin.glassTransparency * 100).round()}%',
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.fade,
+              textAlign: TextAlign.right,
+              style: MeiloType.body(
+                tracking,
+              ).copyWith(color: MeiloSkin.sub(dark)),
+            ),
+          ),
+          footer: Transform.translate(
+            offset: const Offset(0, 6),
+            child: IosSlider(
+              value: skin.glassTransparency,
+              min: 0.0,
+              max: 1.0,
+              step: 0.01,
+              onChanged: skin.setGlassTransparency,
             ),
           ),
         ),
@@ -1397,16 +1414,14 @@ class _AppearancePageState extends State<AppearancePage> {
     SkinController skin,
   ) => IosPlainList(
     children: [
-      // 玻璃只留一个总开关。以前这里是两个同义开关：这一行（skin.glass）
-      // 控底栏透镜折射、设置页「导航栏玻璃」（AppState.hiTransGlass）控
-      // 材质，开一个关一个能拼出谁也说不清的四种状态，而两个名字听起来
-      // 还是同一件事。现在总开关管全部玻璃层（底栏、迷你条、搜索圆钮、
-      // 播放页滑槽），折射是它下面的一项。
+      // 液态玻璃总开关：管播放页滑槽那一层。底栏 / 迷你条现在永远走液态
+      // 玻璃，「折射与色散」那个重复子开关已随 Issue #7 移除 —— 折射强度
+      // 直接由上面「底部导航栏与播放条」里的滑块连续调节。
       IosListRow(
         key: const ValueKey<String>('appearance-liquid-glass-row'),
         leading: IosGlyph(AppIcons.glass),
         title: '液态玻璃',
-        subtitle: '关掉退回实心雾面。',
+        subtitle: '播放页滑槽的玻璃；底栏与播放条始终使用液态玻璃。',
         onTap: () {
           HapticFeedback.selectionClick();
           _setHiTrans(!_hiTransOn);
@@ -1414,28 +1429,6 @@ class _AppearancePageState extends State<AppearancePage> {
         trailing: ExcludeSemantics(
           child: IgnorePointer(
             child: IosSwitch(value: _hiTransOn, onChanged: _setHiTrans),
-          ),
-        ),
-      ),
-      // 子项：总开关关着时没有玻璃面可折射，整行压暗并停掉点击 ——
-      // 与上方色点在「跟随封面」时的处理同一个手法。
-      Opacity(
-        opacity: _hiTransOn ? 1 : 0.38,
-        child: IgnorePointer(
-          ignoring: !_hiTransOn,
-          child: IosListRow(
-            leading: IosGlyph(AppIcons.blur),
-            title: '折射与色散',
-            subtitle: '关掉只是不折射。',
-            onTap: () {
-              HapticFeedback.selectionClick();
-              skin.setGlass(!skin.glass);
-            },
-            trailing: ExcludeSemantics(
-              child: IgnorePointer(
-                child: IosSwitch(value: skin.glass, onChanged: skin.setGlass),
-              ),
-            ),
           ),
         ),
       ),

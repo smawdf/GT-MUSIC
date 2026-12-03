@@ -16,6 +16,7 @@ import 'cover_cache.dart';
 import 'cross_source.dart';
 import 'listening_stats.dart';
 import 'local_music.dart';
+import 'lx_source.dart';
 import 'models.dart';
 import 'music_book.dart';
 import 'network_type.dart';
@@ -25,6 +26,7 @@ import 'music_quality.dart';
 import 'notif_controls.dart';
 import 'preload.dart';
 import 'queue.dart';
+import 'smart_failover.dart';
 import 'source.dart';
 import 'state.dart';
 
@@ -42,6 +44,8 @@ class PlayerService {
     CrossfadeDeck Function()? crossfadeDeckFactory,
     AudioEqBridge? eqBridge,
     NetworkTypeBackend? networkBackend,
+    this.lxHub,
+    this.onToast,
   }) : sources = sources ?? SourceRouter(),
        networkBackend = networkBackend ?? const PlatformNetworkTypeBackend(),
        eqBridge = eqBridge ?? AudioEqBridge(),
@@ -72,6 +76,9 @@ class PlayerService {
   String _lastEqBandsKey = '';
   bool _lastSoundCheck = false;
   bool _audioFxSyncedOnce = false;
+
+  /// 通知卡片爱心上一次广播出去的「曲目 + 收藏态」，见 [_onNotifFavChanged]。
+  String _lastNotifFavKey = '';
 
   bool _lastCellularSaver = false;
   bool _lastWifiOnlyPreload = false;
@@ -159,6 +166,128 @@ class PlayerService {
 
   /// 音源调度器：权重 = 可用性，按权重依次降级（见 source.dart）。
   final SourceRouter sources;
+
+  /// LX 脚本容器。智能换源逐点调用 [LxSourceHub.askScript]；null = 没接脚本
+  /// （绝大多数单测都不注入它，走的还是原来的链路调度路径）。
+  final LxSourceHub? lxHub;
+
+  /// 顶部轻提示回调（音质降级 / 换源 / 自动下一首）。null = 静默。
+  final void Function(String message)? onToast;
+
+  /// 智能换源编排器。依赖注入让它完全可测：真正的网络/脚本只在 [_askSmart]。
+  late final SmartMusicResolver smartResolver = SmartMusicResolver(
+    attempt: _askSmart,
+    findCandidates: _findSmartCandidates,
+    canServe: (id, platform, tier) =>
+        lxHub?.canScriptServe(id, platform, tier) ?? true,
+  );
+
+  /// 当前这首走不走智能换源：得真有已启用的 LX 脚本才算。
+  ///
+  /// 没有脚本时（测试 / 老设备）保持原来的 [SourceRouter] 调度不变，
+  /// 既有播放行为零变化。
+  bool smartEligible(String rid) {
+    if (lxHub == null) return false;
+    if (MusicPlatform.fromRid(rid) == null) return false;
+    return state.lxScripts.any((s) => s.enabled);
+  }
+
+  /// 把一次「平台 + 脚本 + 档位」的解析接到 LX 容器上。
+  Future<SmartLinkOutcome> _askSmart({
+    required MusicPlatform platform,
+    required String rid,
+    required MusicQuality tier,
+    required String scriptId,
+    required String scriptName,
+  }) async {
+    final hub = lxHub;
+    if (hub == null) {
+      return const SmartLinkOutcome.failed('没有可用的脚本容器');
+    }
+    final script = hub.scriptById(scriptId);
+    if (script == null || !script.enabled) {
+      return SmartLinkOutcome.failed('音源《$scriptName》已停用');
+    }
+    final book = state.book(state.bookId);
+    final ep = state.episode(state.bookId, state.epIndex);
+    final ask = await hub.askScript(
+      script: script,
+      platform: platform,
+      rid: rid,
+      tier: tier,
+      name: book?.title,
+      singer: book?.artist,
+      seconds: ep?.duration,
+      isCancelled: () => !_isCurrentLoad(_smartGen ?? _gen),
+    );
+    if (ask.cancelled) return const SmartLinkOutcome.cancelled();
+    if (!ask.playable) {
+      return SmartLinkOutcome.failed(ask.error ?? '没有拿到直链');
+    }
+    return SmartLinkOutcome(
+      url: ask.url,
+      actual: ask.measured ?? tier,
+      error: ask.mismatch,
+      bytes: ask.bytes,
+      format: ask.format,
+    );
+  }
+
+  /// 跨平台候选：复用 [CrossSourceResolver.findCandidates]（并发 + 单平台超时
+  /// + 两轮匹配），映射成智能换源的中立模型。
+  Future<List<SmartCandidate>> _findSmartCandidates({
+    required String title,
+    required String artist,
+    required String homeRid,
+    required int seconds,
+    required List<MusicPlatform> platforms,
+    required bool Function() isCancelled,
+  }) async {
+    final found = await crossSource.findCandidates(
+      CrossSourceRequest(
+        title: title,
+        artist: artist,
+        homeRid: homeRid,
+        wanted: qualityOf(homeRid) ?? MusicQuality.flac,
+        seconds: seconds,
+      ),
+      platforms: platforms,
+      isCancelled: isCancelled,
+    );
+    return <SmartCandidate>[
+      for (final c in found)
+        SmartCandidate(
+          platform: c.platform,
+          rid: c.rid,
+          title: c.title,
+          artist: c.artist,
+          seconds: c.seconds,
+          sameArtist: c.sameArtist,
+        ),
+    ];
+  }
+
+  /// 把当前曲目包成一次智能换源请求；不是音乐 / 没有脚本时返回 null。
+  SmartFailoverRequest? smartRequestFor(BookAudio? book, Episode ep) {
+    if (book == null) return null;
+    if (MusicPlatform.fromRid(ep.rid) == null) return null;
+    if (!smartEligible(ep.rid)) return null;
+    final wanted = qualityOf(ep.rid);
+    if (wanted == null) return null;
+    return SmartFailoverRequest(
+      title: book.title,
+      artist: book.artist,
+      rid: ep.rid,
+      wanted: wanted,
+      seconds: ep.duration,
+      config: state.smartFailover,
+      scripts: <LxScriptRef>[
+        for (final s in state.lxScripts)
+          LxScriptRef(id: s.id, name: s.name, enabled: s.enabled),
+      ],
+      isCancelled: () => !_isCurrentLoad(_smartGen ?? _gen),
+    );
+  }
 
   /// 原生 EQ / Sound Check 桥。注入假桥即可在无 Android 通道的测试里断言下发。
   final AudioEqBridge eqBridge;
@@ -331,6 +460,9 @@ class PlayerService {
   int _gen = 0;
   int get generation => _gen;
   int? _autoNextEp;
+
+  /// 正在跑智能换源的那一轮代号。逐点解析用它判断「这一轮是不是已经被切歌顶替」。
+  int? _smartGen;
 
   /// 对外暴露的稳定错误信息；UI 层可监听或消费它做展示。
   String? lastError;
@@ -685,6 +817,47 @@ class PlayerService {
     // 播放这条是**授权书**：只有经过它的起播才被 [_stSub] 认账。没有它的
     // 平台起播一律按外来处理（见 [_refuseForeignPlay]）。
     JustAudioBackground.onPlayCommand = _onPlayCommand;
+    // 上一首 / 下一首：我们每次只向 just_audio 装载单首，handler 的
+    // hasNext/hasPrevious 恒为 false，通知栏、锁屏与蓝牙耳机的切歌键会静默
+    // 空转（而且 Android 13 以下连按钮都不出现）。把这两条命令直接接到宿主
+    // 的队列上，并让按钮显隐由宿主说了算。
+    JustAudioBackground.onSkipToNext = _onSkipToNextCommand;
+    JustAudioBackground.onSkipToPrevious = _onSkipToPreviousCommand;
+    JustAudioBackground.canSkipToNext = _canSkip;
+    JustAudioBackground.canSkipToPrevious = _canSkip;
+    // 收藏态可能在 App 内任意位置被改（播放页、收藏页、长按菜单），通知卡片
+    // 上的爱心得跟着变，否则要等下一次播放状态广播才同步。
+    _lastNotifFavKey = _notifFavKey();
+    state.addListener(_onNotifFavChanged);
+  }
+
+  /// 通知卡片爱心的「当前曲目 + 收藏态」指纹。
+  String _notifFavKey() => '${state.bookId}:${state.isFaved(state.bookId)}';
+
+  /// App 内收藏/取消收藏（或切歌后收藏态不同）→ 立刻刷新通知按钮。
+  ///
+  /// 只比一个字符串，AppState 的其它通知（进度、播放态）不会引起额外广播。
+  void _onNotifFavChanged() {
+    if (_disposed) return;
+    final key = _notifFavKey();
+    if (key == _lastNotifFavKey) return;
+    _lastNotifFavKey = key;
+    JustAudioBackground.refreshControls();
+  }
+
+  /// 有书/有歌在放时上下曲按钮才有意义。
+  bool _canSkip() => !_disposed && state.bookId.isNotEmpty;
+
+  /// 通知卡片 / 锁屏 / 蓝牙耳机的「下一首」。
+  Future<void> _onSkipToNextCommand() async {
+    if (_disposed) return;
+    await next();
+  }
+
+  /// 通知卡片 / 锁屏 / 蓝牙耳机的「上一首」。
+  Future<void> _onSkipToPreviousCommand() async {
+    if (_disposed) return;
+    await prev();
   }
 
   /// 卡片自定义按钮的点击。返回 null 表示放行给上游默认实现。
@@ -1714,7 +1887,7 @@ class PlayerService {
             cacheFile: file,
             tag: tag,
           );
-          final duration = await _player.setAudioSource(source);
+          final duration = await _applyAudioSource(source);
           if (_isCurrentLoad(gen) &&
               (duration == null || !_isPreview(episode, duration))) {
             unawaited(_watchCache(source, file));
@@ -1728,7 +1901,7 @@ class PlayerService {
       }
     }
     if (!_isCurrentLoad(gen)) return null;
-    return _player.setAudioSource(
+    return _applyAudioSource(
       AudioSource.uri(uri, headers: headers, tag: tag),
     );
   }
@@ -1763,6 +1936,165 @@ class PlayerService {
   /// 这枚定时器同时是「起播那一帧的 playing=false 到底算不算暂停」的判决点：
   /// 窗口里收到停信号只记 [_pausePending]，到点还在停，就是通知 / 线控真的
   /// 按了暂停 —— 认下来，绝不补 play()，否则用户按的暂停 600ms 后自己会响。
+  /// 装载音频源的统一入口：**任何一条路径都可能卡住**，所以一律加超时。
+  ///
+  /// 真机上遇到过源站握手不回包：`setAudioSource` 的 Future 永不完成，播放器
+  /// 就一直停在 isLoading，切歌按钮按下去也没人处理 —— 表现就是「卡死在这首」。
+  /// 12 秒是「一条直链从握手到解出时长」的宽松上限，超时当作加载失败往下走。
+  Future<Duration?> _applyAudioSource(
+    AudioSource source, {
+    Duration? initialPosition,
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    final task = initialPosition == null
+        ? _player.setAudioSource(source)
+        : _player.setAudioSource(source, initialPosition: initialPosition);
+    try {
+      return await task.timeout(timeout);
+    } on TimeoutException {
+      throw const SourceException(
+        '音频加载超时（12s）',
+        kind: SourceErrorKind.network,
+      );
+    }
+  }
+
+  /// 正在等待的「写音量超时」定时器。用可取消的 Timer 而不是 `Future.timeout`：
+  /// 后者即使写入早已完成，也要等定时器到期才释放，单测里就是一条悬空的
+  /// 500ms FakeTimer（`timersPending` 失败）。这里写完立刻 cancel，dispose
+  /// 时再兜底全清，保证零残留。
+  final Set<Timer> _volumeTimers = <Timer>{};
+
+  /// 写音量加 500ms 上限：平台通道在半死状态下同样会挂住，不能让切歌等它。
+  ///
+  /// 还没装载音源时（`audioSource == null`，例如没有原生通道的 widget 测试）
+  /// 底层 `setVolume` 可能永远不回包：这时**不挂定时器**，写完就撒手。没有声音
+  /// 需要保护，也没必要为它留一条到期才释放的 Timer。
+  Future<void> _setVolumeSafe(double volume) async {
+    if (_player.audioSource == null) {
+      unawaited(
+        _player.setVolume(volume).catchError((Object _) {
+          // 通道不存在 / 半死：音量写不进去不该阻断切歌。
+        }),
+      );
+      return;
+    }
+    final gate = Completer<void>();
+    final timer = Timer(const Duration(milliseconds: 500), () {
+      // 到点仍未回包：当作写成功，直接放行（真机上总比卡死好）。
+      if (!gate.isCompleted) gate.complete();
+    });
+    _volumeTimers.add(timer);
+    try {
+      unawaited(
+        _player.setVolume(volume).then(
+          (_) {
+            if (!gate.isCompleted) gate.complete();
+          },
+          onError: (Object e, StackTrace s) {
+            if (!gate.isCompleted) gate.completeError(e, s);
+          },
+        ),
+      );
+      await gate.future;
+    } catch (_) {
+      // 音量写不进去不该阻断切歌；下一次装载会重新对齐。
+    } finally {
+      timer.cancel();
+      _volumeTimers.remove(timer);
+    }
+  }
+
+  /// 当前是否该**跳过**淡出：加载中 / 出错 / 没在播时，用户要的是立刻切歌，
+  /// 而不是再等 160ms 的淡出（那正是「失败态点下一首像卡住」的观感来源）。
+  bool get _shouldSkipFade =>
+      isLoading || lastError != null || !state.playing;
+
+  /// 失败出口的统一收尾：按配置决定要不要自动切下一首。
+  ///
+  /// 必须**在 [_setError] 之前**调用（那里会把 `_shouldPlayAfterLoad` 清掉）。
+  /// [autoplay] 与 `_shouldPlayAfterLoad` 同时为真，才说明这一轮原本是要放的。
+  bool _shouldAutoNext({required bool autoplay}) {
+    final cfg = state.smartFailover;
+    if (!cfg.enabled || !cfg.autoNextOnError) return false;
+    if (!autoplay || !_shouldPlayAfterLoad) return false;
+    // 已经排了一轮自动切歌：别叠加第二条定时器。
+    if (_autoNextScheduled) return false;
+    // _failStreak 已经加过了：到上限就不再盲跳，否则坏队列会无限闪。
+    if (failCapReached) return false;
+    // 单曲队列 / 已是最后一回：没有「另一首」，绝不原地重试同一首坏歌。
+    return _hasAnotherTrack();
+  }
+
+  bool _hasAnotherTrack() {
+    final q = state.queue;
+    final current = q.current;
+    final next = q.peekNext(auto: false);
+    if (next != null &&
+        (current == null ||
+            next.bookId != current.bookId ||
+            next.epIndex != current.epIndex)) {
+      return true;
+    }
+    if (state.bookId.isEmpty) return false;
+    return state.epIndex < state.totalOf(state.bookId);
+  }
+
+  /// 极短延时后再切：给界面一帧时间从「加载中」回到失败态，也避开 _loadInternal
+  /// 自己的收尾；切之前必须重新核对代号，用户中途点了别处就作废。
+  void _scheduleAutoNext(int gen) {
+    if (state.smartFailover.notifyAutoNext) {
+      onToast?.call('播放失败，已自动切换下一首');
+    }
+    _autoNextScheduled = true;
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 350), () {
+        _autoNextScheduled = false;
+        if (!_isCurrentLoad(gen) || _disposed) return;
+        unawaited(next(auto: true));
+      }),
+    );
+  }
+
+  bool _autoNextScheduled = false;
+
+  /// 失败态下手动切歌：立刻换目标，绝不 `_restartCurrent()` 重试同一首坏歌。
+  Future<bool> _advanceAfterError({required bool forward}) async {
+    if (lastError == null || _disposed) return false;
+    final q = state.queue;
+    final target = forward ? q.peekNext(auto: false) : q.peekPrev();
+    final isOther =
+        target != null &&
+        !(target.bookId == state.bookId && target.epIndex == state.epIndex);
+    if (isOther) {
+      await _playQueueItem(target, allowHandoff: false);
+      return true;
+    }
+    if (forward) {
+      // 队列没目标时先拿首页列表补一次（音乐模式），仍没有就推进本书下一回。
+      if (_promoteMusicSeed()) {
+        final promoted = q.peekNext(auto: false);
+        if (promoted != null &&
+            !(promoted.bookId == state.bookId &&
+                promoted.epIndex == state.epIndex)) {
+          await _playQueueItem(promoted, allowHandoff: false);
+          return true;
+        }
+      }
+      final total = state.totalOf(state.bookId);
+      if (total > 1 && state.epIndex < total) {
+        await jumpTo(state.epIndex + 1);
+        return true;
+      }
+      return false;
+    }
+    if (state.epIndex > 1) {
+      await jumpTo(state.epIndex - 1);
+      return true;
+    }
+    return false;
+  }
+
   void _armStartFallback({int? gen}) {
     final g = gen ?? _gen;
     _startFallback?.cancel();
@@ -1886,7 +2218,7 @@ class PlayerService {
         final source = uri.startsWith('content://') || uri.startsWith('file://')
             ? AudioSource.uri(Uri.parse(uri), tag: mediaItem(null))
             : AudioSource.file(uri, tag: mediaItem(null));
-        loadedDuration = await _player.setAudioSource(source);
+        loadedDuration = await _applyAudioSource(source);
         if (!_isCurrentLoad(gen)) return;
         loaded = true;
       } catch (e) {
@@ -1913,7 +2245,7 @@ class PlayerService {
           final artUri = artPath != null && artPath.isNotEmpty
               ? Uri.file(artPath)
               : (cover.startsWith('http') ? Uri.tryParse(cover) : null);
-          loadedDuration = await _player.setAudioSource(
+          loadedDuration = await _applyAudioSource(
             AudioSource.file(cached, tag: mediaItem(artUri)),
           );
           if (!_isCurrentLoad(gen)) return;
@@ -1944,53 +2276,38 @@ class PlayerService {
         state.duration = duration;
       }
     }
-    final crossRequest = !loaded && crossSourceEnabled
+    final smartRequest = !loaded ? smartRequestFor(notifyBook, ep) : null;
+    final crossRequest = !loaded && smartRequest == null && crossSourceEnabled
         ? crossRequestFor(notifyBook, ep)
         : null;
-    for (var attempt = 0; !loaded && attempt <= candidateCount; attempt++) {
-      if (!_isCurrentLoad(gen)) return;
 
-      final Resolved resolved;
-      if (attempt == candidateCount) {
-        if (crossRequest == null) break;
-        try {
-          final hit = await crossSource.resolve(
-            crossRequest,
-            platforms: musicPlatforms(),
-          );
-          if (!_isCurrentLoad(gen)) return;
-          resolved = hit.resolved;
-          debugPrint(
-            '[换源] 跨到 ${hit.platform.label} rid=${hit.rid} '
-            '请求 ${hit.tier.label} 实得 ${hit.resolved.quality?.label ?? '未知'}',
-          );
-          state.logEvent('跨平台换源：${hit.platform.label} ${hit.tier.label}');
-        } catch (e) {
-          lastLoadError = e;
-          break;
-        }
-      } else {
-        try {
-          resolved = await sources.resolve(
-            ep.rid,
-            excludedSourceIds: triedSourceIds,
-            forceRefresh: triedSourceIds.isNotEmpty,
-            quality: qualityOf(ep.rid),
-          );
-        } catch (e) {
-          lastLoadError = e;
-          // 原平台没链路了：别直接放弃，下一轮换成跨平台兜底。
-          if (crossRequest == null) break;
-          attempt = candidateCount - 1;
-          continue;
-        }
-      }
-
-      if (!_isCurrentLoad(gen)) return;
-      final source = resolved.source;
-      triedSourceIds.add(source.id);
-
+    // ── 智能换源（有 LX 脚本时的唯一在线解析路径）────────────────────────
+    //
+    // 逐 (平台, 脚本, 档位) 独立解析 + 探测：母带档位不符只跳过这一个点，
+    // 同平台的其他脚本与 320K/128K 完全不受影响。全程带 isCancelled：用户
+    // 一切歌，旧解析立刻放弃，不霸占 QuickJS、也不回写旧结果。
+    var smartTried = false;
+    if (!loaded && smartRequest != null) {
+      smartTried = true;
+      _smartGen = gen;
       try {
+        final hit = await smartResolver.resolve(smartRequest);
+        if (!_isCurrentLoad(gen)) return;
+        state.logEvent(
+          '智能换源：${hit.platform.label}/${hit.script.name} '
+          '${hit.actualTier.label}',
+        );
+        for (final msg in hit.notifications(state.smartFailover)) {
+          onToast?.call(msg);
+        }
+        final spec = lxHub?.specForPlatform(hit.platform);
+        final resolved = Resolved(
+          hit.url,
+          spec ?? sources.specs.first,
+          0,
+          headers: spec?.headers ?? const <String, String>{},
+          quality: hit.actualTier,
+        );
         final artPath = await artFuture;
         if (!_isCurrentLoad(gen)) return;
         final artUri = artPath != null
@@ -2004,47 +2321,140 @@ class PlayerService {
           gen: gen,
         );
         if (!_isCurrentLoad(gen)) return;
-
-        // A decodable file can still be a truncated preview.
         if (loadedDuration != null && _isPreview(ep, loadedDuration)) {
           lastLoadError = SourceException(
-            '${source.label} 只返回 ${loadedDuration.inSeconds}s 提示音',
+            '${hit.script.name} 只返回 ${loadedDuration.inSeconds}s 提示音',
           );
-          sources.markAudioFailed(
-            source.id,
-            ep.rid,
-            '提示音 ${loadedDuration.inSeconds}s',
-          );
-          debugPrint(
-            '[音源] ${source.label} 只有 ${loadedDuration.inSeconds}s，'
-            '判定为提示片，继续降级',
-          );
-          continue;
+        } else {
+          if (spec != null) {
+            sources.markAudioLoaded(
+              spec.id,
+              hit.url,
+              ep.rid,
+              0,
+              wanted: qualityOf(ep.rid),
+              actual: hit.actualTier,
+            );
+          }
+          _currentSourceId = spec?.id;
+          currentQuality = hit.actualTier;
+          currentQualityRid = ep.rid;
+          lastLoadError = null;
+          loaded = true;
+          debugPrint('[智能换源] $hit');
         }
-
-        // 音频真正成功加载！记录实测成功并缓存有效直链
-        sources.markAudioLoaded(
-          source.id,
-          resolved.url,
-          ep.rid,
-          resolved.ms,
-          wanted: qualityOf(ep.rid),
-          actual: resolved.quality,
-        );
-        _currentSourceId = source.id;
-        currentQuality = resolved.quality;
-        currentQualityRid = ep.rid;
-        lastLoadError = null;
-        loaded = true;
-        debugPrint(
-          '[音源] ${resolved.source.label} ${resolved.ms}ms rid=${ep.rid}',
-        );
-        break;
-      } catch (e) {
+      } on SmartFailoverCancelled {
+        return;
+      } on Object catch (e) {
         if (!_isCurrentLoad(gen)) return;
         lastLoadError = e;
-        // 标记失败并让该 rid 的缓存失效，继续尝试下一条链路
-        sources.markAudioFailed(source.id, ep.rid, '$e');
+      }
+    }
+
+    if (!loaded && !smartTried) {
+      for (var attempt = 0; !loaded && attempt <= candidateCount; attempt++) {
+        if (!_isCurrentLoad(gen)) return;
+
+        final Resolved resolved;
+        if (attempt == candidateCount) {
+          if (crossRequest == null) break;
+          try {
+            final hit = await crossSource.resolve(
+              crossRequest,
+              platforms: musicPlatforms(),
+              isCancelled: () => !_isCurrentLoad(gen),
+            );
+            if (!_isCurrentLoad(gen)) return;
+            resolved = hit.resolved;
+            debugPrint(
+              '[换源] 跨到 ${hit.platform.label} rid=${hit.rid} '
+              '请求 ${hit.tier.label} 实得 ${hit.resolved.quality?.label ?? '未知'}',
+            );
+            state.logEvent('跨平台换源：${hit.platform.label} ${hit.tier.label}');
+          } catch (e) {
+            if (!_isCurrentLoad(gen)) return;
+            lastLoadError = e;
+            break;
+          }
+        } else {
+          try {
+            resolved = await sources.resolve(
+              ep.rid,
+              excludedSourceIds: triedSourceIds,
+              forceRefresh: triedSourceIds.isNotEmpty,
+              quality: qualityOf(ep.rid),
+              isCancelled: () => !_isCurrentLoad(gen),
+            );
+          } catch (e) {
+            if (!_isCurrentLoad(gen)) return;
+            lastLoadError = e;
+            // 原平台没链路了：别直接放弃，下一轮换成跨平台兜底。
+            if (crossRequest == null) break;
+            attempt = candidateCount - 1;
+            continue;
+          }
+        }
+
+        if (!_isCurrentLoad(gen)) return;
+        final source = resolved.source;
+        triedSourceIds.add(source.id);
+
+        try {
+          final artPath = await artFuture;
+          if (!_isCurrentLoad(gen)) return;
+          final artUri = artPath != null
+              ? Uri.file(artPath)
+              : (cover.isEmpty ? null : Uri.tryParse(cover));
+          loadedDuration = await _setRemoteSource(
+            resolved: resolved,
+            bookId: bookId,
+            episode: ep,
+            tag: mediaItem(artUri),
+            gen: gen,
+          );
+          if (!_isCurrentLoad(gen)) return;
+
+          // A decodable file can still be a truncated preview.
+          if (loadedDuration != null && _isPreview(ep, loadedDuration)) {
+            lastLoadError = SourceException(
+              '${source.label} 只返回 ${loadedDuration.inSeconds}s 提示音',
+            );
+            sources.markAudioFailed(
+              source.id,
+              ep.rid,
+              '提示音 ${loadedDuration.inSeconds}s',
+            );
+            debugPrint(
+              '[音源] ${source.label} 只有 ${loadedDuration.inSeconds}s，'
+              '判定为提示片，继续降级',
+            );
+            continue;
+          }
+
+          // 音频真正成功加载！记录实测成功并缓存有效直链
+          sources.markAudioLoaded(
+            source.id,
+            resolved.url,
+            ep.rid,
+            resolved.ms,
+            wanted: qualityOf(ep.rid),
+            actual: resolved.quality,
+          );
+          _currentSourceId = source.id;
+          currentQuality = resolved.quality;
+          currentQualityRid = ep.rid;
+          lastLoadError = null;
+          loaded = true;
+          debugPrint(
+            '[音源] ${resolved.source.label} ${resolved.ms}ms rid=${ep.rid}',
+          );
+          break;
+        } catch (e) {
+          if (!_isCurrentLoad(gen)) return;
+          lastLoadError = e;
+          // 标记失败并让该 rid 的缓存失效，继续尝试下一条链路
+          sources.markAudioFailed(source.id, ep.rid, '$e');
+        }
       }
     }
 
@@ -2052,6 +2462,8 @@ class PlayerService {
 
     if (!loaded) {
       _failStreak += 1;
+      // 自动下一首的判据必须在 _setError 之前取：那里会把播放意图清掉。
+      final autoNext = _shouldAutoNext(autoplay: autoplay);
       // 失败断点在内存单独保留，避免把无声的假进度写入持久化。
       _resumeAfterFailure = savedResume > Duration.zero
           ? savedResume
@@ -2064,6 +2476,7 @@ class PlayerService {
             ? lastLoadError.message
             : '音频加载失败: $lastLoadError',
       );
+      if (autoNext) _scheduleAutoNext(gen);
       return;
     }
 
@@ -2120,7 +2533,7 @@ class PlayerService {
       // 准备音量：淡入模式先静音
       if (state.crossFade) {
         _appliedVolume = 0.0;
-        await _player.setVolume(0.0);
+        await _setVolumeSafe(0.0);
       } else {
         _appliedVolume = effectiveVolume;
         await _applyEffectiveVolume();
@@ -2172,6 +2585,7 @@ class PlayerService {
     } catch (e) {
       if (!_isCurrentLoad(gen)) return;
       _failStreak += 1;
+      final autoNext = _shouldAutoNext(autoplay: autoplay);
       _resumeAfterFailure = savedResume > Duration.zero
           ? savedResume
           : state.position;
@@ -2179,6 +2593,7 @@ class PlayerService {
       state.position = Duration.zero;
       state.duration = Duration.zero;
       _setError('音频准备失败: $e');
+      if (autoNext) _scheduleAutoNext(gen);
     } finally {
       _drainPendingGlitch(gen);
     }
@@ -2216,7 +2631,7 @@ class PlayerService {
       final v = from + (target - from) * (i / steps);
       _appliedVolume = v;
       try {
-        await _player.setVolume(v);
+        await _setVolumeSafe(v);
       } catch (_) {
         return;
       }
@@ -2231,9 +2646,20 @@ class PlayerService {
   }
 
   /// 换回目前的淡出（把音量在 160ms 内压到 0，避免硬切）。
+  ///
+  /// 整段加 800ms 上限：底层音量通道半死时淡出会永远等下去，切歌就卡在
+  /// 「旧歌还在响、新歌不来」的那一帧。
   Future<void> _fadeOut(int gen) async {
     if (!state.crossFade) return;
-    await _rampVolume(0.0, ms: 160, expectedGen: gen);
+    try {
+      await _rampVolume(
+        0.0,
+        ms: 160,
+        expectedGen: gen,
+      ).timeout(const Duration(milliseconds: 800));
+    } catch (_) {
+      // 超时 / 通道异常：直接进入装载，声音由接下来的 setAudioSource 接管。
+    }
   }
 
   Future<void> play() async {
@@ -2266,7 +2692,7 @@ class PlayerService {
       _cancelFade();
       _appliedVolume = 0.0;
       try {
-        await _player.setVolume(0.0);
+        await _setVolumeSafe(0.0);
       } catch (_) {}
     }
     try {
@@ -2453,7 +2879,7 @@ class PlayerService {
     final target = effectiveVolume;
     _appliedVolume = target;
     try {
-      await _player.setVolume(target);
+      await _setVolumeSafe(target);
     } catch (_) {}
   }
 
@@ -2781,7 +3207,7 @@ class PlayerService {
       duration: Duration(seconds: seconds),
       onOutgoingVolume: (v) {
         _appliedVolume = v;
-        unawaited(_player.setVolume(v).catchError((Object _) {}));
+        unawaited(_setVolumeSafe(v));
       },
       onComplete: () {
         // 先摘引用再 complete：之后 pause / seek / _finishCrossfadeHandoff 对
@@ -2859,7 +3285,7 @@ class PlayerService {
       try {
         // 两条轨要播的是同一个 URL；交接后主控重新由 _player 接管，
         // positionStream / 暂停 / seek / 通知栏才不会停在副轨上。
-        loadedDuration = await _player.setAudioSource(
+        loadedDuration = await _applyAudioSource(
           AudioSource.uri(
             Uri.parse(source.url),
             headers: source.headers,
@@ -2905,7 +3331,7 @@ class PlayerService {
     _schedulePrefetch();
     unawaited(_flushListeningStats());
     try {
-      await _player.setVolume(effectiveVolume);
+      await _setVolumeSafe(effectiveVolume);
     } catch (_) {}
     // 焦点先申请、再出声：并发地 unawaited 申请会让第一声抢在焦点之前，
     // 别的 App 正在播时就会出现「两边同时响」。
@@ -2959,6 +3385,9 @@ class PlayerService {
     if (targetEp != null && !audioCache) {
       sources.prefetch(targetEp.rid, quality: qualityOf(targetEp.rid));
     }
+    // 加载中 / 出错 / 没在播时不做淡出：用户要的是立刻切过去。尤其失败态下
+    // 那 160ms 的淡出 + setVolume 往返，看起来就是「点了下一首没反应」。
+    final skipFade = _shouldSkipFade;
     final gen = ++_gen;
     isLoading = true;
     // 上一条挂起的交接（若有）在这里收尾；本轮的 isLoading 继续由装载流程负责。
@@ -2970,7 +3399,7 @@ class PlayerService {
     state.resumePosition = Duration.zero;
     _resumeAfterFailure = Duration.zero;
     state.position = Duration.zero;
-    await _fadeOut(gen);
+    if (!skipFade) await _fadeOut(gen);
     if (!_isCurrentLoad(gen)) return;
     state.applyQueueItem(t);
     await _loadInternal(gen, autoplay: true);
@@ -2981,9 +3410,13 @@ class PlayerService {
   /// 队列有货时（音乐模式）由队列说了算，见 [_followQueue]；队列长度 ≤ 1 时
   /// 走的还是下面这条「这本书的下一回」老路径。
   Future<void> next({bool auto = false}) async {
+    // 失败态下「下一首」必须真的换歌：先按队列 / 首页列表 / 本书回目推进，
+    // 绝不落到下面的 _restartCurrent() 去重试同一首坏歌（那就是「卡死」的观感）。
+    if (await _advanceAfterError(forward: true)) return;
     // 队列跟随路径内部会在交接失败后自行 cancel；这里提前 cancel 会把
     // _handoffToPreparedDeck 刚命中的副轨清掉，gapless/crossfade 永远断链。
     if (await _followQueue(auto: auto, allowHandoff: true)) return;
+    final skipFade = _shouldSkipFade;
     crossfade.cancel();
     _preparedCrossfadeSource = null;
     _crossfadePrepPending = false;
@@ -3037,7 +3470,7 @@ class PlayerService {
         state.resumePosition = Duration.zero;
         _resumeAfterFailure = Duration.zero;
         state.position = Duration.zero;
-        await _fadeOut(gen);
+        if (!skipFade) await _fadeOut(gen);
         if (!_isCurrentLoad(gen)) return;
         state.setEpisode(n);
         await _loadInternal(gen, autoplay: true);
@@ -3061,14 +3494,29 @@ class PlayerService {
     state.resumePosition = Duration.zero;
     _resumeAfterFailure = Duration.zero;
     state.position = Duration.zero;
-    await _fadeOut(gen);
+    if (!skipFade) await _fadeOut(gen);
     if (!_isCurrentLoad(gen)) return;
     state.setEpisode(state.epIndex + 1);
     await _loadInternal(gen, autoplay: true);
   }
 
   Future<void> prev() async {
+    // 失败态下先真的往上一首切；只有确实没有别的曲目时才走下面的重播逻辑。
+    if (await _advanceAfterError(forward: false)) return;
     if (await _followQueuePrev(allowHandoff: true)) return;
+    final skipFade = _shouldSkipFade;
+    // 队列没能接管这一次（冷启动恢复出来的单条队列没被 trimmed、或队列里只有
+    // 当前这一首）时，「上一首」不能什么都不做：音乐里播过 3 秒按上一首是重播
+    // 当前这首 —— 所有人都这么用。单曲（一首歌 / 单 P）同理。听书多回目仍按
+    // 老规矩停在原地，绝不拿重播冒充「回上一回」。
+    if (state.bookId.isNotEmpty && (isMusic?.call() ?? false)) {
+      final q = state.queue;
+      if (state.totalOf(state.bookId) <= 1 ||
+          (!q.hasMultiple && q.shouldRestartOnPrev(state.position))) {
+        await _restartCurrent();
+        return;
+      }
+    }
     crossfade.cancel();
     _preparedCrossfadeSource = null;
     _crossfadePrepPending = false;
@@ -3082,13 +3530,14 @@ class PlayerService {
     state.resumePosition = Duration.zero;
     _resumeAfterFailure = Duration.zero;
     state.position = Duration.zero;
-    await _fadeOut(gen);
+    if (!skipFade) await _fadeOut(gen);
     if (!_isCurrentLoad(gen)) return;
     state.setEpisode(state.epIndex - 1);
     await _loadInternal(gen, autoplay: true);
   }
 
   Future<void> jumpTo(int index) async {
+    final skipFade = _shouldSkipFade;
     crossfade.cancel();
     _preparedCrossfadeSource = null;
     _crossfadePrepPending = false;
@@ -3101,7 +3550,7 @@ class PlayerService {
     state.resumePosition = Duration.zero;
     _resumeAfterFailure = Duration.zero;
     state.position = Duration.zero;
-    await _fadeOut(gen);
+    if (!skipFade) await _fadeOut(gen);
     if (!_isCurrentLoad(gen)) return;
     state.setEpisode(index);
     await _loadInternal(gen, autoplay: true);
@@ -3115,6 +3564,7 @@ class PlayerService {
     Duration? startAt,
     bool autoplay = true,
   }) async {
+    final skipFade = _shouldSkipFade;
     crossfade.cancel();
     _preparedCrossfadeSource = null;
     _crossfadePrepPending = false;
@@ -3127,7 +3577,7 @@ class PlayerService {
     state.resumePosition = startAt ?? Duration.zero;
     _resumeAfterFailure = Duration.zero;
     state.position = Duration.zero;
-    await _fadeOut(gen);
+    if (!skipFade) await _fadeOut(gen);
     if (!_isCurrentLoad(gen)) return;
     state.setBook(bookId, ep: ep);
     await _loadInternal(gen, autoplay: autoplay);
@@ -3140,6 +3590,7 @@ class PlayerService {
     state.queue.removeListener(_onQueueModeChanged);
     state.removeListener(_onAudioFxStateChanged);
     state.removeListener(_onNetworkPolicyChanged);
+    state.removeListener(_onNotifFavChanged);
     state.structuralChanges.removeListener(_onAudioPolicyChanged);
     _gen++;
     _preloader.stop();
@@ -3154,6 +3605,11 @@ class PlayerService {
     _sleepTimer?.cancel();
     _stallTimer?.cancel();
     _startFallback?.cancel();
+    // 还在飞的音量写超时定时器：留着就会在 dispose 后的测试里残留 FakeTimer。
+    for (final t in _volumeTimers) {
+      t.cancel();
+    }
+    _volumeTimers.clear();
     _lastListenedPos = null;
     _pausePending = false;
     crossfade.cancel();
@@ -3164,6 +3620,10 @@ class PlayerService {
     JustAudioBackground.onCustomAction = null;
     JustAudioBackground.onPauseCommand = null;
     JustAudioBackground.onPlayCommand = null;
+    JustAudioBackground.onSkipToNext = null;
+    JustAudioBackground.onSkipToPrevious = null;
+    JustAudioBackground.canSkipToNext = null;
+    JustAudioBackground.canSkipToPrevious = null;
     await _posSub?.cancel();
     await _durSub?.cancel();
     await _stSub?.cancel();

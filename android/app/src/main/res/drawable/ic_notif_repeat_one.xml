@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  通知卡片「单曲循环」：与 ic_notif_repeat_all 完全同轮廓的双箭头循环，
+  正中间一枚纤细几何「1」（旗 + 竖 + 底座，圆头端点），视觉重心落在 (12,12)。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M4.2,13 L4.2,9.8 A3.2,3.2 0 0 1 7.4,6.6 L15.8,6.6 M15.4,4.2 L18,6.6 L15.4,9 M19.8,11 L19.8,14.2 A3.2,3.2 0 0 1 16.6,17.4 L8.2,17.4 M8.6,19.8 L6,17.4 L8.6,15"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M10.8,10.4 L12.2,9.4 L12.2,14.6 M10.6,14.6 L13.8,14.6"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

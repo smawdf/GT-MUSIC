@@ -6,7 +6,10 @@ import 'package:gt_listen/ui/lyrics_view.dart';
 
 import 'package:gt_listen/main.dart' show TabFadeSwitcher;
 
-/// Task 28：歌词行点击寻址圆角高光 + 底部 Tab 140ms 柔和淡入。
+/// Task 28：歌词行点击寻址圆角高光 + 底部 Tab 切换壳。
+///
+/// 切换壳现在是 **0ms 直切**（不再有 0.62 → 1.0 的淡入）：Apple Music 换 Tab
+/// 就是瞬间换页，整屏明暗跳一下反而像闪屏。这里钉住「不压暗 + 子树不重建」。
 void main() {
   setUp(clearLyricFallbackCache);
 
@@ -117,15 +120,8 @@ void main() {
     required int index,
     required Widget child,
     MediaQueryData? media,
-    Duration? duration,
-    double? startOpacity,
   }) {
-    Widget switcher = TabFadeSwitcher(
-      index: index,
-      duration: duration ?? const Duration(milliseconds: 140),
-      startOpacity: startOpacity ?? 0.62,
-      child: child,
-    );
+    Widget switcher = TabFadeSwitcher(index: index, child: child);
     if (media != null) {
       switcher = MediaQuery(data: media, child: switcher);
     }
@@ -144,48 +140,58 @@ void main() {
     ],
   );
 
-  double opacityOf(WidgetTester tester) =>
-      tester.widget<FadeTransition>(
-        find.byKey(const ValueKey<String>('tab-fade-transition')),
-      ).opacity.value;
+  Finder fadeNode() =>
+      find.byKey(const ValueKey<String>('tab-fade-transition'));
 
-  testWidgets('TabFadeSwitcher 冷启动首帧 opacity=1，切换后淡入且子树 State 保留',
-      (tester) async {
+  /// 只看切换壳**内部**：Scaffold / MaterialApp 自己的路由转场也有 FadeTransition，
+  /// 全局 findsNothing 会把它们一起数进来。
+  Finder fadeInside() =>
+      find.descendant(of: fadeNode(), matching: find.byType(FadeTransition));
+
+  testWidgets('TabFadeSwitcher 切 Tab 是 0ms 直切：不压暗、不重建子树', (tester) async {
     await tester.pumpWidget(fadeHost(index: 0, child: stackChild(0)));
-    expect(opacityOf(tester), 1.0);
+    expect(fadeNode(), findsOneWidget);
+    // 旧版切 Tab 会把整页压到 0.62 再淡回 1.0（140ms），真机上就是「闪一下」。
+    // 现在壳里一层 FadeTransition 都没有，切完立刻是满不透明。
+    expect(
+      fadeInside(),
+      findsNothing,
+      reason: '底栏换页不再有淡入层，Apple Music 那样干净利落',
+    );
     // IndexedStack 会构建所有子格（只是不显示非当前格），State 从首帧就在。
     final retained = retainedKey.currentState;
     expect(retained, isNotNull);
-    expect(retained!.builds, 1);
+    final buildsBefore = retained!.builds;
+    expect(buildsBefore, greaterThanOrEqualTo(1));
 
     await tester.pumpWidget(fadeHost(index: 1, child: stackChild(1)));
-    // 切换当帧（未推进时间）：Tween 起点 0.62。
-    expect(opacityOf(tester), closeTo(0.62, 0.001));
-    // 淡入只是 opacity，IndexedStack 的子树 State 没有被换掉。
+    // 切换当帧没有任何 opacity 过渡可等 —— 页面从头到尾都不透明。
+    expect(fadeInside(), findsNothing);
+    expect(fadeNode(), findsOneWidget);
+    // 换页只是换 IndexedStack 的下标：子树 State 没有被换掉。
     expect(retainedKey.currentState, same(retained));
+    // 旧版这里后面还有 140ms 的淡入，每一帧都在推 FadeTransition；直切之后
+    // 一个过渡帧都没有 —— 再推几帧也不会再重建这棵子树。
     final buildsAfterSwitch = retained.builds;
-
+    await tester.pump(const Duration(milliseconds: 80));
     await tester.pump(const Duration(milliseconds: 160));
-    expect(opacityOf(tester), closeTo(1.0, 0.001));
-    expect(retainedKey.currentState, same(retained));
-    // 淡入期间的所有帧都只改 FadeTransition.opacity，没重建子树。
     expect(retained.builds, buildsAfterSwitch);
   });
 
-  testWidgets('TabFadeSwitcher disableAnimations：切换 index 时 opacity 恒为 1',
-      (tester) async {
+  testWidgets('TabFadeSwitcher disableAnimations：同样是直切', (tester) async {
     final media = MediaQueryData(disableAnimations: true);
     await tester.pumpWidget(
       fadeHost(index: 0, child: stackChild(0), media: media),
     );
-    expect(opacityOf(tester), 1.0);
+    expect(fadeNode(), findsOneWidget);
 
     await tester.pumpWidget(
       fadeHost(index: 1, child: stackChild(1), media: media),
     );
-    expect(opacityOf(tester), 1.0);
+    expect(fadeNode(), findsOneWidget);
+    expect(fadeInside(), findsNothing);
     await tester.pump(const Duration(milliseconds: 160));
-    expect(opacityOf(tester), 1.0);
+    expect(fadeInside(), findsNothing);
   });
 }
 

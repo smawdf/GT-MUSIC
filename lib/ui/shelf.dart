@@ -327,7 +327,8 @@ class _ShelfViewState extends State<ShelfView>
             MusicSearchSource.tryOfId(pin.sourceId) ??
             MusicSearchSource.netease;
         // QQ 歌手只认 singerMid，落盘时 mid 写进了 id；非数字就原样带回。
-        final isQqMid = source == MusicSearchSource.qq &&
+        final isQqMid =
+            source == MusicSearchSource.qq &&
             pin.id.isNotEmpty &&
             int.tryParse(pin.id) == null;
         HapticFeedback.selectionClick();
@@ -579,201 +580,196 @@ class _ShelfViewState extends State<ShelfView>
         child: ListenableBuilder(
           listenable: widget.state,
           builder: (context, _) {
-              // 书库（听书）的「收藏」只数书：收藏里还混着歌（音乐模式那颗星），
-              // 数进来会让「收藏 (N)」和下面网格的卡片数对不上。
-              final favCount = widget.state.favs
-                  .where((id) => !_isSong(id))
-                  .length;
-              // 音乐站（sourceId == kuwo）来的条目不上书架：那些是歌曲/音乐专辑，
-              // 不是可续听的书。早期版本会把它们写进历史，这里按来源挡掉。
-              final entries = widget.state.history
-                  .where((h) => h.sourceId != 'kuwo')
-                  .toList();
-              final historyCount = entries.length;
-              // 收藏书可能只在收藏里（冷启动后库是空的）：排一次补取。
-              // 只有确实存在「未水合的非音乐收藏」时才排 —— 否则 music 模式
-              // 每帧都会排一个瞬间返回的空任务。
-              if (_missingFavoriteIds().isNotEmpty) {
-                WidgetsBinding.instance.addPostFrameCallback(
-                  (_) => _hydrateFavorites(),
-                );
-              }
+            // 书库（听书）的「收藏」只数书：收藏里还混着歌（音乐模式那颗星），
+            // 数进来会让「收藏 (N)」和下面网格的卡片数对不上。
+            final favCount = widget.state.favs
+                .where((id) => !_isSong(id))
+                .length;
+            // 音乐站（sourceId == kuwo）来的条目不上书架：那些是歌曲/音乐专辑，
+            // 不是可续听的书。早期版本会把它们写进历史，这里按来源挡掉。
+            final entries = widget.state.history
+                .where((h) => h.sourceId != 'kuwo')
+                .toList();
+            final historyCount = entries.length;
+            // 收藏书可能只在收藏里（冷启动后库是空的）：排一次补取。
+            // 只有确实存在「未水合的非音乐收藏」时才排 —— 否则 music 模式
+            // 每帧都会排一个瞬间返回的空任务。
+            if (_missingFavoriteIds().isNotEmpty) {
+              WidgetsBinding.instance.addPostFrameCallback(
+                (_) => _hydrateFavorites(),
+              );
+            }
 
-              return LayoutBuilder(
-                builder: (context, constraints) {
-                  // 边距固定 16（LibraryMobileLayout 的横向内距），不按屏宽分档：
-                  // 书库是「我的东西」列表，宽屏再把行首往里推，同一份内容
-                  // 在两档里的左右对齐就不一致了。
-                  const side = MeiloSkin.pagePad;
-                  final usable = math.max(0.0, constraints.maxWidth - side * 2);
-                  final columns = math.max(2, usable ~/ _kGridMinWidth);
-                  final cardWidth =
-                      (usable - _kGridGap * (columns - 1)) / columns;
+            return LayoutBuilder(
+              builder: (context, constraints) {
+                // 边距固定 16（LibraryMobileLayout 的横向内距），不按屏宽分档：
+                // 书库是「我的东西」列表，宽屏再把行首往里推，同一份内容
+                // 在两档里的左右对齐就不一致了。
+                const side = MeiloSkin.pagePad;
+                final usable = math.max(0.0, constraints.maxWidth - side * 2);
+                final columns = math.max(2, usable ~/ _kGridMinWidth);
+                final cardWidth =
+                    (usable - _kGridGap * (columns - 1)) / columns;
 
-                  return CustomScrollView(
-                    controller: _scroll,
-                    key: const PageStorageKey<String>('view-library'),
-                    physics: const BouncingScrollPhysics(
-                      parent: AlwaysScrollableScrollPhysics(),
+                return CustomScrollView(
+                  controller: _scroll,
+                  key: const PageStorageKey<String>('view-library'),
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
+                  slivers: [
+                    // 顶栏常驻：滚上去之后大标题被它接管（IosPinnedListPage）。
+                    SliverPersistentHeader(
+                      pinned: true,
+                      delegate: _TopBarDelegate(
+                        collapse: _collapse,
+                        dark: isDark,
+                        tracking: tracking,
+                        title: pageTitle,
+                        editLabel: music
+                            ? (_editingEntries ? '完成' : '编辑')
+                            : null,
+                        onEdit: music ? _toggleEditing : null,
+                        accent: accent,
+                      ),
                     ),
-                    slivers: [
-                      // 顶栏常驻：滚上去之后大标题被它接管（IosPinnedListPage）。
-                      SliverPersistentHeader(
-                        pinned: true,
-                        delegate: _TopBarDelegate(
-                          collapse: _collapse,
-                          dark: isDark,
-                          tracking: tracking,
-                          title: pageTitle,
-                          editLabel: music
-                              ? (_editingEntries ? '完成' : '编辑')
-                              : null,
-                          onEdit: music ? _toggleEditing : null,
-                          accent: accent,
-                        ),
+                    // iOS 原生橡皮筋下拉刷新：夹在钉住的顶栏与内容之间，
+                    // 深色/浅色都由 Cupertino 自己画，换掉 Material 黑圈。
+                    CupertinoSliverRefreshControl(onRefresh: _refresh),
+                    // 大标题。MeiloX 的 headlineLarge 是 34/41 Bold，左对齐、
+                    // 距顶栏 10dp（IosPinnedListPage 的 contentPadding top）。
+                    // 滚动时按折叠进度淡出，避免与顶栏中心标题「重影」。
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(
+                        side,
+                        10,
+                        side,
+                        MeiloSkin.gapTight,
                       ),
-                      // iOS 原生橡皮筋下拉刷新：夹在钉住的顶栏与内容之间，
-                      // 深色/浅色都由 Cupertino 自己画，换掉 Material 黑圈。
-                      CupertinoSliverRefreshControl(
-                        onRefresh: _refresh,
-                      ),
-                      // 大标题。MeiloX 的 headlineLarge 是 34/41 Bold，左对齐、
-                      // 距顶栏 10dp（IosPinnedListPage 的 contentPadding top）。
-                      // 滚动时按折叠进度淡出，避免与顶栏中心标题「重影」。
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          side,
-                          10,
-                          side,
-                          MeiloSkin.gapTight,
-                        ),
-                        sliver: SliverToBoxAdapter(
-                          child: ValueListenableBuilder<double>(
-                            valueListenable: _collapse,
-                            builder: (context, p, _) => Opacity(
-                              key: const ValueKey<String>('shelf-large-title'),
-                              opacity: (1.0 - p * 1.45).clamp(0.0, 1.0),
-                              child: IgnorePointer(
-                                ignoring: p > 0.45,
-                                child: Row(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.center,
-                                  children: [
-                                    Expanded(
+                      sliver: SliverToBoxAdapter(
+                        child: ValueListenableBuilder<double>(
+                          valueListenable: _collapse,
+                          builder: (context, p, _) => Opacity(
+                            key: const ValueKey<String>('shelf-large-title'),
+                            opacity: (1.0 - p * 1.45).clamp(0.0, 1.0),
+                            child: IgnorePointer(
+                              ignoring: p > 0.45,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      pageTitle,
+                                      style: MeiloType.largeTitle(
+                                        tracking,
+                                      ).copyWith(color: MeiloSkin.text(isDark)),
+                                    ),
+                                  ),
+                                  if (music)
+                                    TextButton(
+                                      key: const ValueKey<String>(
+                                        'library-edit-btn',
+                                      ),
+                                      onPressed: _toggleEditing,
+                                      style: TextButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
+                                        ),
+                                        minimumSize: Size.zero,
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                      ),
                                       child: Text(
-                                        pageTitle,
-                                        style: MeiloType.largeTitle(tracking)
+                                        _editingEntries ? '完成' : '编辑',
+                                        style: MeiloType.body(tracking)
                                             .copyWith(
-                                              color: MeiloSkin.text(isDark),
+                                              fontWeight: FontWeight.w600,
+                                              color: accent,
                                             ),
                                       ),
                                     ),
-                                    if (music)
-                                      TextButton(
-                                        key: const ValueKey<String>(
-                                          'library-edit-btn',
-                                        ),
-                                        onPressed: _toggleEditing,
-                                        style: TextButton.styleFrom(
-                                          padding:
-                                              const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 4,
-                                          ),
-                                          minimumSize: Size.zero,
-                                          tapTargetSize:
-                                              MaterialTapTargetSize.shrinkWrap,
-                                        ),
-                                        child: Text(
-                                          _editingEntries ? '完成' : '编辑',
-                                          style: MeiloType.body(tracking)
-                                              .copyWith(
-                                            fontWeight: FontWeight.w600,
-                                            color: accent,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
+                                ],
                               ),
                             ),
                           ),
                         ),
                       ),
-                      // 轨道 32dp / 内距 2dp / 指示胶囊 28dp 的真值在
-                      // ui/surface.dart 的 SurfaceSegmented 里，这里不覆盖高度。
-                      //
-                      // 音乐模式不挂这个控件：歌库只有两段、且两段都短，分段控件
-                      // 反而把「最近播放 + 我的收藏」压进一次点击里（MeiloX 的库页
-                      // 也是两段平铺，见 LibraryMobileLayout.kt:178）。
-                      if (!music)
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(side, 0, side, 12),
-                          sliver: SliverToBoxAdapter(
-                            child: SurfaceSegmented(
-                              labels: ['历史 ($historyCount)', '收藏 ($favCount)'],
-                              selectedIndex: _subTab,
-                              onSelected: _select,
-                              dark: isDark,
-                              selectedTextStyle: MeiloType.caption1(tracking)
-                                  .copyWith(
-                                    fontWeight: FontWeight.w600,
-                                    color: MeiloSkin.text(isDark),
-                                  ),
-                              unselectedTextStyle: MeiloType.caption1(tracking)
-                                  .copyWith(color: MeiloSkin.sub(isDark)),
-                            ),
+                    ),
+                    // 轨道 32dp / 内距 2dp / 指示胶囊 28dp 的真值在
+                    // ui/surface.dart 的 SurfaceSegmented 里，这里不覆盖高度。
+                    //
+                    // 音乐模式不挂这个控件：歌库只有两段、且两段都短，分段控件
+                    // 反而把「最近播放 + 我的收藏」压进一次点击里（MeiloX 的库页
+                    // 也是两段平铺，见 LibraryMobileLayout.kt:178）。
+                    if (!music)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(side, 0, side, 12),
+                        sliver: SliverToBoxAdapter(
+                          child: SurfaceSegmented(
+                            labels: ['历史 ($historyCount)', '收藏 ($favCount)'],
+                            selectedIndex: _subTab,
+                            onSelected: _select,
+                            dark: isDark,
+                            selectedTextStyle: MeiloType.caption1(tracking)
+                                .copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: MeiloSkin.text(isDark),
+                                ),
+                            unselectedTextStyle: MeiloType.caption1(tracking)
+                                .copyWith(color: MeiloSkin.sub(isDark)),
                           ),
                         ),
-
-                      // 内容跟着淡入：换档时胶囊先滑过去，紧接着表浮上来。
-                      SliverFadeTransition(
-                        opacity: _fade,
-                        sliver: SliverMainAxisGroup(
-                          slivers: music
-                              ? _musicSlivers(
-                                  isDark,
-                                  tracking,
-                                  side,
-                                  accent,
-                                  usable,
-                                )
-                              : _subTab == 0
-                              ? _historySlivers(
-                                  isDark,
-                                  entries,
-                                  tracking,
-                                  accent,
-                                  side,
-                                )
-                              : _favoriteSlivers(
-                                  isDark,
-                                  tracking,
-                                  columns,
-                                  cardWidth,
-                                  side,
-                                  accent,
-                                ),
-                        ),
                       ),
 
-                      // 底部安全留白：内容区 bottom padding 是 24
-                      // （IosPinnedListPage），再叠底栏/迷你条的避让高度。
-                      SliverToBoxAdapter(
-                        child: SizedBox(
-                          height:
-                              24 +
-                              calculateBottomInset(
-                                context,
-                                hasActiveTrack: widget.state.hasActiveTrack,
-                                measured: widget.state.bottomClusterHeight,
+                    // 内容跟着淡入：换档时胶囊先滑过去，紧接着表浮上来。
+                    SliverFadeTransition(
+                      opacity: _fade,
+                      sliver: SliverMainAxisGroup(
+                        slivers: music
+                            ? _musicSlivers(
+                                isDark,
+                                tracking,
+                                side,
+                                accent,
+                                usable,
+                              )
+                            : _subTab == 0
+                            ? _historySlivers(
+                                isDark,
+                                entries,
+                                tracking,
+                                accent,
+                                side,
+                              )
+                            : _favoriteSlivers(
+                                isDark,
+                                tracking,
+                                columns,
+                                cardWidth,
+                                side,
+                                accent,
                               ),
-                        ),
                       ),
-                    ],
-                  );
-                },
-              );
+                    ),
+
+                    // 底部安全留白：内容区 bottom padding 是 24
+                    // （IosPinnedListPage），再叠底栏/迷你条的避让高度。
+                    SliverToBoxAdapter(
+                      child: SizedBox(
+                        height:
+                            24 +
+                            calculateBottomInset(
+                              context,
+                              hasActiveTrack: widget.state.hasActiveTrack,
+                              measured: widget.state.bottomClusterHeight,
+                            ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            );
           },
         ),
       ),
@@ -893,7 +889,12 @@ class _ShelfViewState extends State<ShelfView>
   /// 「越过已拖走行」修正，这里直接落到 store 的 reorder。
   Future<void> _reorderEntries(int oldIndex, int newIndex) async {
     final allNames = [for (final k in MusicListKind.values) k.name];
-    final next = LibraryLayoutStore.reorder(_layout, oldIndex, newIndex, allNames);
+    final next = LibraryLayoutStore.reorder(
+      _layout,
+      oldIndex,
+      newIndex,
+      allNames,
+    );
     if (identical(next, _layout)) return;
     setState(() => _layout = next);
     await LibraryLayoutStore.save(next);
@@ -915,15 +916,6 @@ class _ShelfViewState extends State<ShelfView>
   ) {
     // 最近播放统计全部历史：B 站 / 有声书 / 各平台歌曲都算，与二级页同源。
     final songs = widget.state.history.toList(growable: false);
-    final albums = _library
-        .where((e) => e.kind == LibraryKind.album)
-        .toList(growable: false);
-    final artists = _library
-        .where((e) => e.kind == LibraryKind.artist)
-        .toList(growable: false);
-    final playlists = _library
-        .where((e) => e.kind == LibraryKind.playlist)
-        .toList(growable: false);
     // 收藏分两档摆：书进「我的书库」（点开按断点续播），歌进「我的收藏」。
     // 同一颗星、同一份 favs，只是入口按内容类型分开 —— 书的行是「艺人 · 共 N 回」，
     // 歌的行是歌手，混在一页里两套口径都别扭。
@@ -933,9 +925,7 @@ class _ShelfViewState extends State<ShelfView>
     final favBooks = widget.state.favIds
         .where((id) => !_isSong(id))
         .toList(growable: false);
-    final favSongs = widget.state.favIds
-        .where(_isSong)
-        .toList(growable: false);
+    final favSongs = widget.state.favIds.where(_isSong).toList(growable: false);
     // 收藏里的歌要有名字/封面才画得出卡片：库里没有就退回收藏快照。
     final favSongBooks = <BookAudio>[];
     for (final id in favSongs) {
@@ -978,48 +968,62 @@ class _ShelfViewState extends State<ShelfView>
       MusicListKind.replay => AppIcons.sparkle,
     };
     VoidCallback? onTapOf(MusicListKind kind) => switch (kind) {
-      MusicListKind.recent => songs.isEmpty
-          ? () => showToast('还没有听过的歌')
-          : () => open!(const MusicListRequest(MusicListKind.recent)),
-      MusicListKind.favoriteBooks => favBooks.isEmpty
-          ? () => showToast('还没有收藏的书')
-          : () => open!(const MusicListRequest(MusicListKind.favoriteBooks)),
-      MusicListKind.liked => syncFailed
-          ? () => _loadMine(force: true)
-          // syncing 先判：正在拉接口时 `loggedIn` 必然是假，先判它就会把
-          // 「正在同步」说成「去登录」，用户照着去设置里白找一趟。
-          : syncing
-          ? () => showToast('正在同步账号…')
-          : !loggedIn
-          ? () => showToast('在设置 → 账号 登录音乐账号')
-          : liked.isEmpty
-          ? () => showToast('账号里还没有红心的歌')
-          : () => open!(MusicListRequest(MusicListKind.liked, liked: liked)),
-      MusicListKind.playlists => open == null
-          ? null
-          : () => open(MusicListRequest(MusicListKind.playlists, lists: lists)),
-      MusicListKind.favorites => favSongs.isEmpty
-          ? () => showToast('还没有收藏的歌')
-          : () => open!(const MusicListRequest(MusicListKind.favorites)),
-      MusicListKind.favoriteAlbums => albums.isEmpty
-          ? () => showToast('还没有收藏的专辑')
-          : () => open!(const MusicListRequest(MusicListKind.favoriteAlbums)),
-      MusicListKind.favoriteArtists => artists.isEmpty
-          ? () => showToast('还没有收藏的歌手')
-          : () => open!(const MusicListRequest(MusicListKind.favoriteArtists)),
-      MusicListKind.favoritePlaylists => playlists.isEmpty
-          ? () => showToast('还没有收藏的歌单')
-          : () =>
-                open!(const MusicListRequest(MusicListKind.favoritePlaylists)),
-      MusicListKind.downloaded => open == null
-          ? null
-          : () => open(const MusicListRequest(MusicListKind.downloaded)),
-      MusicListKind.localMusic => open == null
-          ? null
-          : () => open(const MusicListRequest(MusicListKind.localMusic)),
-      MusicListKind.replay => open == null
-          ? null
-          : () => open(const MusicListRequest(MusicListKind.replay)),
+      // 空分类也直接进二级页：Apple Music 的资料库从不拿 Toast 拦人，
+      // 空的时候进去看一张干净的引导空态，比弹一句「还没有」礼貌得多。
+      MusicListKind.recent =>
+        open == null
+            ? null
+            : () => open(const MusicListRequest(MusicListKind.recent)),
+      MusicListKind.favoriteBooks =>
+        favBooks.isEmpty
+            ? () => showToast('还没有收藏的书')
+            : () => open!(const MusicListRequest(MusicListKind.favoriteBooks)),
+      MusicListKind.liked =>
+        syncFailed
+            ? () => _loadMine(force: true)
+            // syncing 先判：正在拉接口时 `loggedIn` 必然是假，先判它就会把
+            // 「正在同步」说成「去登录」，用户照着去设置里白找一趟。
+            : syncing
+            ? () => showToast('正在同步账号…')
+            : !loggedIn
+            ? () => showToast('在设置 → 账号 登录音乐账号')
+            : open == null
+            ? null
+            : () => open(MusicListRequest(MusicListKind.liked, liked: liked)),
+      MusicListKind.playlists =>
+        open == null
+            ? null
+            : () =>
+                  open(MusicListRequest(MusicListKind.playlists, lists: lists)),
+      MusicListKind.favorites =>
+        open == null
+            ? null
+            : () => open(const MusicListRequest(MusicListKind.favorites)),
+      MusicListKind.favoriteAlbums =>
+        open == null
+            ? null
+            : () => open(const MusicListRequest(MusicListKind.favoriteAlbums)),
+      MusicListKind.favoriteArtists =>
+        open == null
+            ? null
+            : () => open(const MusicListRequest(MusicListKind.favoriteArtists)),
+      MusicListKind.favoritePlaylists =>
+        open == null
+            ? null
+            : () =>
+                  open(const MusicListRequest(MusicListKind.favoritePlaylists)),
+      MusicListKind.downloaded =>
+        open == null
+            ? null
+            : () => open(const MusicListRequest(MusicListKind.downloaded)),
+      MusicListKind.localMusic =>
+        open == null
+            ? null
+            : () => open(const MusicListRequest(MusicListKind.localMusic)),
+      MusicListKind.replay =>
+        open == null
+            ? null
+            : () => open(const MusicListRequest(MusicListKind.replay)),
     };
 
     final children = <Widget>[];
@@ -1124,10 +1128,7 @@ class _ShelfViewState extends State<ShelfView>
     double usable,
   ) {
     const columns = 3;
-    final width = math.max(
-      0.0,
-      (usable - _kGridGap * (columns - 1)) / columns,
-    );
+    final width = math.max(0.0, (usable - _kGridGap * (columns - 1)) / columns);
     // 文字块高度必须跟着系统字号走：写死 41dp 时，把字体放大到 1.3× 之后
     // 标题+副标就顶出格子底部被裁掉。6 + 标题(18) + 副标(15) + 6 是全尺寸下的
     // 真值，这里按 [MediaQuery.textScalerOf] 逐段缩放。
@@ -1140,9 +1141,8 @@ class _ShelfViewState extends State<ShelfView>
           child: Text(
             '已置顶',
             key: const ValueKey<String>('library-pins-section'),
-            style: MeiloType.title2(
-              tracking,
-            ).copyWith(color: MeiloSkin.text(isDark)),
+            style: MeiloType.title2(tracking)
+                .copyWith(color: MeiloSkin.text(isDark)),
           ),
         ),
       ),
@@ -1168,7 +1168,8 @@ class _ShelfViewState extends State<ShelfView>
                 tracking: tracking,
                 onTap: () => _openLibraryPin(pin),
                 onLongPress: () => _togglePin(pin),
-                isActive: pin.kind == LibraryPinKind.song &&
+                isActive:
+                    pin.kind == LibraryPinKind.song &&
                     pin.bookId.isNotEmpty &&
                     pin.bookId == widget.state.bookId,
                 playing: widget.state.playing,
@@ -1188,10 +1189,7 @@ class _ShelfViewState extends State<ShelfView>
     List<LibraryPin> items,
   ) {
     const columns = 2;
-    final width = math.max(
-      0.0,
-      (usable - _kGridGap * (columns - 1)) / columns,
-    );
+    final width = math.max(0.0, (usable - _kGridGap * (columns - 1)) / columns);
     // 同 _pinSlivers：封面 1:1 之外那段文字高度按当前字号算，
     // 6 + 标题(20) + 副标(18) + 6 是全尺寸下的真值。
     final ts = MediaQuery.textScalerOf(context);
@@ -1203,9 +1201,8 @@ class _ShelfViewState extends State<ShelfView>
           child: Text(
             '最近添加',
             key: const ValueKey<String>('library-recent-section'),
-            style: MeiloType.title2(
-              tracking,
-            ).copyWith(color: MeiloSkin.text(isDark)),
+            style: MeiloType.title2(tracking)
+                .copyWith(color: MeiloSkin.text(isDark)),
           ),
         ),
       ),
@@ -1232,7 +1229,8 @@ class _ShelfViewState extends State<ShelfView>
                 tracking: tracking,
                 onTap: () => _openLibraryPin(pin),
                 onLongPress: () => _togglePin(pin),
-                isActive: pin.kind == LibraryPinKind.song &&
+                isActive:
+                    pin.kind == LibraryPinKind.song &&
                     pin.bookId.isNotEmpty &&
                     pin.bookId == widget.state.bookId,
                 playing: widget.state.playing,
@@ -1471,10 +1469,8 @@ class _TopBar extends StatelessWidget {
                 ),
                 child: Text(
                   editLabel!,
-                  style: MeiloType.body(tracking).copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: accent,
-                  ),
+                  style: MeiloType.body(tracking)
+                      .copyWith(fontWeight: FontWeight.w600, color: accent),
                 ),
               ),
             ),
@@ -1707,9 +1703,7 @@ class _GridCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
-                      progressEp == null
-                          ? '$episodeCount 回'
-                          : '第$progressEp回',
+                      progressEp == null ? '$episodeCount 回' : '第$progressEp回',
                       style: MeiloType.caption2(tracking)
                           .copyWith(color: Colors.white),
                     ),
@@ -1949,9 +1943,7 @@ class _LibraryEditRow extends StatelessWidget {
                               ? AppIcons.selectCircleFilled
                               : AppIcons.selectCircle,
                           size: 22,
-                          color: visible
-                              ? accent
-                              : MeiloSkin.faint(dark),
+                          color: visible ? accent : MeiloSkin.faint(dark),
                         ),
                       ),
                     ),
@@ -2016,6 +2008,9 @@ class _LibraryEditRow extends StatelessWidget {
 /// 能不能落到一个音乐平台上：有声书 / B 站 / 自建库的 id 都不带这些前缀。
 /// 抽成顶层函数是为了让「最近添加」的数据装配能单独单测（不必先建一个 State）。
 bool isMusicBookId(String id) =>
+    // 本机曲目（导入的本地音乐 / 单曲下载）bookId 统一以 `local:` 开头，
+    // 与在线平台单曲一样属于「我的收藏」，不能落进「我的书库」（Issue #10c）。
+    id.startsWith('local:') ||
     MusicPlatform.tryOf(RemoteBook.sourceOfLocalId(id) ?? '') != null;
 
 /// 「最近添加」最多摆这么多格：10 行 × 2 列，再往下就是无穷无尽的旧收藏了。

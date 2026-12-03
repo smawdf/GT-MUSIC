@@ -46,9 +46,12 @@ List<MediaControl> notifTrailingControls({
   ];
 }
 
-/// 播放模式 → 图标资源（五档密度的 PNG 在 android/app/src/main/res，
-/// 由 tools/gen_notif_icons.py 生成）。
+/// 播放模式 → 图标资源。
+///
+/// 六个图标都是 `android/app/src/main/res/drawable/ic_notif_*.xml` 里的
+/// 24dp VectorDrawable（同一套 1.9dp 圆角描边），与系统播放/切歌键同风格。
 String notifModeIcon(String mode) => switch (mode) {
+  'all' => 'drawable/ic_notif_repeat_all',
   'one' => 'drawable/ic_notif_repeat_one',
   'shuffle' => 'drawable/ic_notif_shuffle',
   _ => 'drawable/ic_notif_list_play',

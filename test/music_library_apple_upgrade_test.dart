@@ -14,6 +14,7 @@ import 'package:gt_listen/music_book.dart';
 import 'package:gt_listen/music_feed.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/common.dart';
+import 'package:gt_listen/ui/ios/nav.dart';
 import 'package:gt_listen/ui/music_library_page.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -103,17 +104,31 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byKey(const ValueKey<String>('library-filter-empty')), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('library-play-shuffle-bar')), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('library-filter-empty')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('library-play-shuffle-bar')),
+      findsNothing,
+    );
     expect(find.text('没有找到“zzzz”'), findsOneWidget);
     expect(find.text('换个关键词试试'), findsOneWidget);
     expect(find.text('还没有红心的歌'), findsNothing);
 
-    await tester.tap(find.byKey(const ValueKey<String>('library-filter-clear-btn')));
+    await tester.tap(
+      find.byKey(const ValueKey<String>('library-filter-clear-btn')),
+    );
     await tester.pump();
 
-    expect(find.byKey(const ValueKey<String>('library-filter-empty')), findsNothing);
-    expect(find.byKey(const ValueKey<String>('library-play-shuffle-bar')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('library-filter-empty')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('library-play-shuffle-bar')),
+      findsOneWidget,
+    );
     expect(find.text('漠河舞厅'), findsOneWidget);
     expect(find.text('晴天'), findsOneWidget);
     expect(find.text('起风了'), findsOneWidget);
@@ -127,11 +142,22 @@ void main() {
       request: const MusicListRequest(MusicListKind.liked, liked: _songs),
     );
 
-    expect(find.byKey(const ValueKey<String>('library-play-shuffle-bar')), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('library-play-all-btn')), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('library-shuffle-all-btn')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('library-play-shuffle-bar')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('library-play-all-btn')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('library-shuffle-all-btn')),
+      findsOneWidget,
+    );
 
-    await tester.tap(find.byKey(const ValueKey<String>('library-play-all-btn')));
+    await tester.tap(
+      find.byKey(const ValueKey<String>('library-play-all-btn')),
+    );
     await tester.pump();
     await tester.pump();
 
@@ -148,16 +174,16 @@ void main() {
       request: const MusicListRequest(MusicListKind.liked, liked: _songs),
     );
 
-    await tester.tap(find.byKey(const ValueKey<String>('library-shuffle-all-btn')));
+    await tester.tap(
+      find.byKey(const ValueKey<String>('library-shuffle-all-btn')),
+    );
     await tester.pump();
     await tester.pump();
 
     expect(state.queue.length, _songs.length);
     expect(state.queue.shuffle, isTrue);
     final ids = state.queue.items.map((item) => item.bookId).toSet();
-    expect(ids, <String>{
-      for (final song in _songs) 'w${song.id}',
-    });
+    expect(ids, <String>{for (final song in _songs) 'w${song.id}'});
     expect(state.queue.current?.bookId, isNotNull);
     expect(openedBook, isNotNull);
   });
@@ -191,7 +217,9 @@ void main() {
       },
     );
 
-    await tester.tap(find.byKey(const ValueKey<String>('library-play-all-btn')));
+    await tester.tap(
+      find.byKey(const ValueKey<String>('library-play-all-btn')),
+    );
     await tester.pump();
     await tester.pump();
 
@@ -210,7 +238,10 @@ void main() {
       state: state,
       request: const MusicListRequest(MusicListKind.favorites),
     );
-    expect(find.byKey(const ValueKey<String>('library-play-shuffle-bar')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('library-play-shuffle-bar')),
+      findsOneWidget,
+    );
 
     SharedPreferences.setMockInitialValues(<String, Object>{
       'library.v1': <String>[
@@ -239,12 +270,18 @@ void main() {
       tester,
       request: const MusicListRequest(MusicListKind.favoriteAlbums),
     );
-    expect(find.byKey(const ValueKey<String>('library-play-shuffle-bar')), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('library-play-shuffle-bar')),
+      findsNothing,
+    );
     await pumpList(
       tester,
       request: const MusicListRequest(MusicListKind.favoriteArtists),
     );
-    expect(find.byKey(const ValueKey<String>('library-play-shuffle-bar')), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('library-play-shuffle-bar')),
+      findsNothing,
+    );
   });
 
   testWidgets('底部留白包含 calculateBottomInset 的玻璃簇高度', (tester) async {
@@ -259,7 +296,9 @@ void main() {
       size: const Size(360, 640),
     );
 
-    final padding = tester.widgetList<SliverPadding>(find.byType(SliverPadding));
+    final padding = tester.widgetList<SliverPadding>(
+      find.byType(SliverPadding),
+    );
     final bottoms = padding
         .where((p) => p.padding is EdgeInsets)
         .map((p) => (p.padding as EdgeInsets).bottom)
@@ -269,10 +308,11 @@ void main() {
       bottoms,
       contains(
         calculateBottomInset(
-          tester.element(find.byType(MusicListPage)),
-          hasActiveTrack: true,
-          measured: measured,
-        ) + 24,
+              tester.element(find.byType(MusicListPage)),
+              hasActiveTrack: true,
+              measured: measured,
+            ) +
+            24,
       ),
     );
   });
@@ -294,7 +334,9 @@ void main() {
       size: const Size(390, 640),
     );
 
-    final titleKey = find.byKey(const ValueKey<String>('music-list-large-title'));
+    final titleKey = find.byKey(
+      const ValueKey<String>('music-list-large-title'),
+    );
     expect(titleKey, findsOneWidget);
 
     double currentOpacity() => tester
@@ -370,9 +412,7 @@ void main() {
       request: const MusicListRequest(MusicListKind.liked, liked: _songs),
     );
 
-    final row = find.byKey(
-      const ValueKey<String>('library-swipe-w2'),
-    );
+    final row = find.byKey(const ValueKey<String>('library-swipe-w2'));
     await tester.longPress(row);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
@@ -396,31 +436,112 @@ void main() {
     );
 
     await tester.tap(find.byKey(const ValueKey<String>('create-playlist-row')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
     expect(find.text('新建歌单'), findsWidgets);
     expect(find.text('创建'), findsOneWidget);
 
     await tester.tap(find.text('取消'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
     expect(find.text('创建'), findsNothing);
   });
 
   testWidgets('360×640 窄屏搜索 + 排序 + 操作栏同屏不溢出', (tester) async {
     await pumpList(
       tester,
-      request: const MusicListRequest(
-        MusicListKind.liked,
-        liked: _songs,
-      ),
+      request: const MusicListRequest(MusicListKind.liked, liked: _songs),
       size: const Size(360, 640),
     );
 
     expect(tester.takeException(), isNull);
-    expect(find.byKey(const ValueKey<String>('library-filter-input')), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('library-sort-btn')), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('library-play-all-btn')), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('library-shuffle-all-btn')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('library-filter-input')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('library-sort-btn')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('library-play-all-btn')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('library-shuffle-all-btn')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('Apple Music 顶栏：品牌红返回键 + 计数脚注，导航栏不再报数', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'library.v1': <String>[
+        jsonEncode(
+          LibraryEntry(
+            kind: LibraryKind.album,
+            sourceId: 'wy',
+            id: '1901',
+            name: 'Partners 拍档',
+            artist: '周杰伦',
+            trackCount: 13,
+          ).toJson(),
+        ),
+      ],
+    });
+    await pumpList(
+      tester,
+      request: const MusicListRequest(MusicListKind.favoriteAlbums),
+    );
+    await tester.pump();
+
+    expect(find.byType(IosBackButton), findsOneWidget);
+    expect(find.text('资料库'), findsOneWidget);
+    expect(find.text('共 1 张专辑'), findsOneWidget);
+    // 旧的右上角计数「1 张」已移除。
+    expect(find.text('1 张'), findsNothing);
+  });
+
+  testWidgets('收藏的歌手排序菜单不再出现「按歌手 A–Z」重复项', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'library.v1': <String>[
+        jsonEncode(
+          LibraryEntry(
+            kind: LibraryKind.artist,
+            sourceId: 'wy',
+            id: '6452',
+            name: '周杰伦',
+            aliases: 'Jay Chou',
+          ).toJson(),
+        ),
+      ],
+    });
+    await pumpList(
+      tester,
+      request: const MusicListRequest(MusicListKind.favoriteArtists),
+    );
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey<String>('library-sort-btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('按标题 A–Z'), findsOneWidget);
+    expect(find.text('按歌手 A–Z'), findsNothing);
+    await tester.tapAt(const Offset(12, 12));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('歌曲行尾是 ⋯ 菜单按钮，点开有下一首播放', (tester) async {
+    await pumpList(
+      tester,
+      request: const MusicListRequest(MusicListKind.liked, liked: _songs),
+    );
+    expect(
+      find.byKey(const ValueKey<String>('library-more-w1')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey<String>('library-more-w1')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('下一首播放'), findsOneWidget);
+    expect(find.text('添加到队列末尾'), findsOneWidget);
+    await tester.tapAt(const Offset(12, 12));
+    await tester.pumpAndSettle();
   });
 }

@@ -339,6 +339,8 @@ class SourceProbeResult {
     this.probe,
     this.ms = 0,
     this.error,
+    this.measured,
+    this.mismatch,
   });
 
   /// 这条链路在这个档位上是否给出了可播直链。
@@ -355,6 +357,12 @@ class SourceProbeResult {
 
   /// 从发起取链到探测完成的毫秒数。
   final int ms;
+
+  /// 实测档位（认不出回包时为 null）。
+  final MusicQuality? measured;
+
+  /// 档位不符的说明（相符 / 认不出回包时为 null）。
+  final String? mismatch;
 
   /// 失败原因（人话，可直接展示）。
   final String? error;
@@ -491,8 +499,7 @@ class MediaProbe {
   }
 }
 
-/// 请求的档位与回包实际内容不符时，回一句人话；相符或认不出回包返回 null。
-///
+/// 请求的档位与回包实际内容不符时，回一句人话；相符或认不出回包返回 null。///
 /// 这是「档位一致性」的唯一判据，[SourceRouter] 在解析成功前调用它：不符就
 /// 当作这条链路失败、继续换下一条，而不是把 128k 冒充成无损塞给播放器。
 String? describeTierMismatch(MusicQuality wanted, MediaProbe p) {
@@ -534,6 +541,40 @@ String? describeTierMismatch(MusicQuality wanted, MediaProbe p) {
   }
   if (f == 'mp3' || f == 'm4a') return null;
   return '要的是 128K，回包是 $f';
+}
+
+/// 回包实测内容的档位。认不出容器时回 [fallback]（放行优先）。
+///
+/// 智能换源用它判断「要母带却回了 FLAC / 320K」：这时直链**是可播的**，
+/// 只是没命中请求档。把实测档位记下来，降音质阶段就能零请求直接复用。
+MusicQuality measuredQualityOf(MediaProbe probe, MusicQuality fallback) {
+  final format = probe.format;
+  if (format == null) return fallback;
+  if (format == 'flac') {
+    final bits = probe.bits ?? 16;
+    final rate = probe.sampleRate ?? 44100;
+    final channels = probe.channels ?? 2;
+    // 真母带：24bit 起、采样率 ≥ 88.2kHz、立体声。5.1 的「全景声」不算母带。
+    if (bits >= 24 && rate >= 88200 && channels <= 2) {
+      return MusicQuality.master;
+    }
+    if (bits >= 24) return MusicQuality.flac24bit;
+    return MusicQuality.flac;
+  }
+  if (format == 'mp3') {
+    final br = probe.bitrate ?? 0;
+    if (br >= 256) return MusicQuality.k320;
+    if (br > 0) return MusicQuality.k128;
+    // 帧头没读到码率：按请求档保守回落，不凭空抬高。
+    return fallback.rank >= MusicQuality.k320.rank
+        ? MusicQuality.k320
+        : MusicQuality.k128;
+  }
+  if (format == 'm4a') {
+    final br = probe.bitrate ?? 0;
+    return br >= 256 ? MusicQuality.k320 : MusicQuality.k128;
+  }
+  return fallback;
 }
 
 class SourceRouter {
@@ -1223,7 +1264,55 @@ class SourceRouter {
       } else {
         link = SourceLink(await s.fetch(rid));
       }
-      final url = link.url;
+      final result = await probeAndValidateLink(
+        link.url,
+        quality: quality,
+        reported: link.quality,
+        headers: s.headers,
+        exact: exact,
+        expectedSeconds: expectedSeconds,
+        rid: rid,
+      );
+      sw.stop();
+      return SourceProbeResult(
+        ok: result.ok,
+        url: result.url,
+        quality: result.quality,
+        probe: result.probe,
+        measured: result.measured,
+        mismatch: result.mismatch,
+        ms: sw.elapsedMilliseconds,
+        error: result.error,
+      );
+    } catch (e) {
+      sw.stop();
+      return SourceProbeResult(
+        ok: false,
+        ms: sw.elapsedMilliseconds,
+        error: e is SourceException ? e.message : '$e',
+      );
+    }
+  }
+
+  /// 单链接探测 + 校验：判断这条直链「是不是能播 / 到底是什么档」。
+  ///
+  /// 抽出来给三个调用点共用（体检、智能换源逐点尝试、LX 单脚本解析）：
+  /// 判定口径一旦分叉，就会出现「体检说能用、播放却卡住」这种最伤人的错。
+  ///
+  /// [quality] 为 null = 这条链路没有档位概念（听书源）。[reported] 是链路
+  /// 自报的档位；[exact] 为 false 时以自报档位为准（诚实降级的链不算错）。
+  /// **档位不符只会返回 [SourceProbeResult.mismatch]，不会把平台/脚本判死**。
+  Future<SourceProbeResult> probeAndValidateLink(
+    String url, {
+    MusicQuality? quality,
+    MusicQuality? reported,
+    Map<String, String> headers = const <String, String>{},
+    bool exact = true,
+    int? expectedSeconds,
+    String? rid,
+  }) async {
+    final sw = Stopwatch()..start();
+    try {
       final parsed = Uri.tryParse(url);
       if (parsed == null ||
           (parsed.scheme != 'http' && parsed.scheme != 'https') ||
@@ -1231,7 +1320,7 @@ class SourceRouter {
         throw SourceException('无效直链: $url', kind: SourceErrorKind.invalidUrl);
       }
       // 体检一定要探：它报的就是「回包到底是什么」，字节数只有探测给得出。
-      final probe = await _probeMedia(url, s.headers);
+      final probe = await _probeMedia(url, headers);
       final bytes = probe?.bytes;
       final bitrate = probe?.bitrate;
       final seconds = bytes != null && bitrate != null && bitrate > 0
@@ -1246,27 +1335,39 @@ class SourceRouter {
           seconds * 4 < expectedSeconds * 3;
       if (bytes != null &&
           bytes < minMediaBytes &&
-          (MusicPlatform.fromRid(rid) == null || knownPreview)) {
+          ((rid != null && MusicPlatform.fromRid(rid) == null) ||
+              knownPreview)) {
         throw SourceException(
           '试听残片 ${(bytes / 1024).round()}KB',
           kind: SourceErrorKind.invalidUrl,
         );
       }
-      if (probe != null && quality != null) {
-        // exact=true 时链路不许降级，仍按请求档严格核对；否则以链路如实回报的
-        // 档位为准，别拿 MP3 去对 FLAC 的判据。
-        final expectedTier = exact ? quality : (link.quality ?? quality);
-        final why = describeTierMismatch(expectedTier, probe);
-        if (why != null) {
-          throw SourceException('档位不符：$why', kind: SourceErrorKind.invalidUrl);
+      MusicQuality? measured;
+      String? mismatch;
+      if (probe != null) {
+        final base = reported ?? quality;
+        if (base != null) measured = measuredQualityOf(probe, base);
+        if (quality != null) {
+          // exact=true 时链路不许降级，仍按请求档严格核对；否则以链路如实回报的
+          // 档位为准，别拿 MP3 去对 FLAC 的判据。
+          final expectedTier = exact ? quality : (reported ?? quality);
+          mismatch = describeTierMismatch(expectedTier, probe);
+          if (mismatch != null && exact) {
+            throw SourceException(
+              '档位不符：$mismatch',
+              kind: SourceErrorKind.invalidUrl,
+            );
+          }
         }
       }
       sw.stop();
       return SourceProbeResult(
         ok: true,
         url: url,
-        quality: link.quality,
+        quality: reported,
         probe: probe,
+        measured: measured,
+        mismatch: mismatch,
         ms: sw.elapsedMilliseconds,
       );
     } catch (e) {
@@ -1288,6 +1389,7 @@ class SourceRouter {
     bool forceRefresh = false,
     MusicQuality? quality,
     bool exactQuality = false,
+    bool Function()? isCancelled,
   }) => _resolve(
     rid,
     excludedSourceIds: excludedSourceIds,
@@ -1295,6 +1397,7 @@ class SourceRouter {
     countStats: true,
     quality: quality,
     exactQuality: exactQuality,
+    isCancelled: isCancelled,
   );
 
   /// [countStats] = false 时不动权重统计：预取是 App 自己的小动作，
@@ -1307,7 +1410,12 @@ class SourceRouter {
     required bool countStats,
     MusicQuality? quality,
     bool exactQuality = false,
+    bool Function()? isCancelled,
   }) async {
+    bool cancelled() => isCancelled?.call() ?? false;
+    if (cancelled()) {
+      throw const SourceException('已取消解析', kind: SourceErrorKind.network);
+    }
     if (forceRefresh) {
       return _resolveNow(
         rid,
@@ -1315,6 +1423,7 @@ class SourceRouter {
         countStats: countStats,
         quality: quality,
         exactQuality: exactQuality,
+        isCancelled: isCancelled,
       );
     }
 
@@ -1366,6 +1475,7 @@ class SourceRouter {
       countStats: countStats,
       quality: quality,
       exactQuality: exactQuality,
+      isCancelled: isCancelled,
     );
     if (reusable) {
       _inFlight[rid] = task;
@@ -1396,7 +1506,12 @@ class SourceRouter {
     bool countStats = true,
     MusicQuality? quality,
     bool exactQuality = false,
+    bool Function()? isCancelled,
   }) async {
+    bool cancelled() => isCancelled?.call() ?? false;
+    if (cancelled()) {
+      throw const SourceException('已取消解析', kind: SourceErrorKind.network);
+    }
     final errors = <String>[];
     final cooled = <SourceSpec>[];
 
@@ -1495,6 +1610,10 @@ class SourceRouter {
     }
 
     for (final s in order()) {
+      // 用户切歌后立刻放弃：绝不霸占正在跑的脚本/网络，也不把旧结果写回缓存。
+      if (cancelled()) {
+        throw const SourceException('已取消解析', kind: SourceErrorKind.network);
+      }
       if (!s.handles(rid)) {
         continue;
       }
@@ -1507,6 +1626,9 @@ class SourceRouter {
         continue;
       }
       final hit = await attempt(s);
+      if (cancelled()) {
+        throw const SourceException('已取消解析', kind: SourceErrorKind.network);
+      }
       if (hit != null) return hit;
     }
 

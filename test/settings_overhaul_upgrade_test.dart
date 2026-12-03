@@ -27,13 +27,15 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
-    kNavBarMaterial = NavBarMaterial.liquid;
+    kGlassRefraction = kDefaultGlassRefraction;
+    kGlassTransparency = kDefaultGlassTransparency;
     kGlassHiTrans = true;
     AudioCache.maxBudgetBytes = AudioCache.budgetBytes;
   });
 
   tearDown(() {
-    kNavBarMaterial = NavBarMaterial.liquid;
+    kGlassRefraction = kDefaultGlassRefraction;
+    kGlassTransparency = kDefaultGlassTransparency;
     kGlassHiTrans = true;
     AudioCache.maxBudgetBytes = AudioCache.budgetBytes;
   });
@@ -197,7 +199,7 @@ void main() {
 
   // ── ② 外观页：风格方案 / 底栏材质预览 / 两个底栏开关 / 封面环境光 ────────
   group('外观页', () {
-    testWidgets('三张风格方案卡 + 交互式底栏预览 + 材质分段 + 两个底栏开关', (tester) async {
+    testWidgets('三张风格方案卡 + 交互式预览 + 两个玻璃滑块 + 底栏开关', (tester) async {
       useTallSurface(tester);
       final state = AppState();
       final skin = SkinController();
@@ -208,7 +210,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      for (final id in <String>['apple', 'frosted', 'liquid']) {
+      for (final id in <String>['clear', 'balanced', 'prism']) {
         expect(
           find.byKey(ValueKey<String>('appearance-scene-$id')),
           findsOneWidget,
@@ -219,81 +221,97 @@ void main() {
         find.byKey(const ValueKey<String>('appearance-bar-preview')),
         findsOneWidget,
       );
+
+      final refractionRow = find.byKey(
+        const ValueKey<String>('appearance-glass-refraction'),
+      );
+      final transparencyRow = find.byKey(
+        const ValueKey<String>('appearance-glass-transparency'),
+      );
+      expect(refractionRow, findsOneWidget);
+      expect(transparencyRow, findsOneWidget);
+      // 磨砂 / 纯色三段与重复的布尔子开关都已移除（「纯色」仍出现在
+      // 主题风格菜单里，所以按旧分段的 Key 判断，不做全页文字匹配）。
       expect(
         find.byKey(const ValueKey<String>('appearance-bar-material')),
-        findsOneWidget,
+        findsNothing,
       );
-      // 三段材质的第一档与 NavBarMaterial.liquid.label 逐字一致 ——
-      // 三处说的都是同一个枚举，不该出现「玻璃 / 液态玻璃」两套说法。
-      expect(NavBarMaterial.liquid.label, '液态玻璃');
-      final materialSeg = find.byKey(
-        const ValueKey<String>('appearance-bar-material'),
-      );
-      expect(
-        find.descendant(
-          of: materialSeg,
-          matching: find.text(NavBarMaterial.liquid.label),
-        ),
-        findsOneWidget,
-      );
-      // 「液态玻璃」现在同页出现两次（材质分段 + 总开关），总开关按 Key 定位。
+      expect(find.text('底栏与播放条材质'), findsNothing);
+      expect(find.text('折射与色散'), findsNothing);
       expect(
         find.byKey(const ValueKey<String>('appearance-liquid-glass-row')),
         findsOneWidget,
       );
-      // 自然层级：风格方案与底栏材质排在「液体切换与音效」之上。
-      final materialY = tester.getTopLeft(materialSeg).dy;
+
+      // 自然层级：风格方案与两个滑块排在「液体切换与音效」之上。
+      final sliderY = tester.getTopLeft(refractionRow).dy;
       final sceneY = tester.getTopLeft(find.text('风格方案')).dy;
       final liquidY = tester.getTopLeft(find.text('液体切换与音效')).dy;
       expect(sceneY, lessThan(liquidY), reason: '风格方案该在液体切换之前');
-      expect(materialY, lessThan(liquidY), reason: '底部导航栏该在液体切换之前');
-      expect(
-        find.byKey(const ValueKey<String>('appearance-dock-auto-collapse')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey<String>('appearance-dock-labels')),
-        findsOneWidget,
-      );
-      // 封面环境光搬进外观页。
-      expect(find.text('封面环境光'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey<String>('appearance-ambient-breath')),
-        findsOneWidget,
-      );
+      expect(sliderY, lessThan(liquidY), reason: '底部导航栏该在液体切换之前');
 
-      // ① 极速磨砂省电：磨砂材质 + 关动态封面 + 动态背景静止。
-      await tester.tap(find.text('极速磨砂省电'));
-      await tester.pumpAndSettle();
-      expect(skin.navBarMaterial, NavBarMaterial.frosted);
-      expect(kNavBarMaterial, NavBarMaterial.frosted);
-      expect(skin.animatedArt, isFalse);
-      expect(state.meshStatic, isTrue);
-
-      // ② 液态玻璃沉浸：材质回液态 + 总开关点亮 + 折射 + 动态封面。
+      // ① 清透水滴：高透明 + 轻折射 + 静止动效，且**不关**总开关。
       state.markHiTransGlass(false);
       kGlassHiTrans = false;
       await tester.pumpAndSettle();
-      await tester.tap(find.text('液态玻璃沉浸'));
+      await tester.tap(find.text('清透水滴'));
       await tester.pumpAndSettle();
-      expect(skin.navBarMaterial, NavBarMaterial.liquid);
-      expect(state.hiTransGlass, isTrue);
-      expect(kGlassHiTrans, isTrue);
-      expect(skin.glass, isTrue);
-      expect(skin.animatedArt, isTrue);
-
-      // ③ 材质分段：点「纯色」立刻落到 solid，并同步全局读口。
-      final seg = find.byKey(
-        const ValueKey<String>('appearance-bar-material'),
+      expect(skin.glassRefraction, 0.18);
+      expect(skin.glassTransparency, 0.88);
+      expect(skin.animatedArt, isFalse);
+      expect(state.meshStatic, isTrue);
+      expect(
+        state.hiTransGlass,
+        isFalse,
+        reason: '取消纯色后预设不该再关总开关，否则老用户升级后底栏没有玻璃',
       );
-      await tester.tap(find.descendant(of: seg, matching: find.text('纯色')));
-      await tester.pumpAndSettle();
-      expect(skin.navBarMaterial, NavBarMaterial.solid);
-      expect(kNavBarMaterial, NavBarMaterial.solid);
-      // 行副标跟着换，说明「省电」这件事被解释出来了。
-      expect(find.text('零模糊纯色卡片，最低渲染开销，老机型首选'), findsOneWidget);
 
-      // ④ 两个底栏开关。
+      // ② 液态棱镜：高折射 + 适中通透 + 动态封面。
+      await tester.tap(find.text('液态棱镜'));
+      await tester.pumpAndSettle();
+      expect(skin.glassRefraction, 0.95);
+      expect(skin.glassTransparency, 0.55);
+      expect(skin.animatedArt, isTrue);
+      expect(state.meshStatic, isFalse);
+
+      // ③ 均衡通透：回到默认 0.60 / 0.40。
+      await tester.tap(find.text('均衡通透'));
+      await tester.pumpAndSettle();
+      expect(skin.glassRefraction, kDefaultGlassRefraction);
+      expect(skin.glassTransparency, kDefaultGlassTransparency);
+
+      // ④ 两个滑块直接写皮肤与全局读口，并实时刷新百分比读数。
+      final refractionSlider = tester.widget<IosSlider>(
+        find.descendant(
+          of: refractionRow,
+          matching: find.byType(IosSlider),
+        ),
+      );
+      refractionSlider.onChanged(0.42);
+      await tester.pumpAndSettle();
+      expect(skin.glassRefraction, 0.42);
+      expect(kGlassRefraction, 0.42);
+      expect(
+        find.descendant(of: refractionRow, matching: find.text('42%')),
+        findsOneWidget,
+      );
+
+      final transparencySlider = tester.widget<IosSlider>(
+        find.descendant(
+          of: transparencyRow,
+          matching: find.byType(IosSlider),
+        ),
+      );
+      transparencySlider.onChanged(0.73);
+      await tester.pumpAndSettle();
+      expect(skin.glassTransparency, 0.73);
+      expect(kGlassTransparency, 0.73);
+      expect(
+        find.descendant(of: transparencyRow, matching: find.text('73%')),
+        findsOneWidget,
+      );
+
+      // ⑤ 两个底栏开关。
       expect(skin.dockAutoCollapse, isTrue);
       await tester.tap(
         find.byKey(const ValueKey<String>('appearance-dock-auto-collapse')),
@@ -308,7 +326,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(skin.showDockLabels, isFalse);
 
-      // ⑤ 封面环境光开关写回 AppState。
+      // ⑥ 封面环境光开关写回 AppState。
       expect(state.ambientBreath, isTrue);
       await tester.tap(find.text('封面环境光'));
       await tester.pumpAndSettle();
@@ -317,13 +335,12 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
     });
   });
-
   // ── ③ 设置 → 外观与界面（去掉重名子行 + 内联材质三段） ──────────────────
   group('设置 · 外观与界面', () {
-    testWidgets('不再出现重名的「外观与界面」子行，主题模式还在，材质可两跳切换', (tester) async {
+    testWidgets('不再出现重名子行，主题模式还在，液态玻璃只报摘要并可跳转外观页', (tester) async {
       useTallSurface(tester);
       final state = AppState();
-      final skin = SkinController();
+      final skin = SkinController(glassRefraction: 0.83, glassTransparency: 0.12);
       addTearDown(skin.dispose);
       final key = GlobalKey<SettingsViewState>();
 
@@ -345,18 +362,38 @@ void main() {
       // settings_shell_test 的既有契约：点进这一层就能看到主题模式。
       expect(find.text('界面主题模式'), findsOneWidget);
 
-      final seg = find.byKey(
-        const ValueKey<String>('settings-appearance-bar-material'),
+      // 内联三段控件已移除：只剩一行摘要，读到的是皮肤里的当前值。
+      expect(
+        find.byKey(const ValueKey<String>('settings-appearance-bar-material')),
+        findsNothing,
       );
-      expect(seg, findsOneWidget);
-      expect(find.text('液态玻璃'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('settings-appearance-glass-summary')),
+        findsOneWidget,
+      );
 
-      await tester.tap(find.descendant(of: seg, matching: find.text('轻磨砂')));
-      await tester.pumpAndSettle();
-
-      expect(skin.navBarMaterial, NavBarMaterial.frosted);
-      expect(kNavBarMaterial, NavBarMaterial.frosted);
+      final summary = find.byKey(
+        const ValueKey<String>('settings-appearance-glass-summary'),
+      );
+      expect(summary, findsOneWidget);
+      expect(
+        find.descendant(of: summary, matching: find.text('液态玻璃')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: summary, matching: find.text('折射 83% · 透明 12%')),
+        findsOneWidget,
+      );
       expect(find.text('封面环境光'), findsOneWidget);
+
+      // 点摘要行进入外观页（滑块在那里）。
+      await tester.tap(summary);
+      await tester.pumpAndSettle();
+      expect(find.byType(AppearancePage), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('appearance-glass-refraction')),
+        findsOneWidget,
+      );
 
       await tester.pump(const Duration(seconds: 3));
     });

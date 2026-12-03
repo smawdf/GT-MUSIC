@@ -8,6 +8,7 @@ import 'package:just_audio_background/just_audio_background.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:gt_listen/models.dart';
+import 'package:gt_listen/notif_controls.dart';
 import 'package:gt_listen/player.dart';
 import 'package:gt_listen/source.dart';
 import 'package:gt_listen/state.dart';
@@ -303,5 +304,94 @@ void main() {
 
     expect(state.playing, isTrue);
     expect(service.lastError, isNull);
+  });
+
+  // ── 通知栏 / 锁屏 / 蓝牙耳机「上一首 / 下一首」（Issue #10b）──────────────
+  //
+  // 上游 handler 的 hasNext/hasPrevious 只在 just_audio 里装了多首时才为真，
+  // 而宿主每次只装载单首 —— 不挂钩子的话这两颗键在真机上永远是空转的。
+  group('通知切歌键', () {
+    test('「下一首」走 PlayerService.next()，不再空转', () async {
+      final state = createState();
+      final service = createService(state);
+      await service.init();
+      await service.load(autoplay: true);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(JustAudioBackground.onSkipToNext, isNotNull);
+      expect(JustAudioBackground.canSkipToNext?.call(), isTrue);
+
+      await JustAudioBackground.onSkipToNext!();
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+
+      expect(state.epIndex, 2);
+      expect(state.playing, isTrue);
+    });
+
+    test('「上一首」走 PlayerService.prev()', () async {
+      final state = createState();
+      state.epIndex = 2;
+      final service = createService(state);
+      await service.init();
+      await service.load(autoplay: true);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(JustAudioBackground.onSkipToPrevious, isNotNull);
+      expect(JustAudioBackground.canSkipToPrevious?.call(), isTrue);
+
+      await JustAudioBackground.onSkipToPrevious!();
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+
+      expect(state.epIndex, 1);
+      expect(state.playing, isTrue);
+    });
+
+    test('没在放东西时不显示上下曲按钮', () async {
+      final state = createState();
+      state.bookId = '';
+      createService(state);
+      expect(JustAudioBackground.canSkipToNext?.call(), isFalse);
+      expect(JustAudioBackground.canSkipToPrevious?.call(), isFalse);
+    });
+  });
+
+  // ── 通知栏爱心与 App 内收藏双向同步（Issue #10c）─────────────────────────
+  group('通知收藏同步', () {
+    test('App 内 toggleFavOf 后，通知按钮立刻换成实心心', () async {
+      final state = createState();
+      createService(state);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(JustAudioBackground.leadingControls!().single.label, '加入书架');
+      expect(
+        JustAudioBackground.leadingControls!().single.androidIcon,
+        'drawable/ic_notif_heart',
+      );
+
+      // 播放页 / 收藏页任意位置点的 ❤️。
+      state.toggleFavOf('b1');
+
+      expect(JustAudioBackground.leadingControls!().single.label, '取消收藏');
+      expect(
+        JustAudioBackground.leadingControls!().single.androidIcon,
+        'drawable/ic_notif_heart_on',
+      );
+      expect(state.isFaved('b1'), isTrue);
+    });
+
+    test('通知栏点收藏后 App 状态同步（反向）', () async {
+      final state = createState();
+      createService(state);
+
+      // 卡片按钮：模拟 just_audio_background 把自定义按钮点击回传给宿主。
+      final handled = await JustAudioBackground.onCustomAction!(
+        kNotifActionLike,
+        <String, dynamic>{},
+      );
+      expect(handled, isTrue);
+      expect(state.isFaved('b1'), isTrue);
+      expect(
+        JustAudioBackground.leadingControls!().single.androidIcon,
+        'drawable/ic_notif_heart_on',
+      );
+    });
   });
 }

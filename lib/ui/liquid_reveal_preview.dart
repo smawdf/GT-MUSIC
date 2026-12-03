@@ -9,6 +9,7 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/cupertino.dart' show CupertinoPageRoute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -42,11 +43,15 @@ class LiquidRevealPreviewPage extends StatefulWidget {
   /// 可选外部控制器；未传时从上下文 [LiquidThemeRevealScope] 读取。
   final LiquidThemeRevealController? revealController;
 
+  /// 独立推一整页：预览页有自己的一套版式（自绘顶栏 + 长列表 + 说明卡）。
+  ///
+  /// 与外观页同一条规矩：全 App 的独立路由一律走 [CupertinoPageRoute]，
+  /// 拿原生「从右推入 + 左边缘右滑返回」，而不是 Material 的淡入上滑。
   static Route<void> route({
     required ThemeController themeController,
     SkinController? skin,
     LiquidThemeRevealController? revealController,
-  }) => MaterialPageRoute<void>(
+  }) => CupertinoPageRoute<void>(
     builder: (_) => LiquidRevealPreviewPage(
       themeController: themeController,
       skin: skin,

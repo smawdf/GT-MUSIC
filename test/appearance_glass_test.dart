@@ -14,10 +14,16 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     kGlassHiTrans = true;
+    kGlassRefraction = kDefaultGlassRefraction;
+    kGlassTransparency = kDefaultGlassTransparency;
   });
 
   // 全局量是材质层的每帧读口，测试之间必须复位，否则会串味。
-  tearDown(() => kGlassHiTrans = true);
+  tearDown(() {
+    kGlassHiTrans = true;
+    kGlassRefraction = kDefaultGlassRefraction;
+    kGlassTransparency = kDefaultGlassTransparency;
+  });
 
   // 外观页比 600dp 的测试视口长，卡片在折叠线以下：先把它滚到视口正中再点。
   //
@@ -74,7 +80,15 @@ void main() {
     );
     // 设置页那一行的重名开关已并进这里，不该再出现两个同义开关。
     expect(find.text('导航栏玻璃'), findsNothing);
-    expect(find.text('折射与色散'), findsOneWidget);
+    // 「折射与色散」布尔子开关已移除：折射是上面那块连续滑块。
+    expect(find.text('折射与色散'), findsNothing);
+    // 三档材质分段整块移除（「纯色」两个字仍出现在主题风格菜单里，
+    // 所以按旧分段的 Key 与标题判断，而不是全页文字匹配）。
+    expect(
+      find.byKey(const ValueKey<String>('appearance-bar-material')),
+      findsNothing,
+    );
+    expect(find.text('底栏与播放条材质'), findsNothing);
 
     await tapLiquidRow(tester);
     expect(state.hiTransGlass, isFalse);
@@ -85,24 +99,74 @@ void main() {
     expect(kGlassHiTrans, isTrue);
   });
 
-  testWidgets('总开关关掉时折射子项压暗且点不动', (tester) async {
+  testWidgets('两个玻璃滑块：0%–100% 连续可调，实时写进皮肤与全局读口', (tester) async {
     final state = AppState();
     final skin = SkinController();
     await pumpPage(tester, state, skin);
-    expect(skin.glass, isTrue);
 
-    await tapLiquidRow(tester);
+    final refractionRow = find.byKey(
+      const ValueKey<String>('appearance-glass-refraction'),
+    );
+    final transparencyRow = find.byKey(
+      const ValueKey<String>('appearance-glass-transparency'),
+    );
+    expect(refractionRow, findsOneWidget);
+    expect(transparencyRow, findsOneWidget);
 
-    // 压暗用的就是外观页处理禁用色点那档透明度。
+    // 默认 60% / 40%。
     expect(
-      find.byWidgetPredicate((w) => w is Opacity && w.opacity == 0.38),
-      findsWidgets,
+      find.descendant(of: refractionRow, matching: find.text('60%')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: transparencyRow, matching: find.text('40%')),
+      findsOneWidget,
     );
 
-    // 没有玻璃面就没有折射可关：整行停掉点击，skin.glass 不该被翻。
-    await tester.tap(find.text('折射与色散'), warnIfMissed: false);
-    await tester.pump();
-    expect(skin.glass, isTrue);
+    // 拖到两端都是合法值（0 与 1），并同步全局读口。
+    final refSlider = tester.widget<IosSlider>(
+      find.descendant(of: refractionRow, matching: find.byType(IosSlider)),
+    );
+    refSlider.onChanged(0.0);
+    await tester.pumpAndSettle();
+    expect(skin.glassRefraction, 0.0);
+    expect(kGlassRefraction, 0.0);
+    expect(
+      find.descendant(of: refractionRow, matching: find.text('0%')),
+      findsOneWidget,
+    );
+
+    final transSlider = tester.widget<IosSlider>(
+      find.descendant(of: transparencyRow, matching: find.byType(IosSlider)),
+    );
+    transSlider.onChanged(1.0);
+    await tester.pumpAndSettle();
+    expect(skin.glassTransparency, 1.0);
+    expect(kGlassTransparency, 1.0);
+    expect(
+      find.descendant(of: transparencyRow, matching: find.text('100%')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('总开关关掉后底栏参数仍可调（磨砂纯色已取消，没有死行）', (tester) async {
+    final state = AppState();
+    final skin = SkinController();
+    await pumpPage(tester, state, skin);
+
+    await tapLiquidRow(tester);
+    expect(state.hiTransGlass, isFalse);
+
+    // 两个滑块不在总开关的禁用子树里：底栏永远走液态玻璃，参数始终有意义。
+    final refractionRow = find.byKey(
+      const ValueKey<String>('appearance-glass-refraction'),
+    );
+    final slider = tester.widget<IosSlider>(
+      find.descendant(of: refractionRow, matching: find.byType(IosSlider)),
+    );
+    slider.onChanged(0.35);
+    await tester.pumpAndSettle();
+    expect(skin.glassRefraction, 0.35);
   });
 
   testWidgets('动态背景静止模式：写进 AppState（源码 MeshStaticModeKey）', (tester) async {

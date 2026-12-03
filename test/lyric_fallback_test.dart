@@ -398,6 +398,63 @@ void main() {
       expect(found.source, 'static');
     });
   });
+
+  group('hasCjk：歌名与歌手一起看', () {
+    test('英文歌名 + 华语歌手也算中文歌', () {
+      // 港台歌手常出英文名的歌（「Hello」是周杰伦的），只查 title 会把这类
+      // 判成拉丁歌，先问 lrclib —— 结果就是「中文歌唱十几秒还没词」。
+      expect(const LyricQuery(title: 'Hello', artist: '周杰伦').hasCjk, isTrue);
+      expect(
+        const LyricQuery(title: 'Hello', artist: 'Adele').hasCjk,
+        isFalse,
+      );
+      expect(const LyricQuery(title: '晴天').hasCjk, isTrue);
+    });
+
+    test('中文歌先问酷狗（国内源），拉丁歌先问 lrclib', () {
+      final cjk = defaultLyricChain(
+        const LyricQuery(title: 'Hello', artist: '周杰伦'),
+      );
+      expect(cjk.first.name, 'kugou');
+      final latin = defaultLyricChain(
+        const LyricQuery(title: 'Hello', artist: 'Adele'),
+      );
+      expect(latin.first.name, 'lrclib');
+    });
+  });
+
+  group('缓存升级广播', () {
+    test('行级先返回、逐字晚到：升级内存缓存并广播缓存键', () async {
+      const q = LyricQuery(
+        title: 'Upgrade Song',
+        artist: 'Fake',
+        duration: Duration(seconds: 30),
+      );
+      final lineLevel = LyricParser.parse('[00:01.00]行级一句');
+      final worded = LyricParser.parseYrc('[1000,4000](1000,2000,0)逐字一句');
+
+      final events = <String>[];
+      final sub = lyricCacheUpgrades.listen(events.add);
+      addTearDown(sub.cancel);
+
+      final found = await findLyrics(
+        q,
+        chain: <LyricFetcher>[
+          _StaticFetcher(lineLevel),
+          _DelayedFetcher(worded, const Duration(milliseconds: 120)),
+        ],
+        upgradeWindow: const Duration(milliseconds: 40),
+      );
+      expect(found.lrc.hasWords, isFalse, reason: '先把行级交出去，不让用户干等');
+
+      // 等迟到的那份逐字结果落进缓存。
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(events, <String>[q.key], reason: '升级必须广播，界面才能无感换词');
+      final upgraded = peekCachedLyrics(q);
+      expect(upgraded, isNotNull);
+      expect(upgraded!.lrc.hasWords, isTrue);
+    });
+  });
 }
 
 /// 直接交一份现成时间轴的假源：模拟「缓存里已经是解析后的对象」那条路。
@@ -411,4 +468,21 @@ class _StaticFetcher implements LyricFetcher {
 
   @override
   Future<Lrc?> fetch(LyricQuery q) async => lrc;
+}
+
+/// 迟到的逐字源：先让行级上屏，再在 [delay] 后交出逐字结果。
+class _DelayedFetcher implements LyricFetcher {
+  _DelayedFetcher(this.lrc, this.delay);
+
+  final Lrc lrc;
+  final Duration delay;
+
+  @override
+  String get name => 'delayed';
+
+  @override
+  Future<Lrc?> fetch(LyricQuery q) async {
+    await Future<void>.delayed(delay);
+    return lrc;
+  }
 }

@@ -1,11 +1,18 @@
 // 由 MeiloX 的 ControlPoint.kt 逐条转写（CONTROL_POINT_PRESETS，6 组）。
 // 数值原样保留：up/vp 是切线长度，ur/vr 已乘 D2R 折算成弧度。
 // 生成方式：解析 Kotlin 源文件的 p(...) 调用，避免手抄错位；改预设请改源再生成。
+//
+// 注意：下面是**原始**数值（`_kRawPresets`）。对外的
+// [kControlPointPresets] 是它们过一遍 [_sanitize] 的结果 —— 原值里有几处
+// 切线长到 2.7、角度偏到 -56°，Hermite 曲面会在 patch 里打结（三角形翻负
+// 面积，画出来是一块撕裂的黑三角）。详见文件末尾的说明。
 // ignore_for_file: prefer_const_constructors
+
+import 'dart:math' as math;
 
 import 'control_points.dart';
 
-const List<ControlPointPreset> kControlPointPresets = <ControlPointPreset>[
+const List<ControlPointPreset> _kRawPresets = <ControlPointPreset>[
   ControlPointPreset(5, 5, <ControlPointConf>[
     ControlPointConf(0, 0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0),
     ControlPointConf(1, 0, -0.5, -1.0, 0.0, 0.0, 1.0, 1.0),
@@ -295,3 +302,79 @@ const List<ControlPointPreset> kControlPointPresets = <ControlPointPreset>[
     ControlPointConf(4, 4, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0),
   ]),
 ];
+
+/// 手调预设的**安全版**：位置向规整网格收 15%，切线长度夹进 [0.2, 0.6]，
+/// 切线角度夹进 ±40°。
+///
+/// 为什么必须收：原值里有 `up=2.3884`、`vr=-56°` 这种极端切线，还有几个控制点
+/// 被噪声推到邻居连线的另一侧（预设 4 的 `(2,3)` 就落在另外三个角围成的三角形
+/// 内部）。Hermite 曲面在这两种情况下都会「打结」—— 同一块 patch 里出现负面积
+/// 三角形，`drawVertices` 画出来就是一条撕裂的黑边/黑三角。实测：原值下预设 0
+/// 与预设 4 在 6~24 段细分都有折叠；收 15% + 夹切线之后，六组预设从 4 段到 32
+/// 段细分全部干净（见 `test/bhp_mesh_test.dart`）。
+///
+/// 位置只收 15%（不是重排）：四角恒为 (±1, ±1)、四条边上的点也贴在边上，
+/// 鼓包的位置与朝向仍是设计师调的那一套，只是幅度柔和了一点。
+/// 背景本身已经换成 GLSL 弥散流体（Issue #3），这张网格只剩单测与旧的
+/// 控制点数据在用 —— 所以「绝不折叠」比「一比一还原 MeiloX 的鼓包」更重要。
+final List<ControlPointPreset> kControlPointPresets = _sanitizePresets();
+
+/// 位置保留比例：0.85 = 把内点朝规整网格拉回 15%。
+const double _kGridKeep = 0.85;
+
+/// 切线长度（`up` / `vp`）的上下界。
+const double _kTangentMin = 0.2;
+const double _kTangentMax = 0.6;
+
+/// 切线角度（`ur` / `vr`）的绝对值上限：40°。
+const double _kTangentMaxAngle = 40 * math.pi / 180;
+
+List<ControlPointPreset> _sanitizePresets() {
+  return <ControlPointPreset>[
+    for (final preset in _kRawPresets)
+      ControlPointPreset(preset.width, preset.height, <ControlPointConf>[
+        for (final c in preset.conf) _sanitizeConf(c, preset.width, preset.height),
+      ]),
+  ];
+}
+
+ControlPointConf _sanitizeConf(ControlPointConf c, int width, int height) {
+  final onLeftRight = c.cx == 0 || c.cx == width - 1;
+  final onTopBottom = c.cy == 0 || c.cy == height - 1;
+
+  var ur = c.ur.clamp(-_kTangentMaxAngle, _kTangentMaxAngle);
+  var vr = c.vr.clamp(-_kTangentMaxAngle, _kTangentMaxAngle);
+  var up = c.up.clamp(_kTangentMin, _kTangentMax);
+  var vp = c.vp.clamp(_kTangentMin, _kTangentMax);
+
+  // 边界上的切线只许**沿着边界**走：
+  //
+  // * 左右两列：u 切线是跨过边界的那一条，长度归零；v 切线转正（vr = 0），
+  //   贴着竖直边往下走。否则一条带负角度的 v 切线会把边上的点推到 x > 1；
+  // * 上下两行同理（v 归零、u 转正），否则底边的 v 切线朝外，能把整条边
+  //   顶到 y = 1.0068。
+  //
+  // 四角同时属于两条边，于是两个切向量都归零 —— 角落依旧钉在 (±1, ±1)。
+  if (onLeftRight) {
+    up = 0;
+    vr = 0;
+  }
+  if (onTopBottom) {
+    vp = 0;
+    ur = 0;
+  }
+
+  return ControlPointConf(
+    c.cx,
+    c.cy,
+    _relax(c.cx, width) * (1 - _kGridKeep) + c.x * _kGridKeep,
+    _relax(c.cy, height) * (1 - _kGridKeep) + c.y * _kGridKeep,
+    ur,
+    vr,
+    up,
+    vp,
+  );
+}
+
+/// 规整网格在 `[-1,1]` 上的坐标（`i` 从 0 到 `count-1`）。
+double _relax(int i, int count) => count <= 1 ? 0.0 : i / (count - 1) * 2 - 1;

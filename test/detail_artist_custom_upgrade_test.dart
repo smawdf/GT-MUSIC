@@ -5,6 +5,7 @@
 /// pump(const Duration(seconds: 3)) 消化定时器；不 dispose 任何 player。
 library;
 
+import 'package:flutter/cupertino.dart' show CupertinoTextField;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/artist_detail.dart';
@@ -498,12 +499,14 @@ void main() {
       await settle(tester);
 
       await tester.tap(
-        find.byKey(const ValueKey<String>('custom-playlist-rename')),
+        find.byKey(const ValueKey<String>('custom-playlist-more')),
       );
       await settle(tester);
-      expect(find.text('重命名歌单'), findsOneWidget);
+      await tester.tap(find.text('重命名歌单'));
+      await settle(tester);
+      expect(find.text('重命名歌单'), findsWidgets);
 
-      final field = find.byType(TextField);
+      final field = find.byType(CupertinoTextField);
       await tester.enterText(field, '新名字');
       await tester.pump();
       expect(field, findsOneWidget);
@@ -570,11 +573,9 @@ void main() {
         find.descendant(of: back, matching: find.byType(BackdropFilter)),
         findsOneWidget,
       );
-      final rename = find.byKey(
-        const ValueKey<String>('custom-playlist-rename'),
-      );
+      final more = find.byKey(const ValueKey<String>('custom-playlist-more'));
       expect(
-        find.descendant(of: rename, matching: find.byType(BackdropFilter)),
+        find.descendant(of: more, matching: find.byType(BackdropFilter)),
         findsOneWidget,
       );
 

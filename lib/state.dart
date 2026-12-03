@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'active_lyric_controller.dart';
 import 'audio_cache.dart';
 import 'audio_eq.dart';
 import 'core/lyric_style.dart';
@@ -15,6 +16,7 @@ import 'music_quality.dart';
 import 'preload.dart';
 import 'queue.dart';
 import 'remote_catalog.dart';
+import 'smart_failover.dart';
 
 /// 全局应用状态。刻意保持极简（ChangeNotifier，不引状态管理库）。
 class AppState extends ChangeNotifier {
@@ -32,10 +34,70 @@ class AppState extends ChangeNotifier {
     _structuralChanges.notifyListeners();
   }
 
+  /// 只走进度的那条轻量时钟（播放器 200ms 一次上报）。
+  ///
+  /// 为什么单开一条：进度是**每 200ms** 变一次的量，而 [AppState] 上的监听
+  /// 方里有整页树（播放页 3884 行、设置页、底栏簇）。把它们绑在 [position]
+  /// 上，一次播放就是每秒五次全页重建（Issue #9）。进度条、时间标签、播放条
+  /// 第二行这些「真的要跟着走」的格子各自 `ValueListenableBuilder` 订阅它；
+  /// 其余页面只听 [structuralChanges]，切歌 / 播停 / 改设置才重画。
+  ///
+  /// 语义与 [position] 完全等价：任何改 [position] 的地方都同步写这里（见
+  /// [_writePosition]），旧调用方继续读 `state.position` 也不会看到两份时钟。
+  final ValueNotifier<Duration> positionListenable =
+      ValueNotifier<Duration>(Duration.zero);
+
+  /// 当前曲目的**唯一**歌词状态（取词 / 繁简 / 偏移 / 切行只有这一份）。
+  ///
+  /// 挂在 [AppState] 上而不是各页面自己建：播放页的 `LyricsPane` 与播放条的
+  /// `MiniLyricLine` 必须同源 —— 同一份词、同一份繁简、同一个毫秒切行
+  /// （Issue #6）。零传参共享，谁都不必再往下一层层背一个控制器。
+  final ActiveLyricController activeLyrics = ActiveLyricController();
+
   @override
   void dispose() {
+    activeLyrics.dispose();
+    positionListenable.dispose();
     _structuralChanges.dispose();
     super.dispose();
+  }
+
+  /// 写 [position]。真正的同步在 `position` 的 setter 里（两份时钟一起走），
+  /// 留着这个私有入口是为了让「状态层推进度」在调用点上一眼看得出是刻意的。
+  void _writePosition(Duration value) => position = value;
+
+  /// 把当前曲目 / 播放态 / 倍速 / 繁简 / 偏移 / 进度同步给 [activeLyrics]。
+  ///
+  /// [lightweight] 为真时**只**推进度（[markProgress] 每 200ms 走一次）：
+  /// 这条路上绝不能重新 `bindTrack` —— 那会在换歌时重复发起取词请求。
+  void _syncActiveLyrics({bool lightweight = false}) {
+    if (!lightweight) {
+      final book = db[bookId];
+      final ep = book?.at(epIndex);
+      final epTitle = (ep?.name ?? '').trim();
+      final total = (book?.total ?? 0) > 0
+          ? book!.total
+          : (book?.episodes.length ?? 0);
+      activeLyrics.bindTrack(
+        rid: ep?.rid ?? '',
+        // 多回目（B 站分 P / 有声书）按这一集的标题查词；单集歌沿用书名。
+        title: total > 1 && epTitle.isNotEmpty
+            ? epTitle
+            : (book?.title ?? epTitle),
+        artist: book?.artist ?? '',
+        duration: duration,
+        episodeDuration: (ep?.duration ?? 0) > 0
+            ? Duration(seconds: ep!.duration)
+            : null,
+        episodeTitle: epTitle.isEmpty ? null : epTitle,
+        episodeCount: total,
+      );
+      activeLyrics.setSpeed(speed);
+      activeLyrics.setSimplified(lyricSimplified);
+      activeLyrics.setOffsetMs(effectiveLyricOffsetMs(ep?.rid ?? ''));
+    }
+    activeLyrics.setPlaying(playing);
+    activeLyrics.setPosition(position);
   }
 
   // ── 音源库 ────────────────────────────────────────────────────────────────
@@ -297,9 +359,23 @@ class AppState extends ChangeNotifier {
   String bookId = '';
   int epIndex = 1;
   bool playing = false;
-  Duration position = Duration.zero;
   Duration duration = Duration.zero;
   double speed = 1.0;
+
+  Duration _position = Duration.zero;
+
+  /// 播放位置（与 [positionListenable] 严格同源）。
+  ///
+  /// 刻意写成 getter / setter 而不是裸字段：任何一处 `state.position = …`
+  /// （播放器上报、切集归零、断点恢复、单测直写）都会同步给那条轻量时钟，
+  /// 于是进度条与时间标签永远读到同一个值 —— 不会出现「界面还停在上一秒」
+  /// 的那种两份时钟各说各话。
+  Duration get position => _position;
+
+  set position(Duration value) {
+    _position = value;
+    if (positionListenable.value != value) positionListenable.value = value;
+  }
 
   /// 歌词字号系数：由播放页的整数 sp 滑杆换算而来（见 lyric_style.dart）。
   ///
@@ -357,6 +433,7 @@ class AppState extends ChangeNotifier {
       _lyricOffsetByRid[key] = v;
     }
     _lyricOffsetByRidModified = true;
+    _syncActiveLyrics();
     notifyListeners();
     unawaited(savePreferences());
   }
@@ -581,9 +658,10 @@ class AppState extends ChangeNotifier {
     _ensureWholeBookQueue(id, ep);
     bookId = id;
     epIndex = ep;
-    position = Duration.zero;
+    _writePosition(Duration.zero);
     duration = Duration.zero;
     touchHistory();
+    _syncActiveLyrics();
     notifyListeners();
   }
 
@@ -594,9 +672,10 @@ class AppState extends ChangeNotifier {
     // 折成单条之后同样要补回整本。
     _ensureWholeBookQueue(bookId, index);
     epIndex = index;
-    position = Duration.zero;
+    _writePosition(Duration.zero);
     duration = Duration.zero;
     touchHistory();
+    _syncActiveLyrics();
     notifyListeners();
   }
 
@@ -632,9 +711,10 @@ class AppState extends ChangeNotifier {
     _playbackModifiedByUser = true;
     bookId = item.bookId;
     epIndex = item.epIndex;
-    position = Duration.zero;
+    _writePosition(Duration.zero);
     duration = Duration.zero;
     touchHistory();
+    _syncActiveLyrics();
     notifyListeners();
   }
 
@@ -642,14 +722,19 @@ class AppState extends ChangeNotifier {
     if (playing == v) return;
     if (v) _playbackModifiedByUser = true;
     playing = v;
+    _syncActiveLyrics(lightweight: true);
     notifyListeners();
   }
 
   void markProgress(Duration pos, Duration dur) {
     if (pos > Duration.zero) _playbackModifiedByUser = true;
-    position = pos;
+    _writePosition(pos);
     final durationChanged = dur > Duration.zero && dur != duration;
     if (durationChanged) duration = dur;
+    // 只推进度：`lightweight` 不会重新取词（换歌时才 bindTrack），200ms 一次
+    // 也不会把歌词控制器重新拉网（Issue #9）。时长真的变了才重绑一次 ——
+    // 那是取词查询的线索之一（±3 秒匹配），不是每帧都变。
+    _syncActiveLyrics(lightweight: !durationChanged);
     if (durationChanged) {
       notifyListeners();
     } else {
@@ -703,6 +788,7 @@ class AppState extends ChangeNotifier {
     if (lyricOffsetMs == v) return;
     lyricOffsetMs = v;
     _lyricOffsetModifiedByUser = true;
+    _syncActiveLyrics();
     notifyListeners();
     unawaited(savePreferences());
   }
@@ -829,6 +915,7 @@ class AppState extends ChangeNotifier {
     if ((speed - v).abs() < 0.001) return;
     speed = v;
     _speedModifiedByUser = true;
+    _syncActiveLyrics(lightweight: true);
     notifyListeners();
     unawaited(savePreferences());
   }
@@ -1116,6 +1203,9 @@ class AppState extends ChangeNotifier {
   static const _kCellularQuality = 'set.cellularQuality';
   static const _kPauseHistory = 'set.pauseHistory';
   static const _kScriptsFirst = 'set.scriptsFirst';
+
+  /// 智能换源配置（JSON 字符串，见 lib/smart_failover.dart）。
+  static const _kSmartFailover = 'set.smartFailover';
   static const _kEpDur = 'data.epSeconds';
   static const _kEventLog = 'debug.eventLog';
   static const _kSoundCheck = 'set.soundCheck';
@@ -1206,6 +1296,21 @@ class AppState extends ChangeNotifier {
   /// 明示指令。关掉就沉到兜底位 —— 内置链路全试完再轮到它。
   bool scriptsFirst = true;
 
+  /// 智能换源配置：策略顺序 / 平台顺序 / 平台指定脚本 / 三类通知 / 自动下一首。
+  ///
+  /// 落盘 `set.smartFailover`（JSON）。**平台指定脚本与脚本启用态分开存**：
+  /// 用户在「跨脚本顺序」里停用某条脚本时只改 [lxScripts]，绑定保留在原处，
+  /// 重新启用后自动恢复生效。
+  SmartFailoverConfig smartFailover = SmartFailoverConfig.defaults;
+
+  /// 写一份新的智能换源配置（设置面板每一行都走这里）。
+  void markSmartFailover(SmartFailoverConfig next) {
+    if (next.encode() == smartFailover.encode()) return;
+    smartFailover = next;
+    notifyListeners();
+    unawaited(savePreferences());
+  }
+
   /// 用户导入的 LX 音源脚本（洛雪格式），按导入顺序存。
   ///
   /// 和音频链路的直链缓存一样，这份表是「用户明示」而非「学来的」：
@@ -1227,6 +1332,30 @@ class AppState extends ChangeNotifier {
 
   /// 歌词发音 / 罗马音显示开关。默认关，需要时再开。
   bool showLyricRomaji = false;
+
+  /// 「歌词自动转简体」的持久化键。
+  ///
+  /// 与 [showLyricTranslation] 那一批同属「歌词显示」，但它改的是**内容**
+  /// 而不是行内附加信息：关掉之后 `ActiveLyricController` 直接把源站原样的
+  /// 繁体词交给界面，不再逐行转码。
+  static const String keyLyricSimplified = 'set.lyricSimplified';
+
+  /// 繁体歌词自动转简体。默认开（与引入这一项之前的行为一致）。
+  bool _lyricSimplified = true;
+  bool _lyricSimplifiedModifiedByUser = false;
+
+  /// 繁体歌词是否自动转简体。
+  bool get lyricSimplified => _lyricSimplified;
+
+  /// 改繁简开关：同时驱动共享歌词控制器（播放条与播放页当场一起换字）。
+  Future<void> setLyricSimplified(bool v) async {
+    if (_lyricSimplified == v) return;
+    _lyricSimplified = v;
+    _lyricSimplifiedModifiedByUser = true;
+    activeLyrics.setSimplified(v);
+    notifyListeners();
+    await savePreferences();
+  }
 
   /// 预加载后面几回（0 = 关闭，上限 [kMaxPreloadAhead]）。
   ///
@@ -1419,6 +1548,7 @@ class AppState extends ChangeNotifier {
       await p.setDouble(_kLyricGlowSpeed, lyricGlowSpeed);
       await p.setInt(_kLyricOffset, lyricOffsetMs);
       await p.setString(_kLyricOffsetByRid, jsonEncode(_lyricOffsetByRid));
+      await p.setBool(keyLyricSimplified, _lyricSimplified);
       await p.setBool(_kSkipIntro, skipIntro);
       await p.setBool(_kSkipOutro, skipOutro);
       await p.setString(_kMoreSort, moreSort);
@@ -1431,6 +1561,7 @@ class AppState extends ChangeNotifier {
       await p.setString(_kCellularQuality, cellularQuality.name);
       await p.setBool(_kPauseHistory, pauseListeningHistory);
       await p.setBool(_kScriptsFirst, scriptsFirst);
+      await p.setString(_kSmartFailover, smartFailover.encode());
       await p.setBool(_kSoundCheck, soundCheck);
       await p.setString(_kEqPreset, eqPreset);
       await p.setString(_kEqBands, jsonEncode(eqBands));
@@ -1588,6 +1719,7 @@ class AppState extends ChangeNotifier {
     _lyricOffsetByRid.clear();
     _lyricOffsetModifiedByUser = true;
     _lyricOffsetByRidModified = true;
+    _syncActiveLyrics();
     notifyListeners();
     unawaited(savePreferences());
   }
@@ -1622,6 +1754,7 @@ class AppState extends ChangeNotifier {
     cellularQuality = MusicQuality.k320;
     musicQualitySpec = '';
     scriptsFirst = true;
+    smartFailover = SmartFailoverConfig.defaults;
     wifiOnlyPreload = false;
     pauseListeningHistory = false;
     audioCacheBudgetMb = 512;
@@ -1641,6 +1774,7 @@ class AppState extends ChangeNotifier {
     _lyricOffsetByRid.clear();
     showLyricTranslation = true;
     showLyricRomaji = false;
+    _lyricSimplified = true;
 
     _speedModifiedByUser = true;
     _autoResumeModifiedByUser = true;
@@ -1665,7 +1799,9 @@ class AppState extends ChangeNotifier {
     _ambientBreathModifiedByUser = true;
     _hiTransGlassModifiedByUser = true;
     _meshStaticModifiedByUser = true;
+    _lyricSimplifiedModifiedByUser = true;
 
+    _syncActiveLyrics();
     notifyListeners();
     await _saveFlags();
     await savePreferences();
@@ -1767,6 +1903,7 @@ class AppState extends ChangeNotifier {
     _cacheBudgetModifiedByUser = false;
     _wifiOnlyPreloadModifiedByUser = false;
     _audioFxModifiedByUser = false;
+    _lyricSimplifiedModifiedByUser = false;
     await loadSettings();
     notifyListeners();
   }
@@ -1883,6 +2020,11 @@ class AppState extends ChangeNotifier {
         lyricOffsetMs = savedOffset;
       }
 
+      final savedSimplified = p.getBool(keyLyricSimplified);
+      if (!_lyricSimplifiedModifiedByUser && savedSimplified != null) {
+        _lyricSimplified = savedSimplified;
+      }
+
       if (!_moreOrderModifiedByUser) {
         final savedSort = p.getString(_kMoreSort);
         if (savedSort != null && savedSort.isNotEmpty) moreSort = savedSort;
@@ -1933,6 +2075,10 @@ class AppState extends ChangeNotifier {
 
       final savedScriptsFirst = p.getBool(_kScriptsFirst);
       if (savedScriptsFirst != null) scriptsFirst = savedScriptsFirst;
+
+      smartFailover = SmartFailoverConfig.decode(
+        p.getString(_kSmartFailover),
+      );
 
       if (!_audioFxModifiedByUser) {
         final savedSoundCheck = p.getBool(_kSoundCheck);
@@ -2070,7 +2216,7 @@ class AppState extends ChangeNotifier {
             bookId = b;
             epIndex = ep;
             resumePosition = savedPos;
-            position = resumePosition;
+            _writePosition(resumePosition);
             // 书已在内存库时，断点直接落进运行时，谁也不会再调 setBook ——
             // 队列就停在空表/上一本书的残迹上，待播清单只剩当前这一回。
             // 这里补一次对齐：命中已有列表只挪指针，被折成单条时再兜回整本。
@@ -2088,6 +2234,9 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       debugPrint('设置读取失败: $e');
     }
+    // 盘上读回来的曲目 / 繁简 / 偏移要先喂给共享歌词控制器，再广播一次 ——
+    // 否则冷启动恢复断点后，播放条与播放页的第一句歌词还是按默认值算的。
+    _syncActiveLyrics();
     notifyListeners();
   }
 

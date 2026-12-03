@@ -130,6 +130,39 @@ void main() {
         expect(area, greaterThanOrEqualTo(-1e-9), reason: '第 $t 个三角形反了');
       }
     });
+
+    test('全部预设、各档细分都不自折叠（没有负面积三角形）', () {
+      // 背景已经换成 GLSL 弥散流体（Issue #3），BhpMesh 只剩单测与旧的
+      // control point 数据在用。但「直接调 BhpMesh 也不能翻面」这条底线要守住：
+      // 手调的切线一旦过长，Hermite 曲线会在 patch 里打结，三角形翻负面积，
+      // 画出来就是一块撕裂的黑三角。
+      for (var p = 0; p < kControlPointPresets.length; p++) {
+        for (final n in <int>[4, 6, 8, 12, 16, 24]) {
+          final mesh = BhpMesh.build(kControlPointPresets[p], subdivision: n);
+          var worst = 0.0;
+          var bad = -1;
+          for (var t = 0; t < mesh.triangleCount; t++) {
+            final a = mesh.indices[t * 3];
+            final b = mesh.indices[t * 3 + 1];
+            final c = mesh.indices[t * 3 + 2];
+            final area =
+                (_x(mesh, b) - _x(mesh, a)) * (_y(mesh, c) - _y(mesh, a)) -
+                (_x(mesh, c) - _x(mesh, a)) * (_y(mesh, b) - _y(mesh, a));
+            // 1e-9 是数值噪声门限：缝上的零面积三角形会出现 -1e-18 这种
+            // 数量级的负值，那是浮点残差，不是翻面。
+            if (area < -1e-9 && area < worst) {
+              worst = area;
+              bad = t;
+            }
+          }
+          expect(
+            bad,
+            -1,
+            reason: '预设 $p 在 $n 段细分下第 $bad 个三角形折叠，面积 $worst',
+          );
+        }
+      }
+    });
   });
 
   group('预设选择与程序化生成', () {

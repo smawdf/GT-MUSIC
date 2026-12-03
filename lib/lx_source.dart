@@ -162,6 +162,55 @@ final class LxScriptTest {
   bool get ok => url != null && url!.isNotEmpty && mismatch == null;
 }
 
+/// 单条脚本、单个档位的一次独立解析结果（供智能换源逐点调用）。
+///
+/// 与 [LxScriptTest] 的区别：那个是设置页的「测试音源」，会写健康表；这个
+/// **不写任何全局状态**，也不写失败冷却 —— 母带档位不符只说明这一档没命中，
+/// 绝不连坐同平台的其他脚本或低档位。
+final class LxScriptAsk {
+  const LxScriptAsk({
+    required this.url,
+    required this.served,
+    required this.measured,
+    required this.bytes,
+    required this.format,
+    required this.mismatch,
+    required this.error,
+    required this.cancelled,
+    required this.unsupported,
+    required this.ms,
+  });
+
+  /// 拿到直链（失败 / 不支持时为 null）。
+  final String? url;
+
+  /// 脚本自报的档位。
+  final MusicQuality? served;
+
+  /// 宿主按回包实测出来的档位（探不到时回请求档）。
+  final MusicQuality? measured;
+
+  final int? bytes;
+  final String? format;
+
+  /// 档位不符的说明；相符 / 认不出回包时为 null。
+  final String? mismatch;
+
+  final String? error;
+
+  /// 用户切歌导致放弃。
+  final bool cancelled;
+
+  /// 脚本声明不支持这一档（没有发请求）。
+  final bool unsupported;
+
+  final int ms;
+
+  bool get playable => (url ?? '').isNotEmpty;
+
+  bool get ok => playable && mismatch == null;
+}
+
 /// 一条脚本的「检查更新」结论：有没有新版本、从哪儿下。
 final class LxScriptUpdate {
   const LxScriptUpdate({
@@ -250,26 +299,222 @@ final class LxSourceHub {
           entry.key: Map<String, LxSourceCapability>.unmodifiable(entry.value),
       };
 
-  /// 「主用」脚本：ikun / 聆澜（付费）。它们排在其他脚本前面，避免先被
-  /// 免费/失效脚本的 404 或风控吃掉一轮请求；顺序仍是稳定排序。
-  static bool _primary(LxScript s) =>
-      s.name.contains('ikun') || s.name.contains('聆澜');
+  /// 已启用的脚本，**严格按用户设置里的顺序**。
+  ///
+  /// 以前这里硬编码把 ikun / 聆澜提到最前（`_primary`）。那等于把用户的
+  /// 排序当成建议：他在设置页把某条脚本拖到第一，播放路径却仍然先跑别的。
+  /// 现在顺序 100% 由 `state.lxScripts` 决定（用户明示优先），停用的只过滤、
+  /// 不重排。
+  List<LxScript> get _enabled => <LxScript>[
+    for (final s in _scripts)
+      if (s.enabled) s,
+  ];
 
-  List<LxScript> get _enabled {
-    final list = <LxScript>[
-      for (final s in _scripts)
-        if (s.enabled) s,
-    ];
-    final primary = <LxScript>[
-      for (final s in list)
-        if (_primary(s)) s,
-    ];
-    final rest = <LxScript>[
-      for (final s in list)
-        if (!_primary(s)) s,
-    ];
-    return <LxScript>[...primary, ...rest];
+  /// 设置页 / 智能换源用的只读视图：全部脚本（含停用），保持用户顺序。
+  List<LxScript> get enabledScripts =>
+      List<LxScript>.unmodifiable(_enabled);
+
+  /// 按 id 取脚本（含停用的）。找不到返回 null。
+  LxScript? scriptById(String id) {
+    for (final s in _scripts) {
+      if (s.id == id) return s;
+    }
+    return null;
   }
+
+  /// 某个平台对应的 LX 平台代号（`wy` / `tx` / `kg` / `kw` / `mg`）。
+  static String? lxCodeOf(MusicPlatform platform) {
+    for (final entry in kLxPlatforms.entries) {
+      if (entry.value == platform) return entry.key;
+    }
+    return null;
+  }
+
+  /// 某个平台对应的链路（`lx-tx` 这种）。智能换源用它构造 [Resolved]。
+  SourceSpec? specForPlatform(MusicPlatform platform) {
+    final code = lxCodeOf(platform);
+    if (code == null) return null;
+    for (final s in specs) {
+      if (s.id == '$kLxSpecPrefix$code') return s;
+    }
+    return null;
+  }
+
+  /// 这条脚本在这个平台、这一档上**值不值得发请求**。
+  ///
+  /// 三态：还没跑起来过（未知）→ 给机会；已声明支持 → true；已声明不支持 /
+  /// 停用 / 冷却中 → false。智能换源据此零成本跳过不支持的档位，把预算留给
+  /// 320K / 128K。
+  bool canScriptServe(
+    String scriptId,
+    MusicPlatform platform,
+    MusicQuality tier,
+  ) {
+    final lxSource = lxCodeOf(platform);
+    if (lxSource == null) return false;
+    final script = scriptById(scriptId);
+    if (script == null || !script.enabled) return false;
+    return _maybeSupports(script, lxSource, tier);
+  }
+
+  /// 单条脚本、单个档位独立解析一次（智能换源的核心探针）。
+  ///
+  /// 与 [musicUrl] 的分工：**不换脚本、不套档位阶梯、不写 `_lastGood`**，
+  /// 只回答「这条脚本、这一档、这首歌，现在给不给」，并把「档位不符但确实
+  /// 可播」如实报回来（调用方可以按实测档位暂存，降音质时秒播）。
+  Future<LxScriptAsk> askScript({
+    required LxScript script,
+    required MusicPlatform platform,
+    required String rid,
+    required MusicQuality tier,
+    String? name,
+    String? singer,
+    int? seconds,
+    bool Function()? isCancelled,
+  }) async {
+    final lxSource = lxCodeOf(platform);
+    final info = lxSource == null
+        ? null
+        : _infoOf(
+            lxSource,
+            rid,
+            name: name,
+            singer: singer,
+            seconds: seconds,
+          );
+    if (lxSource == null || info == null) {
+      return LxScriptAsk(
+        url: null,
+        served: null,
+        measured: null,
+        bytes: null,
+        format: null,
+        mismatch: null,
+        error: '不是 $lxSource 的曲目标识：$rid',
+        cancelled: false,
+        unsupported: false,
+        ms: 0,
+      );
+    }
+    if (_disposed) {
+      return LxScriptAsk(
+        url: null,
+        served: null,
+        measured: null,
+        bytes: null,
+        format: null,
+        mismatch: null,
+        error: 'LX 音源已释放',
+        cancelled: false,
+        unsupported: false,
+        ms: 0,
+      );
+    }
+    // 脚本自己声明拿不到这一档：直接说清，不发请求、不写任何状态。
+    if (!_maybeSupports(script, lxSource, tier)) {
+      return LxScriptAsk(
+        url: null,
+        served: null,
+        measured: null,
+        bytes: null,
+        format: null,
+        mismatch: null,
+        error: '${script.name} 不支持 ${platform.label} ${tier.label}',
+        cancelled: false,
+        unsupported: true,
+        ms: 0,
+      );
+    }
+
+    final watch = Stopwatch()..start();
+    try {
+      if (isCancelled?.call() ?? false) {
+        return _cancelledAsk(watch.elapsed);
+      }
+      final got = await _ask(
+        script,
+        lxSource: lxSource,
+        tier: tier,
+        info: info,
+      );
+      if (isCancelled?.call() ?? false) {
+        return _cancelledAsk(watch.elapsed);
+      }
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 5);
+      int? bytes;
+      String? format;
+      MediaProbe? probe;
+      try {
+        probe = mediaProbe != null
+            ? await mediaProbe!(got.url)
+            : await SourceRouter.probeMedia(
+                client,
+                got.url,
+                timeout: const Duration(seconds: 4),
+              );
+        bytes = probe?.bytes;
+        format = probe?.format;
+      } finally {
+        client.close(force: true);
+      }
+      if (isCancelled?.call() ?? false) {
+        return _cancelledAsk(watch.elapsed);
+      }
+      watch.stop();
+      final served = _served(platform, got.type, tier);
+      // 以回包实测为准；探不到才退回脚本自报/请求档（放行优先）。
+      final measured = probe == null
+          ? served
+          : measuredQualityOf(probe, served);
+      final mismatch = probe == null
+          ? null
+          : describeTierMismatch(tier, probe);
+      return LxScriptAsk(
+        url: got.url,
+        served: served,
+        measured: measured,
+        bytes: bytes,
+        format: format,
+        mismatch: mismatch,
+        error: null,
+        cancelled: false,
+        unsupported: false,
+        ms: watch.elapsedMilliseconds,
+      );
+    } on Object catch (error) {
+      watch.stop();
+      final why = error is SourceException ? error.message : '$error';
+      if (isCancelled?.call() ?? false) {
+        return _cancelledAsk(watch.elapsed);
+      }
+      return LxScriptAsk(
+        url: null,
+        served: null,
+        measured: null,
+        bytes: null,
+        format: null,
+        mismatch: null,
+        error: _plainError(why),
+        cancelled: false,
+        unsupported: false,
+        ms: watch.elapsedMilliseconds,
+      );
+    }
+  }
+
+  static LxScriptAsk _cancelledAsk(Duration elapsed) => LxScriptAsk(
+    url: null,
+    served: null,
+    measured: null,
+    bytes: null,
+    format: null,
+    mismatch: null,
+    error: null,
+    cancelled: true,
+    unsupported: false,
+    ms: elapsed.inMilliseconds,
+  );
 
   /// 换一份脚本表。被删掉或内容变了的脚本，沙箱当场释放 —— 否则用户以为
   /// 换成了新版，跑的还是老代码。
@@ -349,9 +594,13 @@ final class LxSourceHub {
     required String rid,
     MusicQuality? quality,
     bool exact = false,
+    bool Function()? isCancelled,
   }) async {
     if (_disposed) {
       throw const SourceException('LX 音源已释放', kind: SourceErrorKind.network);
+    }
+    if (isCancelled?.call() ?? false) {
+      throw const SourceException('已取消', kind: SourceErrorKind.network);
     }
     final platform = kLxPlatforms[lxSource];
     if (platform == null) {
@@ -382,6 +631,9 @@ final class LxSourceHub {
     ];
     for (final tier in tiers) {
       for (final script in ordered) {
+        if (isCancelled?.call() ?? false) {
+          throw const SourceException('已取消', kind: SourceErrorKind.network);
+        }
         if (!_maybeSupports(script, lxSource, tier)) continue;
         try {
           final got = await _ask(
@@ -390,12 +642,18 @@ final class LxSourceHub {
             tier: tier,
             info: info,
           );
+          if (isCancelled?.call() ?? false) {
+            throw const SourceException('已取消', kind: SourceErrorKind.network);
+          }
           _lastGood[lxSource] = script.id;
           return SourceLink(
             got.url,
             quality: _served(platform, got.type, tier),
           );
         } on Object catch (error) {
+          if (isCancelled?.call() ?? false) {
+            throw const SourceException('已取消', kind: SourceErrorKind.network);
+          }
           errors.add('${script.name}: $error');
         }
       }

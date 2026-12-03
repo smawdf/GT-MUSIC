@@ -165,6 +165,64 @@ void main() {
     expect(reported.last, closeTo(historyHeight, 0.5));
   });
 
+  testWidgets('首次定位完成前只上报 0.0：不把播放页封面和标题往下拽', (tester) async {
+    // Issue #11：队列挂载首帧里，header 其实被「已播放」整段顶下去了一截。
+    // 如果这一帧就把 `历史高度` 报给父级，播放页顶部那颗共享封面和歌名会被
+    // 向下猛拽一大段，下一帧定位完又弹回 0 —— 看起来就是「一打开队列标题就
+    // 抽一下」。修法：`revealCurrentOnOpen` 的首次定位落位之前只报 0.0。
+    for (var i = 5; i <= 18; i++) {
+      state.db['s$i'] = makeSong('s$i', '歌曲$i', '歌手$i');
+    }
+    state.queue.setList([
+      for (var i = 1; i <= 18; i++) QueueItem('s$i', 1),
+    ], startAt: 8);
+
+    final controller = ScrollController();
+    final offsets = <double>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(brightness: Brightness.dark),
+        home: Scaffold(
+          body: SizedBox(
+            width: 390,
+            height: 650,
+            child: MusicQueuePage(
+              state: state,
+              player: player,
+              scrollController: controller,
+              revealCurrentOnOpen: true,
+              onHeaderOffsetChanged: offsets.add,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // 第一帧：MeasureSize 已回报历史区高度，但 reveal 的 post-frame 还没跑。
+    await tester.pump();
+    expect(offsets, isNotEmpty);
+    expect(
+      offsets.every((v) => v.abs() < 0.001),
+      isTrue,
+      reason: '定位完成前不许把跳变值报出去（收到 $offsets）',
+    );
+
+    await tester.pumpAndSettle();
+    final historyHeight = tester
+        .getSize(find.byKey(const ValueKey('music_queue_history')))
+        .height;
+    expect(historyHeight, greaterThan(0));
+    expect(controller.offset, closeTo(historyHeight, 1.0), reason: '已经滚到当前曲');
+    expect(
+      offsets.every((v) => v.abs() < 0.001),
+      isTrue,
+      reason: '全程没有「历史高度 → 0」的跳变（收到 $offsets）',
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
   testWidgets('打开时自动滚到当前曲：不从第 1 条历史开始', (tester) async {
     for (var i = 5; i <= 18; i++) {
       state.db['s$i'] = makeSong('s$i', '歌曲$i', '歌手$i');

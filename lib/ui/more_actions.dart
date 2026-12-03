@@ -139,13 +139,16 @@ Future<void> showMoreActionsSheet({
   String? trackCoverUrl,
   VoidCallback? onShareLyrics,
   VoidCallback? onOpenArtist,
+  // ── 歌词显示 ──────────────────────────────────────────────────────────
+  // 非空才摆「歌词自动转简体」开关（播放条与播放页共用同一份持久化状态）。
+  bool lyricSimplified = true,
+  ValueChanged<bool>? onToggleLyricSimplified,
 }) {
-  return showModalBottomSheet<void>(
+  return showIosModalSheet<void>(
     context: context,
-    backgroundColor: Colors.transparent,
+    // 统一走 showIosModalSheet：320ms 上 / 260ms 下的 iOS 抽屉节奏，
+  // 底色与圆角交给 IosSheetPlate，不再叠一层 Material 白面。
     barrierColor: Colors.black.withValues(alpha: 0.35),
-    isScrollControlled: true,
-    useRootNavigator: false,
     builder: (ctx) => SafeArea(
       top: false,
       child: ConstrainedBox(
@@ -180,6 +183,8 @@ Future<void> showMoreActionsSheet({
               trackCoverUrl: trackCoverUrl,
               onShareLyrics: onShareLyrics,
               onOpenArtist: onOpenArtist,
+              lyricSimplified: lyricSimplified,
+              onToggleLyricSimplified: onToggleLyricSimplified,
             ),
           ),
         ),
@@ -216,6 +221,8 @@ class MoreActionsSheet extends StatefulWidget {
     this.trackCoverUrl,
     this.onShareLyrics,
     this.onOpenArtist,
+    this.lyricSimplified = true,
+    this.onToggleLyricSimplified,
   });
 
   final bool dark;
@@ -264,6 +271,12 @@ class MoreActionsSheet extends StatefulWidget {
   final VoidCallback? onShareLyrics;
   final VoidCallback? onOpenArtist;
 
+  /// 歌词是否自动转简体（与设置页那一格同一份 `AppState.lyricSimplified`）。
+  final bool lyricSimplified;
+
+  /// 非空才摆这个开关：调用方没接线时整行不挂，旧调用方的表一行不多。
+  final ValueChanged<bool>? onToggleLyricSimplified;
+
   /// 曲目标题非空时才渲染顶部曲目卡（也是「Apple Music 版菜单」的开关）。
   bool get _hasTrackHeader => (trackTitle?.trim().isNotEmpty ?? false);
 
@@ -300,6 +313,7 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
   late bool _skipIntro;
   late bool _skipOutro;
   late double _speed;
+  late bool _lyricSimplified;
 
   @override
   void initState() {
@@ -307,6 +321,7 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
     _skipIntro = widget.skipIntro;
     _skipOutro = widget.skipOutro;
     _speed = widget.playbackSpeed ?? 1.0;
+    _lyricSimplified = widget.lyricSimplified;
   }
 
   @override
@@ -323,6 +338,14 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
     if (oldWidget.playbackSpeed != widget.playbackSpeed) {
       _speed = widget.playbackSpeed ?? 1.0;
     }
+    if (oldWidget.lyricSimplified != widget.lyricSimplified) {
+      _lyricSimplified = widget.lyricSimplified;
+    }
+  }
+
+  void _setLyricSimplified(bool v) {
+    setState(() => _lyricSimplified = v);
+    widget.onToggleLyricSimplified?.call(v);
   }
 
   void _setSkipIntro(bool v) {
@@ -396,7 +419,15 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
         Flexible(
           child: SingleChildScrollView(
             padding: const EdgeInsets.only(bottom: 16),
-            child: draft == null ? _list(_order) : _reorderList(draft),
+            child: draft == null
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _list(_order),
+                    ?_lyricDisplayCard(),
+                  ],
+                )
+              : _reorderList(draft),
           ),
         ),
       ],
@@ -415,6 +446,7 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
   /// 出现一次，整块一起滚（上半截不再锁死）。
   Widget _appleMusicMenu() {
     final spoken = _spokenControlCard();
+    final lyricCard = _lyricDisplayCard();
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -434,6 +466,10 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
                 _playbackCard(),
                 const SizedBox(height: 12),
                 _infoCard(),
+                if (lyricCard != null) ...[
+                  const SizedBox(height: 12),
+                  lyricCard,
+                ],
               ],
             ),
           ),
@@ -665,6 +701,35 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
     );
   }
 
+  /// 歌词显示卡：目前只有「自动转简体」一项。
+  ///
+  /// 单独一张卡、摆在最末，而不是塞进「播放与显示」那张：那一张已经五行
+  /// （音源 / 倍速 / 歌词 / 定时），再挤一行会把「歌曲信息」顶出首屏
+  /// （800×600 下实测：那一行落到 y=634，点不到）。放最后一张卡，想调歌词
+  /// 的人往下滑一格就到，常用动作的位置一动不动。
+  Widget? _lyricDisplayCard() {
+    if (widget.onToggleLyricSimplified == null) return null;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: IosGroupedCard(
+        dark: _dark,
+        dividerInset: IosKit.dividerTextInset,
+        children: [
+          IosListRow(
+            key: const ValueKey<String>('more-lyric-simplified'),
+            leading: IosIconTile(icon: AppIcons.textSize, color: _ink),
+            title: '歌词自动转简体',
+            subtitle: '关闭后按源站原文显示（繁体照旧）',
+            trailing: _switch(
+              value: _lyricSimplified,
+              onChanged: _setLyricSimplified,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// 一行「点进去还有一页」的动作（带 chevron + 可选的右侧当前值）。
   Widget _actionRow(MoreAction a, {String? detail}) {
     final enabled = _canRun(a);
@@ -779,12 +844,11 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
   Future<void> _pickSpeed() async {
     final current = _speed;
     const speeds = <double>[0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
-    final picked = await showModalBottomSheet<double>(
+    final picked = await showIosModalSheet<double>(
       context: context,
-      backgroundColor: Colors.transparent,
+      // 统一走 showIosModalSheet：320ms 上 / 260ms 下的 iOS 抽屉节奏，
+    // 底色与圆角交给 IosSheetPlate，不再叠一层 Material 白面。
       barrierColor: Colors.black.withValues(alpha: 0.35),
-      isScrollControlled: true,
-      useRootNavigator: false,
       builder: (ctx) => SafeArea(
         top: false,
         child: ConstrainedBox(
@@ -856,12 +920,11 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
   Future<void> _openIntro() async {
     final intro = widget.bookIntro;
     if (intro == null) return;
-    await showModalBottomSheet<void>(
+    await showIosModalSheet<void>(
       context: context,
-      backgroundColor: Colors.transparent,
+      // 统一走 showIosModalSheet：320ms 上 / 260ms 下的 iOS 抽屉节奏，
+    // 底色与圆角交给 IosSheetPlate，不再叠一层 Material 白面。
       barrierColor: Colors.black.withValues(alpha: 0.35),
-      isScrollControlled: true,
-      useRootNavigator: false,
       builder: (ctx) => SafeArea(
         top: false,
         child: ConstrainedBox(
@@ -1309,12 +1372,11 @@ Future<void> showSongInfoSheet({
   required Map<String, String> rows,
   VoidCallback? onOpenCredits,
 }) {
-  return showModalBottomSheet<void>(
+  return showIosModalSheet<void>(
     context: context,
-    backgroundColor: Colors.transparent,
+    // 统一走 showIosModalSheet：320ms 上 / 260ms 下的 iOS 抽屉节奏，
+  // 底色与圆角交给 IosSheetPlate，不再叠一层 Material 白面。
     barrierColor: Colors.black.withValues(alpha: 0.35),
-    isScrollControlled: true,
-    useRootNavigator: false,
     builder: (ctx) => SafeArea(
       top: false,
       child: ConstrainedBox(

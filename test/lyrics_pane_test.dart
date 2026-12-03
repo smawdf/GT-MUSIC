@@ -62,7 +62,27 @@ void main() {
       .style
       ?.fontSize;
 
-  testWidgets('取到歌词就摆出来，当前行是 28 号大字', (tester) async {
+  /// 逐字上色是把每个字放进自己的 TextSpan（颜色各不相同），所以要递归把
+  /// 有文字的 span 的颜色按顺序抠出来 —— 只看最外层是拿不到信息的。
+  List<Color?> colorsOf(WidgetTester tester, String text) {
+    final rp = tester.renderObject<RenderParagraph>(find.text(text));
+    final out = <Color?>[];
+    void walk(InlineSpan span) {
+      if (span is! TextSpan) return;
+      if ((span.text ?? '').isNotEmpty) out.add(span.style?.color);
+      for (final c in span.children ?? const <InlineSpan>[]) {
+        walk(c);
+      }
+    }
+
+    walk(rp.text);
+    return out;
+  }
+
+  double alphaOf(WidgetTester tester, String text) =>
+      colorsOf(tester, text).first!.a;
+
+  testWidgets('取到歌词就摆出来：所有行同一档字号，层次交给缩放与透明度', (tester) async {
     await tester.pumpWidget(host());
     await tester.pumpAndSettle();
 
@@ -70,8 +90,11 @@ void main() {
     expect(find.text('第二句'), findsOneWidget);
     // 11 秒落在第二句（10s 起）上
     expect(sizeOf(tester, '第二句'), 28);
-    // 非当前行从 15 抬到 20：字太小的话居中滚动里根本认不出下一句。
-    expect(sizeOf(tester, '第一句'), 20);
+    // 统一基准字号：非当前行不再缩到 20sp —— 一改字号长句就重新折行、
+    // 行高就变，换一句抖一下（Issue #2）。
+    expect(sizeOf(tester, '第一句'), 28);
+    expect(alphaOf(tester, '第二句'), 1.0);
+    expect(alphaOf(tester, '第一句'), closeTo(0.44, 0.01));
   });
 
   /// 族名要从渲染出来的段落样式读：Text 自己的 style 是 null，族名挂在
@@ -85,11 +108,11 @@ void main() {
   TextAlign? alignOf(WidgetTester tester, String text) =>
       tester.renderObject<RenderParagraph>(find.text(text)).textAlign;
 
-  testWidgets('字号系数放大到 1.3 档：当前行 28→36.4，其它行 20→26', (tester) async {
+  testWidgets('字号系数放大到 1.3 档：所有行统一 28→36.4', (tester) async {
     await tester.pumpWidget(host(lyricScale: 1.3));
     await tester.pumpAndSettle();
     expect(sizeOf(tester, '第二句'), closeTo(28 * 1.3, 0.01));
-    expect(sizeOf(tester, '第一句'), closeTo(20 * 1.3, 0.01));
+    expect(sizeOf(tester, '第一句'), closeTo(28 * 1.3, 0.01));
   });
 
   testWidgets('对齐可切：默认居中，选靠左后整行从左缘起排', (tester) async {
@@ -120,11 +143,15 @@ void main() {
   testWidgets('进度推进后高亮换行', (tester) async {
     await tester.pumpWidget(host());
     await tester.pumpAndSettle();
+    expect(alphaOf(tester, '第二句'), 1.0);
+
     await tester.pumpWidget(host(position: const Duration(seconds: 2)));
     await tester.pumpAndSettle();
 
-    expect(sizeOf(tester, '第一句'), 28);
-    expect(sizeOf(tester, '第二句'), 20);
+    expect(alphaOf(tester, '第一句'), 1.0, reason: '2 秒落在第一句');
+    expect(alphaOf(tester, '第二句'), closeTo(0.44, 0.01));
+    // 字号全程不变：换行不重排。
+    expect(sizeOf(tester, '第一句'), sizeOf(tester, '第二句'));
   });
 
   testWidgets('换歌重新取词，新歌不再是上一首的时间轴', (tester) async {
@@ -214,23 +241,6 @@ void main() {
     expect(find.text('正在取歌词…'), findsNothing);
   });
 
-  /// 逐字上色是把每个字放进自己的 TextSpan（颜色各不相同），所以要递归把
-  /// 有文字的 span 的颜色按顺序抠出来 —— 只看最外层是拿不到信息的。
-  List<Color?> colorsOf(WidgetTester tester, String text) {
-    final rp = tester.renderObject<RenderParagraph>(find.text(text));
-    final out = <Color?>[];
-    void walk(InlineSpan span) {
-      if (span is! TextSpan) return;
-      if ((span.text ?? '').isNotEmpty) out.add(span.style?.color);
-      for (final c in span.children ?? const <InlineSpan>[]) {
-        walk(c);
-      }
-    }
-
-    walk(rp.text);
-    return out;
-  }
-
   testWidgets('离当前行越远越淡：只靠模糊远行会糊成一块灰砖', (tester) async {
     final five = LyricParser.parse(
       '[00:01.00]甲\n[00:05.00]乙\n[00:10.00]丙\n[00:15.00]丁\n[00:20.00]戊',
@@ -240,10 +250,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    double alphaOf(String t) => colorsOf(tester, t).first!.a;
-    expect(alphaOf('乙'), closeTo(0.44, 0.01), reason: '紧邻的那一行');
-    expect(alphaOf('甲'), closeTo(0.34, 0.01), reason: '隔一行');
-    expect(alphaOf('甲'), lessThan(alphaOf('乙')));
+    expect(alphaOf(tester, '乙'), closeTo(0.44, 0.01), reason: '紧邻的那一行');
+    expect(alphaOf(tester, '甲'), closeTo(0.34, 0.01), reason: '隔一行');
+    expect(alphaOf(tester, '甲'), lessThan(alphaOf(tester, '乙')));
   });
 
   testWidgets('有逐字数据时当前行按字扫亮：已唱的点亮、没唱的还暗着', (tester) async {
@@ -310,10 +319,10 @@ void main() {
     expect(w.maxLines, isNull, reason: '放开行数，长句才不会被省略号截掉');
     expect(w.overflow, isNull);
     final para = tester.renderObject<RenderParagraph>(find.text(long));
-    expect(para.text.style?.fontSize, 20, reason: '这一句不是当前行');
+    expect(para.text.style?.fontSize, 28, reason: '统一基准字号（与是不是当前行无关）');
     expect(
       para.size.height,
-      greaterThan(20 * 1.6 * 2),
+      greaterThan(28 * 1.34 * 2),
       reason: '超过两行也该整段摆出来，高度必须跟着行数长',
     );
   });

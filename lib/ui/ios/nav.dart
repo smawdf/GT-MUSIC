@@ -14,11 +14,14 @@ library;
 
 import 'dart:ui' as ui;
 
+import 'package:flutter/cupertino.dart' show CupertinoTextField;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/meilo_skin.dart';
 import '../../core/meilo_type.dart';
+import '../../core/motion.dart';
+import 'app_icons.dart';
 import 'kit.dart';
 
 /// 折叠进度源：把 ScrollController 的偏移换算成 0..1，只在跳变超过阈值时通知。
@@ -123,9 +126,7 @@ class IosTopBar extends StatelessWidget {
         : 0.0;
 
     // 静止态不建 BackdropFilter（零离屏开销）；滚起来才是真毛玻璃。
-    Widget background = ColoredBox(
-      color: canvas.withValues(alpha: tint),
-    );
+    Widget background = ColoredBox(color: canvas.withValues(alpha: tint));
     if (p > 0.02) {
       background = ClipRect(
         child: BackdropFilter(
@@ -198,6 +199,353 @@ class IosTopBar extends StatelessWidget {
       return IgnorePointer(child: sized);
     }
     return sized;
+  }
+}
+
+/// Apple Music iOS 的品牌红返回键：`‹ 资料库`。
+///
+/// 二级页统一用它替换 Material 的 [IconButton]：
+/// - 字形与父级标题一律走 [MeiloSkin.musicBrandAccent]（默认 Apple Music 绯红）；
+/// - 点击区只有字形 + 标题那一条（高度铺满 62dp 顶栏，方便点中），
+///   不像 44dp 圆钮那样把标题往右顶出一大截。
+class IosBackButton extends StatelessWidget {
+  const IosBackButton({super.key, this.label, this.onPressed, this.color});
+
+  /// 可选父级标题（如 `'资料库'`）；为空时只画一个 `<`。
+  final String? label;
+  final VoidCallback? onPressed;
+
+  /// 覆盖品牌色（少数深色取色页需要纯白）；默认品牌红。
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = color ?? MeiloSkin.musicBrandAccent(context);
+    final text = (label ?? '').trim();
+    return Semantics(
+      button: true,
+      label: text.isEmpty ? '返回' : '返回$text',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onPressed,
+        child: SizedBox(
+          height: IosKit.toolbarContent,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const SizedBox(width: 2),
+              Icon(AppIcons.backIos, size: 18, color: accent),
+              if (text.isNotEmpty) ...<Widget>[
+                const SizedBox(width: 3),
+                Text(
+                  text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: MeiloType.body(iosTracking(context))
+                      .copyWith(color: accent, fontWeight: FontWeight.w500),
+                ),
+              ],
+              const SizedBox(width: 6),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 音乐库二级页的紧凑搜索框（Apple Music 风格 36dp 胶囊）。
+///
+/// - 底：`segmentTrack` 的 subtle 填充，没有描边；
+/// - 左：搜索图标；右：有字才出现的清空键；
+/// - 聚焦时右侧平滑展开「取消」，点它清空 + 收键盘 + 回调 [onCancel]。
+class IosCompactSearchField extends StatefulWidget {
+  const IosCompactSearchField({
+    super.key,
+    required this.controller,
+    this.focusNode,
+    this.placeholder = '搜索',
+    this.dark,
+    this.onChanged,
+    this.onCancel,
+    this.textFieldKey,
+    this.clearKey,
+    this.showCancel = true,
+  });
+
+  final TextEditingController controller;
+  final FocusNode? focusNode;
+  final String placeholder;
+  final bool? dark;
+  final ValueChanged<String>? onChanged;
+  final VoidCallback? onCancel;
+
+  /// 输入框 / 清空键各自的 Key：老测试与自动化入口继续按原 key 找人。
+  final Key? textFieldKey;
+  final Key? clearKey;
+
+  /// 是否显示聚焦「取消」；少数场景（如搜索页内嵌）可关掉。
+  final bool showCancel;
+
+  @override
+  State<IosCompactSearchField> createState() => _IosCompactSearchFieldState();
+}
+
+class _IosCompactSearchFieldState extends State<IosCompactSearchField> {
+  FocusNode? _ownedFocus;
+  FocusNode get _focus => widget.focusNode ?? (_ownedFocus ??= FocusNode());
+
+  static const double _height = 36;
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_sync);
+    widget.controller.addListener(_sync);
+  }
+
+  @override
+  void didUpdateWidget(covariant IosCompactSearchField old) {
+    super.didUpdateWidget(old);
+    if (old.controller != widget.controller) {
+      old.controller.removeListener(_sync);
+      widget.controller.addListener(_sync);
+    }
+    if (old.focusNode != widget.focusNode) {
+      old.focusNode?.removeListener(_sync);
+      if (_ownedFocus != null) _ownedFocus!.removeListener(_sync);
+      _focus.addListener(_sync);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_sync);
+    _ownedFocus?.removeListener(_sync);
+    widget.focusNode?.removeListener(_sync);
+    _ownedFocus?.dispose();
+    super.dispose();
+  }
+
+  void _sync() {
+    if (mounted) setState(() {});
+  }
+
+  void _cancel() {
+    widget.controller.clear();
+    _focus.unfocus();
+    widget.onCancel?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = widget.dark ?? iosIsDark(context);
+    final tracking = iosTracking(context);
+    final accent = MeiloSkin.musicBrandAccent(context);
+    final showCancel = widget.showCancel && _focus.hasFocus;
+    final hasText = widget.controller.text.isNotEmpty;
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: Container(
+            height: _height,
+            decoration: BoxDecoration(
+              color: MeiloSkin.segmentTrack(dark),
+              borderRadius: BorderRadius.circular(_height / 2),
+            ),
+            child: Row(
+              children: <Widget>[
+                const SizedBox(width: 11),
+                Icon(AppIcons.search, size: 15, color: MeiloSkin.faint(dark)),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: CupertinoTextField(
+                    key: widget.textFieldKey,
+                    controller: widget.controller,
+                    focusNode: _focus,
+                    padding: EdgeInsets.zero,
+                    decoration: null,
+                    cursorColor: accent,
+                    style: MeiloType.body(tracking)
+                        .copyWith(color: MeiloSkin.text(dark)),
+                    placeholder: widget.placeholder,
+                    placeholderStyle: MeiloType.body(tracking)
+                        .copyWith(color: MeiloSkin.faint(dark)),
+                    textInputAction: TextInputAction.search,
+                    onChanged: widget.onChanged,
+                  ),
+                ),
+                if (hasText)
+                  GestureDetector(
+                    key: widget.clearKey,
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      widget.controller.clear();
+                      widget.onChanged?.call('');
+                    },
+                    child: SizedBox(
+                      height: _height,
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Icon(
+                            AppIcons.clearCircled,
+                            size: 16,
+                            color: MeiloSkin.faint(dark),
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  const SizedBox(width: 11),
+              ],
+            ),
+          ),
+        ),
+        // 「取消」宽度与透明度一起动：展开/收起都不跳一帧。
+        AnimatedSize(
+          duration: Motion.reduced(context) ? Duration.zero : Motion.fast,
+          curve: Curves.easeOut,
+          alignment: Alignment.centerLeft,
+          child: AnimatedOpacity(
+            duration: Motion.reduced(context) ? Duration.zero : Motion.fast,
+            opacity: showCancel ? 1 : 0,
+            child: showCancel
+                ? GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _cancel,
+                    child: SizedBox(
+                      height: _height,
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 10),
+                          child: Text(
+                            '取消',
+                            style: MeiloType.body(tracking).copyWith(
+                              color: accent,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                : const SizedBox(width: 0),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 音乐库二级页的「播放 / 随机播放」双按钮。
+///
+/// Apple Music 口径：等宽、44dp 高、12dp 圆角、浅底（[MeiloSkin.fill]）+
+/// 品牌红图标与文字，没有生硬的外框线。
+class IosPlayShuffleButtons extends StatelessWidget {
+  const IosPlayShuffleButtons({
+    super.key,
+    required this.onPlay,
+    required this.onShuffle,
+    this.playKey,
+    this.shuffleKey,
+    this.playLabel = '播放',
+    this.shuffleLabel = '随机播放',
+  });
+
+  final VoidCallback? onPlay;
+  final VoidCallback? onShuffle;
+  final Key? playKey;
+  final Key? shuffleKey;
+  final String playLabel;
+  final String shuffleLabel;
+
+  static const double height = 44;
+  static const double radius = 12;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = iosIsDark(context);
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: _Action(
+            key: playKey,
+            label: playLabel,
+            icon: AppIcons.play,
+            onTap: onPlay,
+            dark: dark,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _Action(
+            key: shuffleKey,
+            label: shuffleLabel,
+            icon: AppIcons.shuffle,
+            onTap: onShuffle,
+            dark: dark,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _Action extends StatelessWidget {
+  const _Action({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.onTap,
+    required this.dark,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback? onTap;
+  final bool dark;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = MeiloSkin.musicBrandAccent(context);
+    final enabled = onTap != null;
+    final ink = enabled ? accent : MeiloSkin.faint(dark);
+    return Semantics(
+      button: true,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          height: IosPlayShuffleButtons.height,
+          decoration: BoxDecoration(
+            color: MeiloSkin.fill(dark),
+            borderRadius: BorderRadius.circular(IosPlayShuffleButtons.radius),
+          ),
+          alignment: Alignment.center,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(icon, size: 18, color: ink),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: MeiloType.style(
+                  size: 15,
+                  weight: FontWeight.w600,
+                  tracking: iosTracking(context),
+                  color: ink,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -318,6 +666,7 @@ class IosFadingLargeTitle extends StatelessWidget {
     this.trailing,
     this.fadeFactor = 1.45,
     this.hideGestureFrom = 0.45,
+    this.titleKey,
   });
 
   final String title;
@@ -335,6 +684,9 @@ class IosFadingLargeTitle extends StatelessWidget {
   /// 超过这个折叠进度就摘掉手势：剩下的残影不该继续吃掉点击。
   final double hideGestureFrom;
 
+  /// 内层 [IosLargeTitle] 的 Key（自动化脚本 / 单测按它找人）。
+  final Key? titleKey;
+
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<double>(
@@ -343,14 +695,11 @@ class IosFadingLargeTitle extends StatelessWidget {
         final double p = value.clamp(0.0, 1.0);
         return Opacity(
           opacity: (1.0 - p * fadeFactor).clamp(0.0, 1.0),
-          child: IgnorePointer(
-            ignoring: p > hideGestureFrom,
-            child: child,
-          ),
+          child: IgnorePointer(ignoring: p > hideGestureFrom, child: child),
         );
       },
       // 大标题本身不随进度重建：只有外面那层 Opacity 在变。
-      child: IosLargeTitle(title, trailing: trailing),
+      child: IosLargeTitle(title, key: titleKey, trailing: trailing),
     );
   }
 }

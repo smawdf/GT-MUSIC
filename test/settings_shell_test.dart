@@ -286,6 +286,90 @@ void main() {
       expect(deep, [true, false]);
       expect(find.text('播放与歌词'), findsOneWidget); // 回到板块目录
     });
+
+    testWidgets('三层子页走推入栈：推入时有动画、父页全程挂载、返回后滚动位置不变', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final state = AppState();
+      final key = GlobalKey<SettingsViewState>();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SettingsView(
+              key: key,
+              state: state,
+              palette: CoverPalette.fallback,
+              player: PlayerService(state),
+              themeController: ThemeController(),
+              loadCacheUsage: () async => const CacheUsage(0, 0),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 深层页（自建库）内部还有自己的滚动区，取最外层那个 —— 页面的
+      // CustomScrollView 永远是第一个深度优先命中的 Scrollable。
+      Finder scrollOf(String pageKey) => find
+          .descendant(
+            of: find.byKey(
+              ValueKey<String>('settings-scroll-$pageKey'),
+              skipOffstage: false,
+            ),
+            matching: find.byType(Scrollable, skipOffstage: false),
+            skipOffstage: false,
+          )
+          .first;
+      double offsetOf(String pageKey) =>
+          tester.state<ScrollableState>(scrollOf(pageKey)).position.pixels;
+
+      // 先把目录页滚一段，返回时才看得出「位置原样保留」。
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -180));
+      await tester.pumpAndSettle();
+      final double homeOffset = offsetOf('home');
+      expect(homeOffset, greaterThan(50));
+
+      // 推入第一层：pump 一帧就能看到「新页从右侧进来、父页还在」。
+      await tester.tap(find.text('音源').last);
+      await tester.pump();
+      expect(scrollOf('sources'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey<String>('settings-scroll-sources'))).dx,
+        greaterThan(0),
+        reason: '推入动画第一帧：新页还在屏幕右侧',
+      );
+      // 父页此刻仍然挂载（只是被推出去），偏移一点没变。
+      expect(offsetOf('home'), closeTo(homeOffset, 0.01));
+
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey<String>('settings-scroll-sources'))).dx,
+        closeTo(0, 0.5),
+      );
+
+      // 推入第二层（深层页）：三层同时在树上。
+      await tester.ensureVisible(find.text('连接自建库'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('连接自建库'));
+      await tester.pumpAndSettle();
+      expect(key.currentState!.hasDeepPage, isTrue);
+      expect(scrollOf('sub'), findsOneWidget);
+      expect(scrollOf('sources'), findsOneWidget);
+      expect(scrollOf('home'), findsOneWidget);
+
+      // 退两层回目录：偏移还是入场时那一段，一帧都没被重置。
+      key.currentState!.closeDeepPage();
+      await tester.pumpAndSettle();
+      key.currentState!.closeDeepPage();
+      await tester.pumpAndSettle();
+      expect(key.currentState!.hasDeepPage, isFalse);
+      expect(offsetOf('home'), closeTo(homeOffset, 0.01));
+      expect(find.text('播放与歌词'), findsOneWidget);
+    });
   });
 
   testWidgets('四张直进诊断页也把「在深层」报给外壳：进报 true，退一层报 false', (tester) async {

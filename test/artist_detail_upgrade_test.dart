@@ -25,8 +25,7 @@ class _Reply {
 typedef _Responder = _Reply Function(Uri uri);
 
 class _FakeHttp implements HttpClient {
-  _FakeHttp(this._responder, {List<Uri>? calls})
-      : calls = calls ?? <Uri>[];
+  _FakeHttp(this._responder, {List<Uri>? calls}) : calls = calls ?? <Uri>[];
 
   final _Responder _responder;
   final List<Uri> calls;
@@ -85,13 +84,12 @@ class _FakeResponse extends Stream<List<int>> implements HttpClientResponse {
     Function? onError,
     void Function()? onDone,
     bool? cancelOnError,
-  }) =>
-      Stream<List<int>>.value(utf8.encode(reply.body)).listen(
-            onData,
-            onError: onError,
-            onDone: onDone,
-            cancelOnError: cancelOnError,
-          );
+  }) => Stream<List<int>>.value(utf8.encode(reply.body)).listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -105,12 +103,8 @@ String _payloadOf(Uri uri) {
   return Uri.decodeQueryComponent(data);
 }
 
-MusicSong _song(int id, String name, String album) => MusicSong(
-      id: id,
-      name: name,
-      artist: '测试歌手',
-      album: album,
-    );
+MusicSong _song(int id, String name, String album) =>
+    MusicSong(id: id, name: name, artist: '测试歌手', album: album);
 
 void main() {
   // flutter_test 的默认 HttpOverrides 会让真实 HttpClient 一律回 400；
@@ -126,6 +120,24 @@ void main() {
       expect(normalizeReleaseDate('2026/03/26'), '2026.03.26');
       expect(normalizeReleaseDate('2026.03.26'), '2026.03.26');
       expect(normalizeReleaseDate('   '), '');
+    });
+
+    test('pickLatestRelease 归一化后再比较：QQ 的横杠日期不会输给点号日期', () {
+      // 修复前按字面量比较：'-' (45) < '.' (46)，2025.12.31 会「赢」2026-10-01。
+      final albums = <ArtistAlbum>[
+        const ArtistAlbum(id: 1, name: '新专辑', date: '2026-10-01'),
+        const ArtistAlbum(id: 2, name: '旧专辑', date: '2025.12.31'),
+      ];
+      expect(pickLatestRelease(albums)?.name, '新专辑');
+      // 全是空日期时退回第一张（源站顺序），不硬造日期。
+      expect(
+        pickLatestRelease(const <ArtistAlbum>[
+          ArtistAlbum(id: 3, name: '甲'),
+          ArtistAlbum(id: 4, name: '乙'),
+        ])?.name,
+        '甲',
+      );
+      expect(pickLatestRelease(const <ArtistAlbum>[]), isNull);
     });
 
     test('sortArtistAlbums：hot 保序，latest 降序、无日期垫底且同日稳定', () {
@@ -208,11 +220,11 @@ void main() {
       );
       expect(rows.single.name, '新歌');
       expect(calls.single.path, startsWith('/api/v1/artist/songs'));
-      final rawPath = calls.single.path
-          .replaceFirst('/api/v1/artist/songs%3F', '/api/v1/artist/songs?');
-      final query = Uri.parse(
-        'https://music.163.com$rawPath',
-      ).queryParameters;
+      final rawPath = calls.single.path.replaceFirst(
+        '/api/v1/artist/songs%3F',
+        '/api/v1/artist/songs?',
+      );
+      final query = Uri.parse('https://music.163.com$rawPath').queryParameters;
       expect(query['order'], 'time');
       expect(query['offset'], '50');
     });
@@ -224,10 +236,7 @@ void main() {
           payloads.add(jsonDecode(_payloadOf(uri)));
           return jsonEncode(<String, Object?>{
             'req': <String, Object?>{
-              'data': <String, Object?>{
-                'totalNum': 0,
-                'songList': <Object?>[],
-              },
+              'data': <String, Object?>{'totalNum': 0, 'songList': <Object?>[]},
             },
           });
         },
@@ -264,13 +273,11 @@ void main() {
         },
       );
       // 同时验 MusicFeed 的具名分发确实把 order 传到了 QQ 客户端。
-      await MusicFeed.songsPage(
-        playlist,
-        offset: 0,
-        client: qq,
-        order: 'time',
+      await MusicFeed.songsPage(playlist, offset: 0, client: qq, order: 'time');
+      expect(
+        (jsonDecode(_payloadOf(seen.single)) as Map)['req']['param']['order'],
+        0,
       );
-      expect((jsonDecode(_payloadOf(seen.single)) as Map)['req']['param']['order'], 0);
     });
 
     test('酷狗 songsPage order=time 发 sorttype=1，默认发 2', () async {
@@ -405,33 +412,35 @@ void main() {
         client: http,
         songFetcher: (_) async => const <MusicSong>[],
       );
-      final hit = await svc.findArtistOnSource(' 周杰伦 ', MusicSearchSource.netease);
+      final hit = await svc.findArtistOnSource(
+        ' 周杰伦 ',
+        MusicSearchSource.netease,
+      );
       expect(hit?.id, '6452');
       expect(hit?.cover, 'https://p/2.jpg');
       final detail = await svc.switchSource('周杰伦', MusicSearchSource.netease);
       expect(detail.profile.id, '6452');
       expect(detail.profile.name, '周杰伦');
-      expect(
-        http.calls.any((u) => u.path == '/api/search/get/web'),
-        isTrue,
-      );
+      expect(http.calls.any((u) => u.path == '/api/search/get/web'), isTrue);
     });
 
     test('QQ 返回 singerMid 且 mid/id 一致', () async {
-      final http = _FakeHttp((uri) => _ok(<String, Object?>{
-            'data': <String, Object?>{
-              'singer': <String, Object?>{
-                'itemlist': <Object?>[
-                  <String, Object?>{'mid': 'wrong', 'name': '别的歌手'},
-                  <String, Object?>{
-                    'mid': 'exact-mid',
-                    'name': '周杰伦',
-                    'pic': 'http://q/1.jpg',
-                  },
-                ],
-              },
+      final http = _FakeHttp(
+        (uri) => _ok(<String, Object?>{
+          'data': <String, Object?>{
+            'singer': <String, Object?>{
+              'itemlist': <Object?>[
+                <String, Object?>{'mid': 'wrong', 'name': '别的歌手'},
+                <String, Object?>{
+                  'mid': 'exact-mid',
+                  'name': '周杰伦',
+                  'pic': 'http://q/1.jpg',
+                },
+              ],
             },
-          }));
+          },
+        }),
+      );
       final svc = ArtistDetailService(client: http);
       final hit = await svc.findArtistOnSource('周杰伦', MusicSearchSource.qq);
       expect(hit?.id, 'exact-mid');
@@ -471,12 +480,11 @@ void main() {
 
     test('Kuwo 解析 JS 字面量 abslist，switchSource 能 load', () async {
       final http = _FakeHttp((uri) {
-        if (uri.path == '/r.s' &&
-            uri.queryParameters['ft'] == 'artist') {
+        if (uri.path == '/r.s' && uri.queryParameters['ft'] == 'artist') {
           return _Reply(
             HttpStatus.ok,
             "{'abslist':[{'ARTISTID':'2','ARTIST':'别人'},"
-                "{'ARTISTID':'99','ARTIST':'周杰伦','hts_img':'http://k/1.jpg'}]}",
+            "{'ARTISTID':'99','ARTIST':'周杰伦','hts_img':'http://k/1.jpg'}]}",
           );
         }
         if (uri.queryParameters['stype'] == 'artistinfo') {
@@ -502,7 +510,10 @@ void main() {
     test('空白名 / 未命中 / 不支持的源都回 null 或抛 ArtistUnavailable', () async {
       final http = _FakeHttp((uri) => _ok(<String, Object?>{}));
       final svc = ArtistDetailService(client: http);
-      expect(await svc.findArtistOnSource('  ', MusicSearchSource.netease), isNull);
+      expect(
+        await svc.findArtistOnSource('  ', MusicSearchSource.netease),
+        isNull,
+      );
       expect(
         await svc.findArtistOnSource('没人', MusicSearchSource.migu),
         isNull,
@@ -566,18 +577,13 @@ void main() {
         expect(rows.single.source, 'wy');
         expect(
           calls.map((u) => u.path),
-          orderedEquals(<String>[
-            '/api/search/get/web',
-            '/api/simi/artist',
-          ]),
+          orderedEquals(<String>['/api/search/get/web', '/api/simi/artist']),
         );
       }
     });
 
     test('网络错误 404 静默回空表，不抛出', () async {
-      final http = _FakeHttp(
-        (_) => _Reply(HttpStatus.notFound, 'not found'),
-      );
+      final http = _FakeHttp((_) => _Reply(HttpStatus.notFound, 'not found'));
       final svc = ArtistDetailService(client: http);
       await expectLater(
         svc.loadSimilar(
@@ -690,7 +696,10 @@ void main() {
       );
       expect(detail.profile.source, MusicSearchSource.netease);
       expect(detail.profile.id, '6452');
-      expect(tried, orderedEquals(const <MusicSearchSource>[MusicSearchSource.netease]));
+      expect(
+        tried,
+        orderedEquals(const <MusicSearchSource>[MusicSearchSource.netease]),
+      );
     });
   });
 }

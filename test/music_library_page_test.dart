@@ -87,7 +87,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('我的歌单'), findsOneWidget);
-    expect(find.text('2 个'), findsOneWidget);
+    expect(find.text('共 2 个歌单'), findsOneWidget);
     expect(find.text('深夜书房'), findsOneWidget);
     expect(find.text('通勤电音'), findsOneWidget);
 
@@ -132,7 +132,7 @@ void main() {
 
     expect(find.text('漠河舞厅'), findsOneWidget);
     expect(find.text('白眉大侠'), findsNothing);
-    expect(find.text('1 首'), findsOneWidget);
+    expect(find.text('共 1 首歌曲'), findsOneWidget);
 
     await tester.tap(find.text('漠河舞厅'));
     await tester.pump();
@@ -182,7 +182,7 @@ void main() {
     expect(find.text('白眉大侠'), findsOneWidget);
     expect(find.text('单田芳 · 共 2 回'), findsOneWidget);
     expect(find.text('漠河舞厅'), findsNothing);
-    expect(find.text('1 本'), findsOneWidget);
+    expect(find.text('共 1 本'), findsOneWidget);
 
     await tester.tap(find.text('白眉大侠'));
     await tester.pump();
@@ -275,7 +275,7 @@ void main() {
 
     expect(find.text('收藏的专辑'), findsOneWidget);
     expect(find.text('Partners 拍档'), findsOneWidget);
-    expect(find.text('周杰伦 · 2002.04.26 · 13 首'), findsOneWidget);
+    expect(find.text('周杰伦'), findsOneWidget);
 
     await tester.tap(find.text('Partners 拍档'));
     await tester.pump();
@@ -304,7 +304,7 @@ void main() {
 
     expect(find.text('收藏的歌手'), findsOneWidget);
     expect(find.text('周杰伦'), findsOneWidget);
-    expect(find.text('Jay Chou / 周董 · 591 首歌曲'), findsOneWidget);
+    expect(find.text('Jay Chou / 周董'), findsOneWidget);
 
     await tester.tap(find.text('周杰伦'));
     await tester.pump();

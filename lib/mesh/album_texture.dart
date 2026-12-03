@@ -71,6 +71,12 @@ class AlbumTexture {
     _downscale(src, srcW, srcH, size, r, g, b);
 
     // 2-5 步：对比 0.4 → 饱和 3.0 → 对比 1.7 → 亮度 0.75，一趟算完。
+    //
+    // 每步都在 float 里算、**不在中间夹逼**（高饱和封面在第三步之后要能拉回来），
+    // 但这一趟的出口必须先 clamp 再交给模糊：饱和度 ×3 + 对比 ×1.7 会把纯红推
+    // 到 490 这种远超 255 的值，直接糊的话，255 以上的部分在相邻像素间连成一整片
+    // 「超白」，最后一步 clamp 就把整片切成 255 的平顶 —— 平顶边缘就是那条看得到
+    // 的色带硬悬崖（Issue #3）。
     for (var i = 0; i < n; i++) {
       var cr = r[i];
       var cg = g[i];
@@ -89,15 +95,17 @@ class AlbumTexture {
       cg = (cg - 128) * 1.7 + 128;
       cb = (cb - 128) * 1.7 + 128;
 
-      r[i] = cr * 0.75;
-      g[i] = cg * 0.75;
-      b[i] = cb * 0.75;
+      r[i] = (cr * 0.75).clamp(0.0, 255.0);
+      g[i] = (cg * 0.75).clamp(0.0, 255.0);
+      b[i] = (cb * 0.75).clamp(0.0, 255.0);
     }
 
-    // 第 6 步：四趟半径 2 的模糊。源码用 stackBlur，这里用四趟盒式模糊近似
-    // —— 32x32 上两者的差值不到一级色阶，肉眼与截图都分不出来，但代码短了
-    // 一半。（这一点在 docs/ui-design.md 的「已知差异」里也写明了。）
-    for (var pass = 0; pass < 4; pass++) {
+    // 第 6 步：六趟半径 2 的模糊。源码用 stackBlur，这里用盒式模糊近似 ——
+    // 32x32 上两者的差值不到一级色阶，肉眼与截图都分不出来，但代码短了一半。
+    // 六趟（而不是四趟）是配合上面的「先 clamp」：把 clamped 之后的边界再抹开
+    // 一点，色浆放大到整屏时才是连续渐层，而不是一圈圈等高线。
+    // （这一点在 docs/ui-design.md 的「已知差异」里也写明了。）
+    for (var pass = 0; pass < 6; pass++) {
       _boxBlur(r, g, b, size, 2, horizontal: true);
       _boxBlur(r, g, b, size, 2, horizontal: false);
     }

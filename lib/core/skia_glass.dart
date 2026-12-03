@@ -133,31 +133,54 @@ class _SkiaGlassSamplerState extends State<SkiaGlassSampler>
   final GlassBackdropFrame _frame = GlassBackdropFrame();
   late final Ticker _ticker;
 
+  /// 当前上下文里的 [TickerMode] 是否打开。
+  ///
+  /// 它是「这一支子树现在该不该动」的官方真源：进后台、被多任务栏盖住、
+  /// 或底栏所在的 Tab 不可见时，宿主（Shell / Offstage 的 Tab）会把
+  /// TickerMode 关掉。**只靠 muted 不够**：muted 只是让 ticker 不回调，
+  /// 而我们的采样是「tick → postFrame → toImageSync」，一旦哪一帧漏了
+  /// 判断就会白抓一张图（GPU 同步拷贝，最贵的一步）。这里在
+  /// didChangeDependencies 里监听它，关掉就立刻 stop，连 postFrame 也不排。
+  bool _tickerModeEnabled = true;
+
+  /// 真正该不该每帧抓图。
+  bool get _shouldSample => widget.enabled && _tickerModeEnabled;
+
   @override
   void initState() {
     super.initState();
     _ticker = createTicker(_onTick);
-    if (widget.enabled) _ticker.start();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // TickerMode.valuesOf 会登记依赖：值一变，本方法就会再被调一次。
+    _tickerModeEnabled = TickerMode.valuesOf(context).enabled;
+    _syncTicker();
   }
 
   @override
   void didUpdateWidget(SkiaGlassSampler oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.enabled != oldWidget.enabled) {
-      if (widget.enabled) {
-        _ticker.start();
-      } else {
-        _ticker.stop();
-      }
+    if (widget.enabled != oldWidget.enabled) _syncTicker();
+  }
+
+  void _syncTicker() {
+    if (_shouldSample) {
+      if (!_ticker.isActive) _ticker.start();
+    } else if (_ticker.isActive) {
+      _ticker.stop(canceled: true);
     }
   }
 
   void _onTick(Duration _) {
+    if (!_shouldSample) return;
     SchedulerBinding.instance.addPostFrameCallback(_capture);
   }
 
   void _capture(Duration _) {
-    if (!mounted) return;
+    if (!mounted || !_shouldSample) return;
     final ro = widget.backgroundKey.currentContext?.findRenderObject();
     if (ro is! RenderRepaintBoundary || !ro.attached || ro.size.isEmpty) {
       return;

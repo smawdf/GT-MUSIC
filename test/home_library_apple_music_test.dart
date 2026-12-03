@@ -75,9 +75,7 @@ void main() {
     });
   });
 
-  testWidgets('PlaylistMosaicCover：4 张画 2×2 拼贴，2 张回落单封面', (
-    tester,
-  ) async {
+  testWidgets('PlaylistMosaicCover：4 张画 2×2 拼贴，2 张回落单封面', (tester) async {
     await tester.pumpWidget(
       _wrap(
         const Column(
@@ -98,7 +96,10 @@ void main() {
       ),
     );
 
-    expect(find.byKey(const ValueKey<String>('playlist-mosaic-grid')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('playlist-mosaic-grid')),
+      findsOneWidget,
+    );
     // 拼贴 4 张 + 回落 1 张。
     expect(find.byType(CoverArt), findsNWidgets(5));
   });
@@ -114,7 +115,9 @@ void main() {
 
     await tester.pumpWidget(barAt(0.8));
     expect(find.text('首页'), findsOneWidget);
-    final filters = tester.widgetList<BackdropFilter>(find.byType(BackdropFilter));
+    final filters = tester.widgetList<BackdropFilter>(
+      find.byType(BackdropFilter),
+    );
     expect(filters, isNotEmpty);
     final ui.ImageFilter? filter = filters.first.filter;
     expect(filter, isNotNull);
@@ -145,9 +148,7 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('收藏的专辑：默认 2 列网格，点击可开专辑，切钮回列表', (
-      tester,
-    ) async {
+    testWidgets('收藏的专辑：默认 2 列网格，点击可开专辑，切钮回列表', (tester) async {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'library.v1': <String>[
           jsonEncode(
@@ -170,18 +171,27 @@ void main() {
         onOpenPlaylist: (pl) => opened = pl,
       );
 
-      expect(find.byKey(const ValueKey<String>('albums-grid-view')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('albums-grid-view')),
+        findsOneWidget,
+      );
       expect(find.text('Partners 拍档'), findsOneWidget);
-      expect(find.text('周杰伦 · 2002.04.26 · 13 首'), findsOneWidget);
+      // 网格副标只报艺人名，避免日期 + 首数被截断。
+      expect(find.text('周杰伦'), findsOneWidget);
 
       await tester.tap(find.text('Partners 拍档'));
       await tester.pump();
       expect(opened, isNotNull);
       expect(opened!.id, 1901);
 
-      await tester.tap(find.byKey(const ValueKey<String>('albums-layout-toggle')));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('albums-layout-toggle')),
+      );
       await tester.pump();
-      expect(find.byKey(const ValueKey<String>('albums-grid-view')), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('albums-grid-view')),
+        findsNothing,
+      );
       expect(find.text('Partners 拍档'), findsOneWidget);
     });
 

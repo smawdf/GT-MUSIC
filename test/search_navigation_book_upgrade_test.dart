@@ -53,12 +53,12 @@ void main() {
   }
 
   Widget wrap(Widget child) => LiquidGlassWidgets.wrap(
-        theme: const GlassThemeData(
-          light: GlassThemeVariant.minimal,
-          dark: GlassThemeVariant.minimal,
-        ),
-        child: MaterialApp(home: child),
-      );
+    theme: const GlassThemeData(
+      light: GlassThemeVariant.minimal,
+      dark: GlassThemeVariant.minimal,
+    ),
+    child: MaterialApp(home: child),
+  );
 
   group('CustomPlaylistPage onClose', () {
     testWidgets('back button invokes onClose without popping Navigator', (
@@ -89,14 +89,18 @@ void main() {
       );
       await settle(tester);
 
-      await tester.tap(find.byKey(const ValueKey<String>('custom-playlist-back')));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('custom-playlist-back')),
+      );
       await settle(tester);
 
       expect(closes, 1);
       expect(observer.pops, isEmpty);
     });
 
-    testWidgets('delete invokes onClose instead of Navigator.pop', (tester) async {
+    testWidgets('delete invokes onClose instead of Navigator.pop', (
+      tester,
+    ) async {
       final pl = await CustomPlaylistStore.create(
         '删除回调',
         initialSongs: const <MusicSong>[_song],
@@ -123,8 +127,10 @@ void main() {
       await settle(tester);
 
       await tester.tap(
-        find.byKey(const ValueKey<String>('custom-playlist-delete')),
+        find.byKey(const ValueKey<String>('custom-playlist-more')),
       );
+      await settle(tester);
+      await tester.tap(find.text('删除歌单'));
       await settle(tester);
       await tester.tap(find.text('删除歌单').last);
       await settle(tester);
@@ -133,7 +139,10 @@ void main() {
       expect(closes, 1);
       expect(
         observer.pops.where(
-          (Route<dynamic> route) => route is! ModalBottomSheetRoute,
+          // 删除收在 ⋯ 上下文菜单里：菜单自己的 PageRouteBuilder 退场不算
+          // 「把歌单页 pop 掉」。
+          (Route<dynamic> route) =>
+              route is! ModalBottomSheetRoute && route is! PageRouteBuilder,
         ),
         isEmpty,
       );
@@ -207,8 +216,7 @@ void main() {
       final view = testerView();
       view.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
       addTearDown(() {
-        view.platformDispatcher.platformBrightnessTestValue =
-            Brightness.light;
+        view.platformDispatcher.platformBrightnessTestValue = Brightness.light;
       });
       await pumpSearch(tester, ThemeMode.dark);
 
@@ -220,10 +228,7 @@ void main() {
       expect(text, isNot(fill));
       final textLuminance = text.computeLuminance();
       final fillLuminance = fill.computeLuminance();
-      expect(
-        (textLuminance - fillLuminance).abs(),
-        greaterThan(0.4),
-      );
+      expect((textLuminance - fillLuminance).abs(), greaterThan(0.4));
     });
 
     testWidgets('uses bouncing scroll physics', (tester) async {
@@ -238,9 +243,13 @@ void main() {
       );
     });
 
-    testWidgets('large title fades smoothly down while scrolling', (tester) async {
+    testWidgets('large title fades smoothly down while scrolling', (
+      tester,
+    ) async {
       await pumpSearch(tester, ThemeMode.light);
-      final titleKey = find.byKey(const ValueKey<String>('book-search-large-title'));
+      final titleKey = find.byKey(
+        const ValueKey<String>('book-search-large-title'),
+      );
       expect(titleKey, findsOneWidget);
       final initial = tester.widget<Opacity>(titleKey).opacity;
       expect(initial, 1.0);
@@ -253,8 +262,10 @@ void main() {
       final scrolled = tester.widget<Opacity>(titleKey).opacity;
       expect(scrolled, lessThan(initial));
       expect(scrolled, greaterThanOrEqualTo(0.0));
-      expect(find.byKey(const ValueKey<String>('book-search-large-title')),
-          findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('book-search-large-title')),
+        findsOneWidget,
+      );
 
       await gesture.moveBy(const Offset(0, -120));
       await tester.pump();
@@ -274,113 +285,118 @@ void main() {
       // 结果状态行在无 spinner 时只画文字；这里锁住 Material 转圈不再出现，
       // Cupertino 转圈由 _resultStatus / _remoteRow 两处替换共同保证。
       expect(find.byType(CircularProgressIndicator), findsNothing);
-      expect(find.byKey(const ValueKey<String>('book-search-large-title')),
-          findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('book-search-large-title')),
+        findsOneWidget,
+      );
     });
   });
 
   group('Shell layer stack', () {
-    testWidgets('CustomPlaylistPage layer sits below NowPlaying without route push',
-        (tester) async {
-      final observer = _RouteRecorder();
-      var closes = 0;
-      final pl = await CustomPlaylistStore.create(
-        '层栈测试',
-        initialSongs: const <MusicSong>[_song],
-      );
-      await tester.pumpWidget(
-        LiquidGlassWidgets.wrap(
-          theme: const GlassThemeData(
-            light: GlassThemeVariant.minimal,
-            dark: GlassThemeVariant.minimal,
-          ),
-          child: MaterialApp(
-            navigatorObservers: <NavigatorObserver>[observer],
-            home: MediaQuery(
-              data: const MediaQueryData(size: Size(390, 844)),
-              child: Directionality(
-                textDirection: TextDirection.ltr,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    const ColoredBox(
-                      key: ValueKey<String>('mock-search-layer'),
-                      color: Colors.blue,
-                    ),
-                    CustomPlaylistPage(
-                      key: const ValueKey<String>('layer-custom-playlist-stack'),
-                      playlistId: pl.id,
-                      state: AppState(),
-                      onOpenBook: (_) async {},
-                      onClose: () => closes++,
-                    ),
-                    const Positioned.fill(
-                      child: ColoredBox(
-                        key: ValueKey<String>('mock-now-playing-layer'),
-                        color: Colors.red,
+    testWidgets(
+      'CustomPlaylistPage layer sits below NowPlaying without route push',
+      (tester) async {
+        final observer = _RouteRecorder();
+        var closes = 0;
+        final pl = await CustomPlaylistStore.create(
+          '层栈测试',
+          initialSongs: const <MusicSong>[_song],
+        );
+        await tester.pumpWidget(
+          LiquidGlassWidgets.wrap(
+            theme: const GlassThemeData(
+              light: GlassThemeVariant.minimal,
+              dark: GlassThemeVariant.minimal,
+            ),
+            child: MaterialApp(
+              navigatorObservers: <NavigatorObserver>[observer],
+              home: MediaQuery(
+                data: const MediaQueryData(size: Size(390, 844)),
+                child: Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      const ColoredBox(
+                        key: ValueKey<String>('mock-search-layer'),
+                        color: Colors.blue,
                       ),
-                    ),
-                  ],
+                      CustomPlaylistPage(
+                        key: const ValueKey<String>(
+                          'layer-custom-playlist-stack',
+                        ),
+                        playlistId: pl.id,
+                        state: AppState(),
+                        onOpenBook: (_) async {},
+                        onClose: () => closes++,
+                      ),
+                      const Positioned.fill(
+                        child: ColoredBox(
+                          key: ValueKey<String>('mock-now-playing-layer'),
+                          color: Colors.red,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-      );
-      await settle(tester);
+        );
+        await settle(tester);
 
-      expect(find.byKey(const ValueKey('mock-search-layer')), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('layer-custom-playlist-stack')),
-        findsOneWidget,
-      );
-      expect(find.byKey(const ValueKey('mock-now-playing-layer')), findsOneWidget);
-      final layerPushes = observer.pushes.where(
-        (Route<dynamic> route) =>
-            route is CupertinoPageRoute &&
-            route.settings.name != '/' &&
-            route is! MaterialPageRoute,
-      );
-      expect(layerPushes, isEmpty);
+        expect(find.byKey(const ValueKey('mock-search-layer')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('layer-custom-playlist-stack')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('mock-now-playing-layer')),
+          findsOneWidget,
+        );
+        final layerPushes = observer.pushes.where(
+          (Route<dynamic> route) =>
+              route is CupertinoPageRoute &&
+              route.settings.name != '/' &&
+              route is! MaterialPageRoute,
+        );
+        expect(layerPushes, isEmpty);
 
-      expect(
-        find.ancestor(
-          of: find.byKey(const ValueKey('mock-search-layer')),
-          matching: find.byType(Stack),
-        ),
-        findsOneWidget,
-      );
-      // 命中测试按绘制顺序从上往下走：播放页盖在自建歌单上，
-      // 自建歌单盖在搜索层上；无需读取页面内部嵌套的 Stack。
-      final outerStack = tester.widget<Stack>(
-        find.ancestor(
-          of: find.byKey(const ValueKey('mock-search-layer')),
-          matching: find.byType(Stack),
-        ),
-      );
-      expect(
-        outerStack.children.map((Widget w) => w.key).toList(),
-        <Key?>[
+        expect(
+          find.ancestor(
+            of: find.byKey(const ValueKey('mock-search-layer')),
+            matching: find.byType(Stack),
+          ),
+          findsOneWidget,
+        );
+        // 命中测试按绘制顺序从上往下走：播放页盖在自建歌单上，
+        // 自建歌单盖在搜索层上；无需读取页面内部嵌套的 Stack。
+        final outerStack = tester.widget<Stack>(
+          find.ancestor(
+            of: find.byKey(const ValueKey('mock-search-layer')),
+            matching: find.byType(Stack),
+          ),
+        );
+        expect(outerStack.children.map((Widget w) => w.key).toList(), <Key?>[
           const ValueKey<String>('mock-search-layer'),
           const ValueKey<String>('layer-custom-playlist-stack'),
           null, // Positioned.fill 包装的 mock-now-playing-layer
-        ],
-      );
-      final nowPlayingPositioned =
-          outerStack.children.last as Positioned;
-      final nowPlayingChild = nowPlayingPositioned.child;
-      expect(nowPlayingChild, isA<ColoredBox>());
-      expect(
-        (nowPlayingChild as ColoredBox).key,
-        const ValueKey<String>('mock-now-playing-layer'),
-      );
-      expect(
-        find.byWidgetPredicate(
-          (Widget w) => w is IosEdgeSwipeBack && w.enabled,
-        ),
-        findsNothing,
-      );
-    });
+        ]);
+        final nowPlayingPositioned = outerStack.children.last as Positioned;
+        final nowPlayingChild = nowPlayingPositioned.child;
+        expect(nowPlayingChild, isA<ColoredBox>());
+        expect(
+          (nowPlayingChild as ColoredBox).key,
+          const ValueKey<String>('mock-now-playing-layer'),
+        );
+        expect(
+          find.byWidgetPredicate(
+            (Widget w) => w is IosEdgeSwipeBack && w.enabled,
+          ),
+          findsNothing,
+        );
+      },
+    );
 
     test('openCustomPlaylist keeps its standalone navigation contract', () {
       final page = CustomPlaylistPage(
@@ -455,8 +471,7 @@ class _PendingBookSearch extends BookSearchService {
     List<String> dictionary = const <String>[],
     bool includeSongs = false,
     bool includeBili = true,
-  }) =>
-      completer.future;
+  }) => completer.future;
 
   void complete(BookSearchHits hits) {
     if (!completer.isCompleted) completer.complete(hits);

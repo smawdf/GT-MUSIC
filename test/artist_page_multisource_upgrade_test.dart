@@ -4,6 +4,8 @@
 /// 只用有界的 pump(Duration)；showToast 有 2100ms 定时器，结尾必须走完。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/artist_detail.dart';
@@ -124,6 +126,32 @@ class _FakeArtist extends ArtistDetailService {
   Future<List<SimilarArtist>> loadSimilar(ArtistProfile profile) async {
     similarCalls++;
     return similar;
+  }
+}
+
+class _PagedArtist extends ArtistDetailService {
+  _PagedArtist({
+    required this.detail,
+    required this.firstPage,
+    required this.lastPage,
+  });
+
+  final ArtistDetail detail;
+  final List<ArtistAlbum> firstPage;
+  final Future<List<ArtistAlbum>> lastPage;
+  int moreCalls = 0;
+
+  @override
+  Future<ArtistDetail> load(MusicSearchRow row) async => detail;
+
+  @override
+  Future<List<ArtistAlbum>> moreAlbums(
+    ArtistProfile profile, {
+    required int offset,
+  }) {
+    moreCalls++;
+    if (offset == 12) return Future<List<ArtistAlbum>>.value(firstPage);
+    return lastPage;
   }
 }
 
@@ -810,5 +838,61 @@ void main() {
     expect(find.text('已自动匹配 酷狗音乐 · 点按切换平台'), findsOneWidget);
     // 档案行文案本身一个字都没改。
     expect(find.text('酷狗音乐 · 1 首歌曲'), findsOneWidget);
+  });
+
+  // ---------------------------------------------------------------------------
+  // I. 「最新发布」消闪（Issue #4）
+  // ---------------------------------------------------------------------------
+
+  testWidgets('分页途中「最新发布」不跟着换，全部拉完才切一次', (tester) async {
+    final firstBatch = <ArtistAlbum>[
+      const ArtistAlbum(
+        id: 1,
+        name: '首包最新',
+        date: '2024.05.01',
+        trackCount: 10,
+      ),
+      for (var i = 2; i <= 12; i++)
+        ArtistAlbum(id: i, name: '旧专辑$i', date: '2020.01.01'),
+    ];
+    final secondPage = <ArtistAlbum>[
+      const ArtistAlbum(
+        id: 99,
+        name: '更晚发布',
+        date: '2026.09.30',
+        trackCount: 12,
+      ),
+      for (var i = 13; i <= 24; i++)
+        ArtistAlbum(id: i, name: '旧专辑$i', date: '2019.02.01'),
+    ];
+    final gate = Completer<List<ArtistAlbum>>();
+    final service = _PagedArtist(
+      detail: _neteaseDetail(albums: firstBatch, songCount: 6),
+      firstPage: secondPage,
+      lastPage: gate.future,
+    );
+    await tester.pumpWidget(
+      _host(service: service, state: AppState(), played: [], opened: []),
+    );
+    await settle(tester);
+    // 首包与第二页都已上屏，但「最新发布」仍是首包裁决的那张。
+    Finder inLatestCard(String text) => find.descendant(
+      of: find.byKey(const ValueKey('artist-latest-release')),
+      matching: find.text(text),
+    );
+    expect(inLatestCard('首包最新'), findsOneWidget);
+    expect(inLatestCard('更晚发布'), findsNothing);
+    expect(service.moreCalls, greaterThanOrEqualTo(2));
+
+    // 最后一页回来：只在这一刻切到真正最新的那张。
+    gate.complete(const <ArtistAlbum>[]);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(inLatestCard('更晚发布'), findsOneWidget);
+    expect(inLatestCard('首包最新'), findsNothing);
+    // 卡片本身没有增删，只是内容被平滑替换。
+    expect(find.byKey(const ValueKey('artist-latest-release')), findsOneWidget);
   });
 }

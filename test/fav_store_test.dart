@@ -52,6 +52,49 @@ void main() {
       expect(meta.remoteId, 'k', reason: '长度 1 就整串当源站 id');
     });
 
+    test('本地音乐 local: 不切前缀、不落回声（Issue #10c）', () {
+      final meta = FavMeta.ofBook(bookOf('local:12345', total: 1), atMillis: 7);
+      expect(meta.id, 'local:12345');
+      expect(meta.sourceId, 'local');
+      expect(meta.sourceId, FavMeta.localSourceId);
+      expect(meta.remoteId, 'local:12345', reason: '整串原样保留，绝不切成 ocal:');
+
+      final rb = meta.toRemoteBook();
+      expect(rb.sourceId, 'local');
+      expect(rb.id, 'local:12345', reason: '回放恢复拿到的仍是原来的 book.id');
+      expect(meta.toJson()['rid'], 'local:12345');
+    });
+
+    test('已下载单曲 local:<book>|<rid> 同样原样保留', () {
+      final meta = FavMeta.ofBook(bookOf('local:dl:k900|3', total: 1));
+      expect(meta.sourceId, 'local');
+      expect(meta.remoteId, 'local:dl:k900|3');
+      expect(meta.toRemoteBook().id, 'local:dl:k900|3');
+    });
+
+    test('老版本写坏的「回声 + ocal:」读回来自动修好', () {
+      final rows = <String>[
+        '{"id":"local:99","source":"echo","rid":"ocal:99","title":"本地歌",'
+            '"total":1,"play":"local:99","at":5}',
+      ];
+      final meta = FavStore.decode(rows)['local:99']!;
+      expect(meta.sourceId, 'local');
+      expect(meta.remoteId, 'local:99');
+      expect(FavMeta.fromJson(meta.toJson())!.sourceId, 'local');
+      expect(FavMeta.fromJson(meta.toJson())!.remoteId, 'local:99');
+    });
+
+    test('缺 source 的本地快照也能从 id 认出本地', () {
+      final meta = FavMeta.fromJson(<String, Object?>{
+        'id': 'local:abc',
+        'rid': 'abc',
+        'title': '本地歌',
+        'total': 1,
+      })!;
+      expect(meta.sourceId, 'local');
+      expect(meta.remoteId, 'local:abc');
+    });
+
     test('解码跳过坏行，好行照收', () {
       final good = FavMeta.ofBook(bookOf('k900'), atMillis: 1);
       final rows = <String>[

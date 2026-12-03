@@ -1,7 +1,7 @@
 name: gt_listen
 description: "无广告评书播放器 —— 液态玻璃界面，封面取色，酷我畅听音源。"
 publish_to: 'none'
-version: 1.0.0+4049
+version: 1.0.0+4050
 
 environment:
   sdk: ^3.13.2
@@ -80,6 +80,11 @@ dependency_overrides:
 
 flutter:
   uses-material-design: true
+
+  # 播放页背景：Apple Music 式弥散流体（GLSL 片元着色器，1 个全屏矩形）。
+  # 取代原来每帧 40,401 顶点 / 8 万三角形的 CPU 网格（Issue #3）。
+  shaders:
+    - shaders/ambient_flow.frag
 
   # SF Pro —— 与 MeiloX 同一个字体文件（从 MeiloX_1.55.1.apk 的 res/uC.ttf 取，
   # 是可变字体，这里用 fontTools 实例化出 400/500/600/700 四个静态字重，

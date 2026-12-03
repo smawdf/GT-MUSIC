@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  通知卡片「收藏」空心爱心（24dp VectorDrawable）。
+  光学内容 18~19dp 居中于 (12,12)：对称圆角轮廓、1.9dp 圆头圆角描边、
+  纯白 #FFFFFFFF。与系统播放/切歌键同一视觉重量（Issue #10a）。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M12,20.4 C11,19.5 3.6,14.1 3.6,9.5 C3.6,6.4 6,4.1 8.9,4.1 C10.5,4.1 11.6,4.9 12,5.8 C12.4,4.9 13.5,4.1 15.1,4.1 C18,4.1 20.4,6.4 20.4,9.5 C20.4,14.1 13,19.5 12,20.4 Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

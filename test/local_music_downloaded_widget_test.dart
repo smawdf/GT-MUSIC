@@ -42,7 +42,9 @@ void main() {
         mimeType: 'audio/mpeg',
       );
       final restored = LocalTrack.fromJson(
-        Map<String, dynamic>.from(jsonDecode(jsonEncode(track.toJson())) as Map),
+        Map<String, dynamic>.from(
+          jsonDecode(jsonEncode(track.toJson())) as Map,
+        ),
       );
       expect(restored, track);
       final book = restored.toBookAudio();
@@ -53,8 +55,11 @@ void main() {
       expect(book.episodes.single.duration, 269);
       expect(LocalTrack.isLocalRid(book.episodes.single.rid), isTrue);
 
-      final unknown = LocalTrack(id: '8', uri: '/tmp/a.mp3', title: 'A')
-          .toBookAudio();
+      final unknown = LocalTrack(
+        id: '8',
+        uri: '/tmp/a.mp3',
+        title: 'A',
+      ).toBookAudio();
       expect(unknown.artist, '未知歌手');
     });
 
@@ -287,28 +292,22 @@ void main() {
       expect(find.text('下载歌曲'), findsOneWidget);
       expect(find.text('下载有声书'), findsOneWidget);
 
-      await tester.tap(find.text('歌曲'));
-      await tester.pump();
-      expect(find.text('下载有声书'), findsNothing);
-      await tester.tap(find.text('有声书'));
-      await tester.pump();
-      expect(find.text('下载歌曲'), findsNothing);
-      await tester.tap(find.text('全部'));
-      await tester.pump();
-
       await tester.tap(find.text('下载歌曲'));
       await tester.pump();
       expect(played?.title, '下载歌曲');
 
-      await tester.tap(
-        find.byKey(const ValueKey('downloaded-delete-song1-s1')),
-      );
+      // 行尾不在裸放垃圾桶：⋯ 菜单里才有「从下载移除」。
+      await tester.tap(find.byKey(const ValueKey('downloaded-more-song1-s1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('从下载移除'));
+      await tester.pumpAndSettle();
       for (var i = 0; i < 20 && find.text('下载歌曲').evaluate().isNotEmpty; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)),
         );
         await tester.pump();
       }
+      await tester.pumpAndSettle();
       expect(find.text('下载歌曲'), findsNothing);
       final readyAfter = await tester.runAsync(
         () => AudioCache.ready('song1', 's1'),
@@ -422,10 +421,10 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('本地音乐'));
     await tester.pump();
-    expect(
-      requests.map((r) => r.kind),
-      <MusicListKind>[MusicListKind.downloaded, MusicListKind.localMusic],
-    );
+    expect(requests.map((r) => r.kind), <MusicListKind>[
+      MusicListKind.downloaded,
+      MusicListKind.localMusic,
+    ]);
   });
 
   test('Android 小组件 XML / Manifest 静态结构齐全', () {
@@ -476,7 +475,8 @@ class _FakeWidgetBackend implements HomeWidgetBackend {
   Future<void> push(HomeWidgetState state) async => pushes.add(state);
 
   @override
-  void setActionHandler(void Function(HomeWidgetAction action)? h) => handler = h;
+  void setActionHandler(void Function(HomeWidgetAction action)? h) =>
+      handler = h;
 
   void fire(HomeWidgetAction action) => handler?.call(action);
 }

@@ -32,7 +32,8 @@ class SkinController extends ChangeNotifier {
     bool animatedArt = true,
     bool liquidSound = false,
     double liquidSoundVolume = defaultLiquidSoundVolume,
-    NavBarMaterial navBarMaterial = NavBarMaterial.liquid,
+    double glassRefraction = kDefaultGlassRefraction,
+    double glassTransparency = kDefaultGlassTransparency,
     bool dockAutoCollapse = true,
     bool showDockLabels = true,
   }) : _dynamicTheme = dynamicTheme,
@@ -49,16 +50,17 @@ class SkinController extends ChangeNotifier {
        _animatedArt = animatedArt,
        _liquidSound = liquidSound,
        _liquidSoundVolume = liquidSoundVolume.clamp(0.0, 1.0).toDouble(),
-       _navBarMaterial = navBarMaterial,
+       _glassRefraction = glassRefraction.clamp(0.0, 1.0).toDouble(),
+       _glassTransparency = glassTransparency.clamp(0.0, 1.0).toDouble(),
        _dockAutoCollapse = dockAutoCollapse,
        _showDockLabels = showDockLabels;
 
-  // 构造函数**不**写 [kNavBarMaterial]：外观页/单测会随手 new 一个临时
-  // SkinController 当兜底（它带着默认的 liquid），那一下会把用户已选的
-  // 材质档（比如纯色省电）在全局读口上悄悄改回液态玻璃 —— 而界面里真正
-  // 在用的那个 controller 完全没变，底栏却换了材质。
+  // 构造函数**不**写 [kGlassRefraction] / [kGlassTransparency]：外观页/单测
+  // 会随手 new 一个临时 SkinController 当兜底（它带着默认的 0.60 / 0.40），
+  // 那一下会把用户已经调好的折射 / 透明度在全局读口上悄悄改回默认 —— 而界面
+  // 里真正在用的那个 controller 完全没变，底栏却换了材质。
   // 同步只发生在「有真值可读」的入口：[load] / [reload] / [reset] /
-  // [setNavBarMaterial]。
+  // [setGlassRefraction] / [setGlassTransparency]。
 
   /// 液体切换同步音效默认音量（音效本身默认关闭）。
   static const double defaultLiquidSoundVolume = 0.65;
@@ -82,8 +84,14 @@ class SkinController extends ChangeNotifier {
   static const String _kLiquidSound = 'skin.liquid_sound';
   static const String _kLiquidSoundVolume = 'skin.liquid_sound_volume';
 
-  /// 底栏 / 迷你条的材质档（`NavBarMaterial` 的 id）。
-  static const String keyNavBarMaterial = 'skin.nav_bar_material';
+  /// 液态玻璃折射强度 `0.0..1.0`（`skin.glass_refraction`），默认 0.60。
+  static const String keyGlassRefraction = 'skin.glass_refraction';
+
+  /// 液态玻璃透明度 `0.0..1.0`（`skin.glass_transparency`），默认 0.40。
+  static const String keyGlassTransparency = 'skin.glass_transparency';
+
+  /// 旧版三档材质键。**只用于老用户迁移**，不再写入、不再对外暴露。
+  static const String legacyKeyNavBarMaterial = 'skin.nav_bar_material';
 
   /// 有迷你条时底栏是否随滚动收成一枚圆。默认开（既有行为）。
   static const String keyDockAutoCollapse = 'skin.dock_auto_collapse';
@@ -127,8 +135,11 @@ class SkinController extends ChangeNotifier {
   /// 液体主题切换音效音量（`skin.liquid_sound_volume`，范围 0.0..1.0）。
   double _liquidSoundVolume;
 
-  /// 底栏 / 迷你条的材质档（`skin.nav_bar_material`），默认 [NavBarMaterial.liquid]。
-  NavBarMaterial _navBarMaterial;
+  /// 液态玻璃折射强度 `[0.0, 1.0]`（`skin.glass_refraction`），默认 0.60。
+  double _glassRefraction;
+
+  /// 液态玻璃透明度 `[0.0, 1.0]`（`skin.glass_transparency`），默认 0.40。
+  double _glassTransparency;
 
   /// 有迷你条时底栏是否随滚动收起（`skin.dock_auto_collapse`），默认 true。
   bool _dockAutoCollapse;
@@ -163,8 +174,11 @@ class SkinController extends ChangeNotifier {
   /// 液体主题切换同步音效音量 `[0.0, 1.0]`。
   double get liquidSoundVolume => _liquidSoundVolume;
 
-  /// 底栏 / 迷你条的材质档：真液态玻璃 / 轻磨砂 / 纯色省电。
-  NavBarMaterial get navBarMaterial => _navBarMaterial;
+  /// 底栏 / 迷你条的液态玻璃折射强度：0 = 无折射/无色散，1 = 最强透镜。
+  double get glassRefraction => _glassRefraction;
+
+  /// 底栏 / 迷你条的液态玻璃透明度：1 = 最清透，0 = 最厚实。
+  double get glassTransparency => _glassTransparency;
 
   /// 有迷你条时底栏是否随滚动收成一枚圆。
   bool get dockAutoCollapse => _dockAutoCollapse;
@@ -200,6 +214,7 @@ class SkinController extends ChangeNotifier {
   static Future<SkinController> load() async {
     try {
       final sp = await SharedPreferences.getInstance();
+      final glass = _resolveGlass(sp);
       final c = SkinController(
         dynamicTheme: sp.getBool(_kDynamic) ?? true,
         accent: Color(
@@ -219,13 +234,15 @@ class SkinController extends ChangeNotifier {
             (sp.getDouble(_kLiquidSoundVolume) ?? defaultLiquidSoundVolume)
                 .clamp(0.0, 1.0)
                 .toDouble(),
-        navBarMaterial: NavBarMaterial.fromId(sp.getString(keyNavBarMaterial)),
+        glassRefraction: glass.$1,
+        glassTransparency: glass.$2,
         dockAutoCollapse: sp.getBool(keyDockAutoCollapse) ?? true,
         showDockLabels: sp.getBool(keyShowDockLabels) ?? true,
       );
       MeiloSkin.activePreset = c.preset;
       MeiloSkin.activeStyle = c.themeStyle;
-      kNavBarMaterial = c.navBarMaterial;
+      kGlassRefraction = c.glassRefraction;
+      kGlassTransparency = c.glassTransparency;
       return c;
     } catch (_) {
       return SkinController();
@@ -239,6 +256,7 @@ class SkinController extends ChangeNotifier {
   Future<void> reload() async {
     try {
       final sp = await SharedPreferences.getInstance();
+      final glass = _resolveGlass(sp);
       final next = SkinController(
         dynamicTheme: sp.getBool(_kDynamic) ?? true,
         accent: Color(
@@ -258,7 +276,8 @@ class SkinController extends ChangeNotifier {
             (sp.getDouble(_kLiquidSoundVolume) ?? defaultLiquidSoundVolume)
                 .clamp(0.0, 1.0)
                 .toDouble(),
-        navBarMaterial: NavBarMaterial.fromId(sp.getString(keyNavBarMaterial)),
+        glassRefraction: glass.$1,
+        glassTransparency: glass.$2,
         dockAutoCollapse: sp.getBool(keyDockAutoCollapse) ?? true,
         showDockLabels: sp.getBool(keyShowDockLabels) ?? true,
       );
@@ -276,12 +295,14 @@ class SkinController extends ChangeNotifier {
       _animatedArt = next._animatedArt;
       _liquidSound = next._liquidSound;
       _liquidSoundVolume = next._liquidSoundVolume;
-      _navBarMaterial = next._navBarMaterial;
+      _glassRefraction = next._glassRefraction;
+      _glassTransparency = next._glassTransparency;
       _dockAutoCollapse = next._dockAutoCollapse;
       _showDockLabels = next._showDockLabels;
       MeiloSkin.activePreset = next.preset;
       MeiloSkin.activeStyle = next.themeStyle;
-      kNavBarMaterial = _navBarMaterial;
+      kGlassRefraction = _glassRefraction;
+      kGlassTransparency = _glassTransparency;
       notifyListeners();
     } catch (_) {
       // 读盘失败就维持当前值：备份恢复本身已经报过结果了。
@@ -408,19 +429,28 @@ class SkinController extends ChangeNotifier {
     await _put((sp) => sp.setDouble(_kLiquidSoundVolume, clamped));
   }
 
-  /// 切换底栏 / 迷你条的材质档（液态玻璃 / 轻磨砂 / 纯色省电）。
+  /// 调节液态玻璃折射强度 `[0.0, 1.0]`。
   ///
-  /// 同步把 [kNavBarMaterial] 写上再通知：材质层是**同步读**这个全局量的
-  /// （`navGlassShell` 里没有 context 可查），只落盘不同步的话这一帧仍画旧档，
-  /// 要等下一次重建才变 —— 表现就是「选了没反应，切个页面才生效」。
-  Future<void> setNavBarMaterial(NavBarMaterial v) async {
-    final changed = _navBarMaterial != v;
-    // 值没变也要落一次盘：恢复备份之后可能只有盘上这一项是旧的，
-    // 而这里返回得太早会让「选了但没写」变成一个查不出来的悬案。
-    _navBarMaterial = v;
-    kNavBarMaterial = v;
+  /// 同步把 [kGlassRefraction] 写上再通知：材质层是**同步读**这个全局量的
+  /// （`navGlass` 每次建面都现读），只落盘不同步的话这一帧仍画旧值，要等
+  /// 下一次重建才变 —— 表现就是「拖了滑块没反应」。
+  Future<void> setGlassRefraction(double v) async {
+    final clamped = v.clamp(0.0, 1.0).toDouble();
+    final changed = (_glassRefraction - clamped).abs() > 0.0001;
+    _glassRefraction = clamped;
+    kGlassRefraction = clamped;
     if (changed) notifyListeners();
-    await _put((sp) => sp.setString(keyNavBarMaterial, v.id));
+    await _put((sp) => sp.setDouble(keyGlassRefraction, clamped));
+  }
+
+  /// 调节液态玻璃透明度 `[0.0, 1.0]`（越高越清透）。
+  Future<void> setGlassTransparency(double v) async {
+    final clamped = v.clamp(0.0, 1.0).toDouble();
+    final changed = (_glassTransparency - clamped).abs() > 0.0001;
+    _glassTransparency = clamped;
+    kGlassTransparency = clamped;
+    if (changed) notifyListeners();
+    await _put((sp) => sp.setDouble(keyGlassTransparency, clamped));
   }
 
   /// 有迷你条时底栏是否随滚动收成一枚圆。
@@ -454,12 +484,14 @@ class SkinController extends ChangeNotifier {
     _animatedArt = true;
     _liquidSound = false;
     _liquidSoundVolume = defaultLiquidSoundVolume;
-    _navBarMaterial = NavBarMaterial.liquid;
+    _glassRefraction = kDefaultGlassRefraction;
+    _glassTransparency = kDefaultGlassTransparency;
     _dockAutoCollapse = true;
     _showDockLabels = true;
     MeiloSkin.activePreset = themePresetById(_presetId);
     MeiloSkin.activeStyle = _themeStyle;
-    kNavBarMaterial = _navBarMaterial;
+    kGlassRefraction = _glassRefraction;
+    kGlassTransparency = _glassTransparency;
     notifyListeners();
     try {
       final sp = await SharedPreferences.getInstance();
@@ -476,10 +508,41 @@ class SkinController extends ChangeNotifier {
       await sp.remove(animatedArtKey);
       await sp.remove(_kLiquidSound);
       await sp.remove(_kLiquidSoundVolume);
-      await sp.remove(keyNavBarMaterial);
+      await sp.remove(keyGlassRefraction);
+      await sp.remove(keyGlassTransparency);
+      await sp.remove(legacyKeyNavBarMaterial);
       await sp.remove(keyDockAutoCollapse);
       await sp.remove(keyShowDockLabels);
     } catch (_) {}
+  }
+
+  /// 解析折射 / 透明度（含老用户平滑迁移）。
+  ///
+  /// 新键只要存在任意一个就按新键走（缺的那个吃默认值）；两个都不存在时才
+  /// 看旧的三档材质键：
+  /// * `frosted` → 折射 0（没有透镜带）、透明度 0.35（比默认略厚一点）；
+  /// * `solid` → 折射 0、透明度 0.05（几乎不透，等价于过去的实色面）；
+  /// * `liquid` 且 `skin.glass == false`（以前点过关掉「折射与色散」）→
+  ///   折射 0、透明度 0.40（保留默认通透度，但不折射）；
+  /// * 其他（全新安装 / 认不出的值）→ 默认 `(0.60, 0.40)`。
+  static (double, double) _resolveGlass(SharedPreferences sp) {
+    final double? refraction = sp.getDouble(keyGlassRefraction);
+    final double? transparency = sp.getDouble(keyGlassTransparency);
+    if (refraction != null || transparency != null) {
+      return (
+        (refraction ?? kDefaultGlassRefraction).clamp(0.0, 1.0).toDouble(),
+        (transparency ?? kDefaultGlassTransparency)
+            .clamp(0.0, 1.0)
+            .toDouble(),
+      );
+    }
+    final String? legacy = sp.getString(legacyKeyNavBarMaterial);
+    if (legacy == 'frosted') return (0.0, 0.35);
+    if (legacy == 'solid') return (0.0, 0.05);
+    if (legacy == 'liquid' && (sp.getBool(_kGlass) ?? true) == false) {
+      return (0.0, 0.40);
+    }
+    return (kDefaultGlassRefraction, kDefaultGlassTransparency);
   }
 
   /// 旧值（倍率 1.0）迁移成绝对值（0.7）。只认一次：> 上限的就是老口径。

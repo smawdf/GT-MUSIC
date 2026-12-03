@@ -266,4 +266,113 @@ void main() {
       expect(kNavGlassDark.frostWeight, 0.5);
     });
   });
+
+  group('navGlass() 按折射 / 透明度派生（Issue #7）', () {
+    Future<LiquidGlassSettings> derive(
+      WidgetTester tester, {
+      double? refraction,
+      double? transparency,
+      bool dark = false,
+      bool highContrast = false,
+    }) async {
+      late LiquidGlassSettings out;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(highContrast: highContrast),
+            child: Builder(
+              builder: (context) {
+                out = navGlass(
+                  context,
+                  dark: dark,
+                  refraction: refraction,
+                  transparency: transparency,
+                );
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        ),
+      );
+      return out;
+    }
+
+    testWidgets('默认 0.60 / 0.40：厚度 32.4、n 1.312、透明度居中', (tester) async {
+      final s = await derive(tester);
+      expect(s.thickness, closeTo(32.4, 1e-9));
+      expect(s.refractiveIndex, closeTo(1.312, 1e-9));
+      expect(s.chromaticAberration, closeTo(0.0108, 1e-9));
+      expect(s.fresnelStrength, closeTo(0.192, 1e-9));
+      expect(s.lightIntensity, closeTo(0.192, 1e-9));
+      expect(s.edgeAbsorption, closeTo(0.048, 1e-9));
+      expect(s.frostOpacity, closeTo(0.60, 1e-9)); // 0.90 → 0.15
+      expect(s.glassColor.a, closeTo(0.528, 1e-9)); // 0.80 → 0.12
+    });
+
+    testWidgets('折射 0：没有透镜、没有色散', (tester) async {
+      final s = await derive(tester, refraction: 0.0);
+      expect(s.thickness, 0.0);
+      expect(s.refractiveIndex, 1.0);
+      expect(s.chromaticAberration, 0.0);
+      expect(s.fresnelStrength, closeTo(0.06, 1e-9));
+      expect(s.lightIntensity, closeTo(0.06, 1e-9));
+      expect(s.edgeAbsorption, 0.0);
+    });
+
+    testWidgets('折射 1：最厚的透镜与色散', (tester) async {
+      final s = await derive(tester, refraction: 1.0);
+      expect(s.thickness, closeTo(54.0, 1e-9));
+      expect(s.refractiveIndex, closeTo(1.52, 1e-9));
+      expect(s.chromaticAberration, closeTo(0.018, 1e-9));
+      expect(s.fresnelStrength, closeTo(0.28, 1e-9));
+      expect(s.lightIntensity, closeTo(0.28, 1e-9));
+      expect(s.edgeAbsorption, closeTo(0.08, 1e-9));
+    });
+
+    testWidgets('透明度 0：雾面最厚实；透明度 1：最清透', (tester) async {
+      final opaque = await derive(tester, transparency: 0.0);
+      expect(opaque.frostOpacity, closeTo(0.90, 1e-9));
+      expect(opaque.glassColor.a, closeTo(0.80, 1e-9));
+
+      final clear = await derive(tester, transparency: 1.0);
+      expect(clear.frostOpacity, closeTo(0.15, 1e-9));
+      expect(clear.glassColor.a, closeTo(0.12, 1e-9));
+
+      // 深色还要联动 bodyShade：只改霜化/容器色会被 adaptive 体色盖住。
+      final darkOpaque = await derive(tester, dark: true, transparency: 0.0);
+      expect(darkOpaque.frostOpacity, closeTo(0.94, 1e-9));
+      expect(darkOpaque.glassColor.a, closeTo(0.42, 1e-9));
+      expect(darkOpaque.bodyShade, closeTo(0.44, 1e-9));
+
+      final darkClear = await derive(tester, dark: true, transparency: 1.0);
+      expect(darkClear.frostOpacity, closeTo(0.18, 1e-9));
+      expect(darkClear.glassColor.a, closeTo(0.06, 1e-9));
+      expect(darkClear.bodyShade, closeTo(0.10, 1e-9));
+    });
+
+    testWidgets('高对比度：无论参数如何都退实心配方', (tester) async {
+      final s = await derive(
+        tester,
+        refraction: 1.0,
+        transparency: 0.0,
+        highContrast: true,
+      );
+      expect(s.thickness, 0.0);
+      expect(s.blur, 0.0);
+      expect(s.frost, 0.0);
+      expect(s.refractiveIndex, 1.0);
+    });
+
+    test('navGlassPress：折射拉到 0 仍保留按压缩放 / 提亮反馈', () {
+      final flat = kNavGlassLight.copyWith(thickness: 0.0);
+      final pressed = navGlassPress(flat, 0.5);
+      expect(pressed.thickness, 0.0);
+      expect(
+        pressed.glassColor.a,
+        closeTo(kNavGlassLight.glassColor.a + kNavGlassPressOpacity * 0.5, 1e-9),
+      );
+      // 没有按压就不该改任何东西。
+      expect(identical(navGlassPress(flat, 0.0), flat), isTrue);
+    });
+  });
 }

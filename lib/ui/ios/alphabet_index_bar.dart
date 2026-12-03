@@ -9,6 +9,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lpinyin/lpinyin.dart';
 
+import '../../core/meilo_skin.dart';
+
 /// 常量字母表：A–Z + '#'（数字、符号、空串都归到 '#'，排在 Z 之后）。
 const List<String> kAlphabetLetters = <String>[
   'A',
@@ -96,9 +98,10 @@ class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
   void _update(double y, {bool force = false}) {
     // floor 而不是 round：格子按 [slotStart, slotEnd) 划分，round 会让每格
     // 上半格落到前一个字母上，拖到条尾时还会算到 Z 之后的越界值。
-    final index = (y / _slotHeight)
-        .floor()
-        .clamp(0, kAlphabetLetters.length - 1);
+    final index = (y / _slotHeight).floor().clamp(
+      0,
+      kAlphabetLetters.length - 1,
+    );
     final letter = kAlphabetLetters[index];
     if (!widget.availableLetters.contains(letter)) return;
     if (!force && _active == letter) return;
@@ -114,9 +117,12 @@ class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
 
   @override
   Widget build(BuildContext context) {
-    final accent = widget.accent ?? Theme.of(context).colorScheme.primary;
-    final ink = widget.dark ? Colors.white : Colors.black87;
-    final inactive = widget.dark ? Colors.white38 : Colors.black26;
+    // Apple Music 的索引字母是品牌红（可用字母实红，不可用的淡红），
+    // 不再跟随主题强调色走黑白墨色。
+    final accent =
+        widget.accent ?? MeiloSkin.musicBrandAccent(context, override: null);
+    final available = accent;
+    final inactive = accent.withValues(alpha: widget.dark ? 0.34 : 0.28);
 
     // 高度自己说了算：父级 Stack 给多少就用多少。FittedBox 让 27 行字母
     // 在矮屏里等比缩小，而不是把 Column 撑破。
@@ -151,7 +157,7 @@ class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
                       color: _active == letter
                           ? accent
                           : widget.availableLetters.contains(letter)
-                          ? ink
+                          ? available
                           : inactive,
                     ),
                   ),

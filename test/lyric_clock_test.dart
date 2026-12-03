@@ -47,12 +47,18 @@ void main() {
     ),
   );
 
-  /// 当前行的字号是 28，其它行 20（见 lyrics_pane_test 的同款读法）。
+  /// 这一行「是不是当前行」：读整行继承下来的颜色透明度。
+  ///
+  /// 字号已经统一（28sp，换行不重排），所以不能再靠字号判当前行 ——
+  /// 当前行 α=1.0、非当前行按距离压到 0.44 / 0.34…。这里读的是
+  /// `RenderParagraph` 根 span 上的整行颜色（逐字 span 的颜色是扫光中间态，
+  /// 不能拿来判「是不是当前行」）。
   double? sizeOf(WidgetTester tester, String text) => tester
       .renderObject<RenderParagraph>(find.text(text))
       .text
       .style
-      ?.fontSize;
+      ?.color
+      ?.a;
 
   /// 时钟在转，pumpAndSettle 永远等不到静止：一律按帧推进。
   Future<void> settleLoad(WidgetTester tester) async {
@@ -65,12 +71,12 @@ void main() {
       host(position: Duration.zero, playing: true),
     );
     await settleLoad(tester);
-    expect(sizeOf(tester, '甲句'), 28, reason: '起点在第一句');
+    expect(sizeOf(tester, '甲句'), 1.0, reason: '起点在第一句');
 
     // 一条新上报都没有，只有时钟在走：1.7s 已经该到第二句了。
     await tester.pump(const Duration(milliseconds: 1700));
-    expect(sizeOf(tester, '乙句'), 28, reason: '时钟走到 1.6s 之后就该换行');
-    expect(sizeOf(tester, '甲句'), 20);
+    expect(sizeOf(tester, '乙句'), 1.0, reason: '时钟走到 1.6s 之后就该换行');
+    expect(sizeOf(tester, '甲句'), closeTo(0.44, 0.01));
   });
 
   testWidgets('落后一道量化的上报不把时钟拽回去，行号不回退', (tester) async {
@@ -79,14 +85,14 @@ void main() {
     );
     await settleLoad(tester);
     await tester.pump(const Duration(milliseconds: 1700));
-    expect(sizeOf(tester, '乙句'), 28);
+    expect(sizeOf(tester, '乙句'), 1.0);
 
     // 下一条上报是 1.5s（量化滞后 200ms 的典型值）：不许退回到第一句。
     await tester.pumpWidget(
       host(position: const Duration(milliseconds: 1500), playing: true),
     );
     await tester.pump(const Duration(milliseconds: 16));
-    expect(sizeOf(tester, '乙句'), 28, reason: '量化滞后不是 seek，不许回退');
+    expect(sizeOf(tester, '乙句'), 1.0, reason: '量化滞后不是 seek，不许回退');
   });
 
   testWidgets('真 seek 回去要硬对齐：落后超过 260ms 就重排行号', (tester) async {
@@ -95,14 +101,14 @@ void main() {
     );
     await settleLoad(tester);
     await tester.pump(const Duration(milliseconds: 1700));
-    expect(sizeOf(tester, '乙句'), 28);
+    expect(sizeOf(tester, '乙句'), 1.0);
 
     // 用户拖回开头：这一条差了一秒多，属于真跳，必须回退。
     await tester.pumpWidget(
       host(position: const Duration(milliseconds: 200), playing: true),
     );
     await tester.pump(const Duration(milliseconds: 16));
-    expect(sizeOf(tester, '甲句'), 28, reason: 'seek 回去必须跟上');
+    expect(sizeOf(tester, '甲句'), 1.0, reason: 'seek 回去必须跟上');
   });
 
   testWidgets('暂停时时钟不自走：位置不动，行号就不动', (tester) async {
@@ -110,11 +116,11 @@ void main() {
       host(position: Duration.zero, playing: false),
     );
     await settleLoad(tester);
-    expect(sizeOf(tester, '甲句'), 28);
+    expect(sizeOf(tester, '甲句'), 1.0);
 
     await tester.pump(const Duration(seconds: 2));
-    expect(sizeOf(tester, '甲句'), 28, reason: '没在放，歌词不许自己往前爬');
-    expect(sizeOf(tester, '乙句'), 20);
+    expect(sizeOf(tester, '甲句'), 1.0, reason: '没在放，歌词不许自己往前爬');
+    expect(sizeOf(tester, '乙句'), closeTo(0.44, 0.01));
   });
 
   testWidgets('倍速 2.0x：时钟跟着快一倍，歌词不会越听越落后', (tester) async {
@@ -122,11 +128,11 @@ void main() {
       host(position: Duration.zero, playing: true, speed: 2.0),
     );
     await settleLoad(tester);
-    expect(sizeOf(tester, '甲句'), 28);
+    expect(sizeOf(tester, '甲句'), 1.0);
 
     // 墙钟只走了 0.9s，媒体时间已到 1.8s —— 该在第二句上。
     await tester.pump(const Duration(milliseconds: 900));
-    expect(sizeOf(tester, '乙句'), 28, reason: '2.0x 下 0.9s 墙钟 = 1.8s 媒体时间');
+    expect(sizeOf(tester, '乙句'), 1.0, reason: '2.0x 下 0.9s 墙钟 = 1.8s 媒体时间');
   });
 
   testWidgets('扫光走完就停帧，靠边界定时器醒来（幕间不再烧 60fps）', (tester) async {
@@ -134,7 +140,7 @@ void main() {
       host(position: Duration.zero, playing: true),
     );
     await settleLoad(tester);
-    expect(sizeOf(tester, '甲句'), 28);
+    expect(sizeOf(tester, '甲句'), 1.0);
 
     // 两个字 → 700ms 扫光；扫完到第二句（1.6s）之间不该再逐帧推进。
     await tester.pump(const Duration(milliseconds: 900));
@@ -144,6 +150,6 @@ void main() {
 
     // 边界到点必须自己醒来换行：这会儿 Ticker 是停的，只有定时器能把行换过来。
     await tester.pump(const Duration(milliseconds: 800));
-    expect(sizeOf(tester, '乙句'), 28, reason: '边界定时器得把时钟叫醒');
+    expect(sizeOf(tester, '乙句'), 1.0, reason: '边界定时器得把时钟叫醒');
   });
 }

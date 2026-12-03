@@ -10,6 +10,8 @@
 /// `GlassSearchBar` / `GlassToast` / `GlassSwitch` / `GlassDivider`。
 library;
 
+import 'dart:ui' show lerpDouble;
+
 import 'package:flutter/material.dart';
 
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
@@ -148,51 +150,35 @@ const LiquidGlassSettings kGlassTrackDark = LiquidGlassSettings(
 
 /// 【液态玻璃总开关（外观页「液态玻璃」→ `set.hiTrans`）】
 ///
-/// 开 = [navGlass] 走 [kNavGlassLight] / [kNavGlassDark] 的真玻璃（雾面 + 折射带 +
-/// 边高光/菲涅尔 + 色散与投影）；
-/// 关 = 退到 [solidGlass] 的实心雾面，不做折射、不模糊，只剩一层半透明底色
-/// —— 省掉 shader 与整屏拷贝，老机器/省电模式用。
+/// 掌的是**播放页滑槽**（[trackGlass]）这一层：开 = 真玻璃配方，关 = 退到
+/// 实心雾面，不做折射、不模糊，省掉 shader 与整屏拷贝，老机器/省电模式用。
 ///
-/// 由 `lib/main.dart`（:524 / :1084）用 `AppState.hiTransGlass` 覆写（外观页写回它），
+/// 底栏 / 迷你条**不再受它影响**：取消磨砂与纯色之后，那两块永远走
+/// [navGlass] 的液态玻璃，厚度与通透度只由 [kGlassRefraction] /
+/// [kGlassTransparency] 决定。老用户以前点过「经典极简纯色」把这一项关掉，
+/// 也不该在升级后得到一块没有玻璃的底栏。
+///
+/// 由 `lib/main.dart` 用 `AppState.hiTransGlass` 覆写（外观页写回它），
 /// 所以**这个值在运行期会变**，取值必须现读、不能缓存到 const 里。
 bool kGlassHiTrans = true;
 
-/// 底部导航栏与迷你播放条的材质模式。
+/// 液态玻璃的两个连续可调参数（外观页「折射强度 / 透明度」）。
 ///
-/// - [liquid]：真液态玻璃（折射 shader + 边高光 + 全屏采样，视觉最通透、GPU 开销较高）；
-/// - [frosted]：轻磨砂（轻量 BackdropFilter 模糊 + 半透明雾面 + 发丝描边，无折射 shader /
-///   无全屏采样，显著降低 GPU 与电量开销）；
-/// - [solid]：纯色省电（零模糊、零离屏层，老机型最流畅）。
-enum NavBarMaterial {
-  liquid('liquid', '液态玻璃'),
-  frosted('frosted', '轻磨砂'),
-  solid('solid', '纯色省电');
+/// 取代了原来的三档材质（液态玻璃 / 轻磨砂 / 纯色省电）：磨砂与纯色不再是
+/// 独立材质，而是这套参数的两个端点 ——
+/// - 折射拉到 0 = 没有透镜与色散（等价于过去的「轻磨砂」或更轻）；
+/// - 透明度拉到 0 = 雾面最厚实（接近过去的「纯色」观感）。
+///
+/// 两个都是运行期可变量（外观页 / 恢复备份会改它们），材质层同步读取，
+/// 不能缓存进 const。
+const double kDefaultGlassRefraction = 0.60;
+const double kDefaultGlassTransparency = 0.40;
 
-  const NavBarMaterial(this.id, this.label);
-  final String id;
-  final String label;
+/// 折射强度 `0.0 ~ 1.0`：越大折射越强，0 为无折射 / 无色散。
+double kGlassRefraction = kDefaultGlassRefraction;
 
-  static NavBarMaterial fromId(String? raw) {
-    for (final m in values) {
-      if (m.id == raw) return m;
-    }
-    return NavBarMaterial.liquid;
-  }
-}
-
-/// 底栏 / 迷你条的材质档（`skin.nav_bar_material` → 外观页）。
-///
-/// 默认 [NavBarMaterial.liquid]：与引入这项设置之前的行为**逐像素一致**，
-/// 老用户与所有既有玻璃测试都不受影响。
-///
-/// 与 [kGlassHiTrans] 的分工：那个是「液态玻璃总开关」，管的是**还要不要玻璃**
-/// —— 关掉之后 `navGlassShell` 直接给零模糊的纯色面（见
-/// `lib/core/nav_glass_shell.dart` 的快路径），连库组件都不挂；这里的三档是
-/// **材质档**，决定走哪条渲染路径：[frosted] 只付一次轻量 BackdropFilter 模糊，
-/// [solid] 与 [liquid] 之外的两档一律不进 `GlassContainer`。
-///
-/// 同样是运行期可变量（外观页 / 恢复备份会改它），不能缓存进 const。
-NavBarMaterial kNavBarMaterial = NavBarMaterial.liquid;
+/// 透明度 `0.0 ~ 1.0`：越大越清透、越小越厚实。
+double kGlassTransparency = kDefaultGlassTransparency;
 
 const LiquidGlassSettings _kSolidLight = LiquidGlassSettings(
   // 中性纯白半透：不再带暖米纸色（0xE6F7F4F1），换主题时纯色面不会偏黄。
@@ -237,22 +223,76 @@ LiquidGlassSettings solidGlass(BuildContext context, {bool? dark}) {
   return isDark ? _kSolidDark : _kSolidLight;
 }
 
-/// 底栏 / 迷你条 / 搜索圆钮的材质入口：高透开着就用 [kNavGlassLight] /
-/// [kNavGlassDark]（整块由组件参数表达），关掉或系统降低透明度时退实心配方
-/// [solidGlass]。
+/// 底栏 / 迷你条 / 搜索圆钮的材质入口：以 [kNavGlassLight] / [kNavGlassDark]
+/// 为基线，按 [refraction]（折射强度）与 [transparency]（透明度）两个连续
+/// 参数现算一份 [LiquidGlassSettings]。
+///
+/// 系统无障碍「高对比度」下仍返回实心配方 [solidGlass] 保底 —— 那是一种
+/// 不以观感为优先的系统偏好，「更透的玻璃」只会让文字更难读。
 ///
 /// 历史坑（保留在这里，别再走回去）：2026-10 之前颜色是**手绘**的四层叠出来的
 /// —— `GlassFillLayer` 的 luminosity 叠色 + 内阴影 multiply/screen + 边高光 plus
 /// + 外包投影。那四层每帧重开 saveLayer、形变期 27–36ms/帧，而且一旦把 tint
 /// 直接交给玻璃就会「白上叠白」变成奶白板。叠色层已随材质一起删掉，体身色现在
 /// 只由 `glassColor` + `frost` 云承担（bodyMode 用库默认 adaptive）。
-LiquidGlassSettings navGlass(BuildContext context, {bool? dark}) {
+LiquidGlassSettings navGlass(
+  BuildContext context, {
+  bool? dark,
+  double? refraction,
+  double? transparency,
+}) {
   final isDark = dark ?? (Theme.of(context).brightness == Brightness.dark);
-  // 高透关掉 / 系统降低透明度时是实心配方，没有玻璃面可叠，别动它。
-  if (!kGlassHiTrans || (MediaQuery.maybeOf(context)?.highContrast ?? false)) {
+  // 系统「降低透明度 / 高对比度」时是实心配方，没有玻璃面可叠，别动它。
+  if (MediaQuery.maybeOf(context)?.highContrast ?? false) {
     return solidGlass(context, dark: dark);
   }
-  return isDark ? kNavGlassDark : kNavGlassLight;
+  final double r = (refraction ?? kGlassRefraction).clamp(0.0, 1.0).toDouble();
+  final double t = (transparency ?? kGlassTransparency)
+      .clamp(0.0, 1.0)
+      .toDouble();
+
+  // ── 折射：厚度、折射率、菲涅尔/边高光、色散全部线性跟随 r ─────────────
+  //
+  // r = 0 时 thickness 也归零：库的透镜带宽度就是 thickness，清零等于把
+  // 折射与色散整条管线关掉（`navGlassPress` 会为它保留按压的亮度反馈）。
+  // 低折射（< 5%）跳过 RGB 三通道采样：那点色散肉眼看不见，却要多采两次背景。
+  final double thickness = 54.0 * r;
+  final double refractiveIndex = 1.0 + 0.52 * r;
+  final double chromaticAberration = r < 0.05 ? 0.0 : 0.018 * r;
+  final double fresnelStrength = isDark
+      ? lerpDouble(0.05, 0.24, r)!
+      : lerpDouble(0.06, 0.28, r)!;
+  final double lightIntensity = isDark
+      ? lerpDouble(0.05, 0.25, r)!
+      : lerpDouble(0.06, 0.28, r)!;
+  final double edgeAbsorption = 0.08 * r;
+
+  final base = isDark ? kNavGlassDark : kNavGlassLight;
+
+  // ── 透明度：必须同时动 frostOpacity + glassColor.a（+ 深色 bodyShade）──
+  //
+  // bodyMode 是库默认的 `GlassBodyMode.adaptive`：它只认 glassColor 的 α 与
+  // frost 云。只改 frostOpacity 会被容器底色盖住、只改 glassColor.a 又会被
+  // 霜化云盖住 —— 三者一起走，肉眼才看得出「从厚实到清透」的连续变化。
+  final double frostOpacity = isDark
+      ? lerpDouble(0.94, 0.18, t)!
+      : lerpDouble(0.90, 0.15, t)!;
+  final double glassAlpha = isDark
+      ? lerpDouble(0.42, 0.06, t)!
+      : lerpDouble(0.80, 0.12, t)!;
+  final double bodyShade = isDark ? lerpDouble(0.44, 0.10, t)! : base.bodyShade;
+
+  return base.copyWith(
+    glassColor: Colors.white.withValues(alpha: glassAlpha),
+    frostOpacity: frostOpacity,
+    bodyShade: bodyShade,
+    thickness: thickness,
+    refractiveIndex: refractiveIndex,
+    chromaticAberration: chromaticAberration,
+    fresnelStrength: fresnelStrength,
+    lightIntensity: lightIntensity,
+    edgeAbsorption: edgeAbsorption,
+  );
 }
 
 /// 导航玻璃配方的来历。
@@ -385,11 +425,15 @@ const LiquidGlassSettings kNavGlassDark = LiquidGlassSettings(
 /// 数值刻意轻 —— 底栏是常年挂着的控件，按一下整条跳到另一档会像加载态。
 LiquidGlassSettings navGlassPress(LiquidGlassSettings base, double press) {
   final p = press.clamp(0.0, 1.0);
-  // 实心配方（液态玻璃关掉 / 系统「降低透明度」）没有玻璃面可以通电，原样返回。
-  if (p <= 0 || base.thickness <= 0) return base;
+  if (p <= 0) return base;
   final alpha = (base.glassColor.a + kNavGlassPressOpacity * p)
       .clamp(0.0, 1.0)
       .toDouble();
+  // 折射拉到 0%（thickness 归零）时没有折射带可以通电 —— 但仍要留一点
+  // 玻璃亮度反馈：整块面按进度提亮，看起来是「按住了」而不是「没反应」。
+  if (base.thickness <= 0) {
+    return base.copyWith(glassColor: base.glassColor.withValues(alpha: alpha));
+  }
   return base.copyWith(
     // 最稳的一条：整块面按进度变厚（轻量档里唯一看得见的就是它）。
     glassColor: base.glassColor.withValues(alpha: alpha),

@@ -164,9 +164,17 @@ class ArtistDetail {
 ArtistAlbum? pickLatestRelease(List<ArtistAlbum> albums) {
   if (albums.isEmpty) return null;
   ArtistAlbum? best;
+  String bestDate = '';
   for (final album in albums) {
-    if (album.date.isEmpty) continue;
-    if (best == null || album.date.compareTo(best.date) > 0) best = album;
+    // 各家日期分隔符不一样（QQ 是 `YYYY-MM-DD`，网易云 / 酷狗 / 酷我是
+    // `YYYY.MM.DD`）：不归一就变成字面量比较，`2026-10-01` 会永远输给
+    // `2025.12.31`（'-' < '.'），「最新发布」反而挑到旧专辑。
+    final date = normalizeReleaseDate(album.date);
+    if (date.isEmpty) continue;
+    if (best == null || date.compareTo(bestDate) > 0) {
+      best = album;
+      bestDate = date;
+    }
   }
   return best ?? albums.first;
 }
@@ -196,10 +204,10 @@ class ArtistDetailService {
     this.sortedSongsFetcher,
     this.artistFinder,
     this.preferredSources,
-  })  : _client =
-            client ??
-            (HttpClient()..connectionTimeout = const Duration(seconds: 8)),
-        _ownsClient = client == null;
+  }) : _client =
+           client ??
+           (HttpClient()..connectionTimeout = const Duration(seconds: 8)),
+       _ownsClient = client == null;
 
   final HttpClient _client;
 
@@ -210,6 +218,7 @@ class ArtistDetailService {
   void dispose() {
     if (_ownsClient) _client.close(force: true);
   }
+
   final Future<List<MusicSong>> Function(MusicPlaylist playlist)? songFetcher;
 
   /// 「加载更多」的取数（测试注入用）。生产走 [MusicFeed.songsPage]。
@@ -226,13 +235,12 @@ class ArtistDetailService {
   similarFetcher;
 
   /// 可切换到的平台（按展示顺序）。咪咕没有匿名歌手检索口，不在其中。
-  static const List<MusicSearchSource> switchableSources =
-      <MusicSearchSource>[
-        MusicSearchSource.netease,
-        MusicSearchSource.qq,
-        MusicSearchSource.kugou,
-        MusicSearchSource.kuwo,
-      ];
+  static const List<MusicSearchSource> switchableSources = <MusicSearchSource>[
+    MusicSearchSource.netease,
+    MusicSearchSource.qq,
+    MusicSearchSource.kugou,
+    MusicSearchSource.kuwo,
+  ];
 
   /// 按排序口径取曲目的注入口（测试 / 宿主自定义源）。
   final Future<List<MusicSong>> Function(
@@ -243,10 +251,7 @@ class ArtistDetailService {
   sortedSongsFetcher;
 
   /// 跨平台找人的注入口（测试 / 宿主自定义源）。
-  final Future<MusicSearchRow?> Function(
-    String name,
-    MusicSearchSource target,
-  )?
+  final Future<MusicSearchRow?> Function(String name, MusicSearchSource target)?
   artistFinder;
 
   /// 按名字兜底找歌手时的用户首选平台顺序（来自首页账号排序）；为空时按
@@ -279,12 +284,12 @@ class ArtistDetailService {
   /// HttpClient 的测试因此也能在同一条真实分页链路上断言请求参数。
   /// 调用方（[MusicFeed.songsPage]）不会替它调 close，连接寿命归本服务。
   MusicClient _clientFor(MusicPlatform platform) => switch (platform) {
-        MusicPlatform.netease => HttpMusicClient(client: _client),
-        MusicPlatform.qq => QqMusicClient(client: _client),
-        MusicPlatform.kugou => KugouMusicClient(client: _client),
-        MusicPlatform.kuwo => KuwoMusicClient(client: _client),
-        MusicPlatform.migu => MiguMusicClient(client: _client),
-      };
+    MusicPlatform.netease => HttpMusicClient(client: _client),
+    MusicPlatform.qq => QqMusicClient(client: _client),
+    MusicPlatform.kugou => KugouMusicClient(client: _client),
+    MusicPlatform.kuwo => KuwoMusicClient(client: _client),
+    MusicPlatform.migu => MiguMusicClient(client: _client),
+  };
 
   /// 按 [sort] 取一页歌手曲目。热门口径与 [more] 完全一致。
   ///
@@ -439,7 +444,9 @@ class ArtistDetailService {
               ? ''
               : qqAlbumCover(_str(m['albumMid'])),
           trackCount: 0,
-          date: _str(m['publishDate']),
+          // QQ 的 publishDate 是 `YYYY-MM-DD`：与其它平台的 `YYYY.MM.DD`
+          // 统一后再参与「最新发布」比较与展示。
+          date: normalizeReleaseDate(_str(m['publishDate'])),
         ),
   ];
 
@@ -495,7 +502,9 @@ class ArtistDetailService {
 
   Future<ArtistDetail?> _tryLoadDirect(MusicSearchRow row) {
     if (row.source == MusicSearchSource.qq) {
-      return row.mid.isNotEmpty ? _qq(row.mid, row) : Future<ArtistDetail?>.value(null);
+      return row.mid.isNotEmpty
+          ? _qq(row.mid, row)
+          : Future<ArtistDetail?>.value(null);
     }
     final id = row.id.trim();
     if (_isSyntheticId(id) || !_isNumericId(id)) {
@@ -505,8 +514,8 @@ class ArtistDetailService {
       MusicSearchSource.netease => _netease(id, row),
       MusicSearchSource.kugou => _kugou(id, row),
       MusicSearchSource.kuwo => _kuwo(id, row),
-      MusicSearchSource.qq || MusicSearchSource.migu =>
-        Future<ArtistDetail?>.value(null),
+      MusicSearchSource.qq ||
+      MusicSearchSource.migu => Future<ArtistDetail?>.value(null),
     };
   }
 
@@ -631,9 +640,7 @@ class ArtistDetailService {
         );
         final data = _map(d['data']);
         final singer = _map(data?['singer']);
-        final items = _list(
-          singer?['itemlist'] ?? data?['itemlist'],
-        );
+        final items = _list(singer?['itemlist'] ?? data?['itemlist']);
         Object? chosen;
         for (final item in items) {
           final m = _map(item);
@@ -785,8 +792,7 @@ class ArtistDetailService {
       }
     }
     var id = '';
-    if (profile.source == MusicSearchSource.netease &&
-        profile.id.isNotEmpty) {
+    if (profile.source == MusicSearchSource.netease && profile.id.isNotEmpty) {
       id = profile.id;
     } else {
       try {

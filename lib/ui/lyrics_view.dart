@@ -3,12 +3,12 @@ import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart'
-    show RenderAbstractViewport, RenderBox, ScrollCacheExtent;
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, HapticFeedback;
 
+import '../active_lyric_controller.dart';
 import '../core/am_layout.dart';
 import '../core/anim_scope.dart';
 import '../core/lyric_style.dart';
@@ -16,6 +16,7 @@ import '../core/motion.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../lyric_fallback.dart';
+import '../lyric_script.dart';
 import '../music_lyrics.dart';
 import '../music_netease.dart';
 import '../music_qq.dart';
@@ -23,12 +24,47 @@ import '../music_platform.dart';
 import 'interlude_dots.dart';
 import 'toast.dart';
 
-/// 逐字微浮的峰值位移（dp，负数=向上）：一个字唱到一半时抬得最高。
+// `cleanBiliTitle` 的老家搬到了 `active_lyric_controller.dart`（查询参数由
+// 控制器统一构造），这里原样转出去：老调用方的
+// `import 'lyrics_view.dart' show cleanBiliTitle;` 不必改。
+export '../active_lyric_controller.dart' show cleanBiliTitle;
+
+/// 逐字微浮的峰值位移（dp，负数=向上）。
+///
+/// **已废弃**：整行上下抽动会让每一句换行时「先沉一下再弹回来」，长句还会
+/// 重新折行（Issue #2）。现在的层次完全交给行级 `AnimatedScale` + 透明度 +
+/// 景深模糊，文字本身稳如磐石。常量留着只是因为老的分享卡/截图脚本还在引用。
+@Deprecated('歌词不再做整行微浮，改用 AnimatedScale；见 Issue #2')
 const double kLyricGlyphLiftPeak = -2.0;
 
-/// 唱完之后柔和回落的常驻位移（dp）：字亮满之后不是「弹回原点」，而是轻轻
-/// 停在比基准高一点点的地方 —— 弹回去会把刚点亮的那一下顶成抖动。
+/// 唱完之后柔和回落的常驻位移（dp）。**已废弃**，见 [kLyricGlyphLiftPeak]。
+@Deprecated('歌词不再做整行微浮，改用 AnimatedScale；见 Issue #2')
 const double kLyricGlyphLiftRest = -0.8;
+
+/// 行高里为微浮预留的余量（dp）。**已废弃**：没有位移就不需要预留。
+@Deprecated('歌词不再做整行微浮，改用 AnimatedScale；见 Issue #2')
+const double kLyricGlyphLiftReserve = 3.0;
+
+/// 当前行的「逐字扫光」标记 key（单测用来确认当前行真的走了逐字路径）。
+///
+/// 名字里带 `lift` 是历史包袱：它曾经挂在一层 `Transform.translate` 上做整行
+/// 微浮。现在位移已经彻底删掉，key 只挂在一个零位移的 [KeyedSubtree] 上，
+/// 既保住老单测的定位，又保证屏幕上没有任何上下抽动。
+const Key kLyricGlyphLiftKey = ValueKey('lyric-glyph-lift');
+
+/// 非当前行的缩放：层次靠 GPU 的 `AnimatedScale` 承载，不改字号、不改行高。
+///
+/// 为什么不是「当前行 28sp、其余 20sp」：字号一变，长句的折行位置跟着变、
+/// 行高跟着变，`ListView` 每一项的高度全都要重排 —— 换一句就抖一下，这正是
+/// Issue #2 里用户看到的「歌词跳动」。
+const double kLyricInactiveScale = 0.94;
+
+/// 换行时邻行「跟上」用的曲线：无过冲的临界阻尼近似。
+///
+/// 旧的 `Curves.easeOutBack` 会先冲过头再弹回来，配上 1.4~8.4dp 的起始错位，
+/// 看起来就是「每次换行整片字往下沉一下」。`Cubic(0.22, 1.0, 0.36, 1.0)` 的
+/// 两个控制点都贴着终值，全程单调、无回弹。
+const Curve kLyricCascadeCurve = Cubic(0.22, 1.0, 0.36, 1.0);
 
 /// 点某一行寻址时，那一行圆角高光的透明度。
 ///
@@ -45,51 +81,14 @@ double lyricTapHighlightAlpha(
   return peak * (1.0 - t);
 }
 
-/// 行高里为微浮预留的余量（dp）。
-///
-/// 上浮是**画**上去的，布局盒子没变：不预留这一段，[ClipRect] 会把字顶削掉
-/// 一两个像素（中文字顶最明显，看着像被裁了头）。
-const double kLyricGlyphLiftReserve = 3.0;
-
-/// 当前行微浮层的 key（单测读位移用；线上渲染不依赖它）。
-const Key kLyricGlyphLiftKey = ValueKey('lyric-glyph-lift');
-
-/// 把 B 站视频标题洗成可用于歌词搜索 / 换源检索的歌名。
-///
-/// 搜索结果常见「【Hi-Res】《晴天》现场版 MV」「【4K】｜《晴天》- 周杰伦」这类
-/// 前缀，直接拿去查词或换源会被 UP 主名和画质标签污染。规则与迷你条共用：
-/// 先剥方括号，再优先取书名号里的歌名；没有书名号时取竖线前的第一段。
-String cleanBiliTitle(String raw) {
-  var t = raw.replaceAll(RegExp(r'【[^】]*】'), ' ');
-  final book = RegExp(r'《([^》]+)》').firstMatch(t);
-  if (book != null) return book.group(1)!.trim();
-  t = t.split(RegExp(r'[|｜]')).first;
-  t = t.replaceAll(RegExp(r'[“”‘’”’]'), ' ');
-  return t.trim();
-}
-
-/// 一个字在 [lit]（0–1 的唱亮进度）时应抬多高（dp，负数=向上）。
-///
-/// 分段**连续**的函数，不是「抬起来再硬弹回去」：
-/// * `lit <= 0`：还没唱到，不动；
-/// * `0 < lit <= 0.5`：正弦抬升，两端切线为 0，起步和到顶都不「顿」；
-/// * `0.5 < lit < 1`：从峰值柔和回落到 [kLyricGlyphLiftRest]；
-/// * `lit >= 1`：停在回落值（与上一段在 `lit == 1` 处接得上，没有跳变）。
-double lyricGlyphLift(double lit) {
-  if (!lit.isFinite || lit <= 0) return 0;
-  if (lit >= 1) return kLyricGlyphLiftRest;
-  if (lit <= 0.5) return kLyricGlyphLiftPeak * math.sin(math.pi * lit);
-  final u = (lit - 0.5) * 2;
-  final ease = u * u * (3 - 2 * u); // smoothstep
-  return kLyricGlyphLiftPeak +
-      (kLyricGlyphLiftRest - kLyricGlyphLiftPeak) * ease;
-}
-
 /// 换行时第 [distance] 行（相对当前行的有符号距离）延迟多少毫秒再跟上。
 ///
-/// 苹果歌词区换行是「波」而不是硬切：当前行先亮，邻行按距离依次轻轻错位
+/// 苹果歌词区换行是「波」而不是硬切：当前行先亮，邻行按距离依次轻轻缩放
 /// 跟随，最多 6 行（再远已经在视口外，白给动画）。reduced motion 时恒为 0，
-/// 布局零位移，pumpAndSettle 干净结束。
+/// 直接落到终态，pumpAndSettle 干净结束。
+///
+/// 注意：这里只影响**缩放/透明度的相位**，不影响任何行高与位置 —— 所以
+/// 「延迟」不会让文字挪位（Issue #2 的跳动就是从「延迟 + 垂直位移」来的）。
 int lyricCascadeDelayMs(int distance, {bool reduced = false}) {
   if (reduced) return 0;
   return distance.abs().clamp(0, 6) * 35;
@@ -133,16 +132,37 @@ List<Shadow>? lyricGlyphGlow(double lit, Color ink, {required bool dark}) {
   ];
 }
 
+/// [LyricsPane] 的静默定位句柄。
+///
+/// 用途：播放页从封面切回歌词时，列表可能已经因为「用户滚走 / 视口变化」
+/// 停在别处；如果等第一帧再 `animateTo`，用户会看到一段从错误位置滑回来的
+/// 动画。拿这个句柄在**切回之前**调 [snapToCurrent]：无动画、静默把当前行
+/// 放回焦点位置，切回来时它已经在正确的地方。
+class LyricsPaneHandle {
+  _LyricsPaneState? _state;
+
+  /// 立刻（无动画）把当前行居中到焦点位置。没有挂载时是空操作。
+  void snapToCurrent() => _state?._silentCenterToCurrent();
+
+  void _attach(_LyricsPaneState state) => _state = state;
+
+  void _detach(_LyricsPaneState state) {
+    if (identical(_state, state)) _state = null;
+  }
+}
+
 /// 播放页那方块里的歌词视图（点封面切进来的那一格）。
 ///
 /// 尺寸适配任意视口（360dp 的机器上是 308×308，全屏模式下铺满）：
-/// 当前行大字（28sp Bold）、其余行小字（20sp w500）、译文（18sp w500）、
+/// **所有行统一 28sp / w600**（不再当前行大字、其余行小字：字号一变长句就
+/// 重新折行、行高就变，换一句抖一下 —— Issue #2），层次交给行级
+/// `AnimatedScale`（当前行 1.0、其余 0.94）+ 透明度 + 景深模糊；译文 18sp。
 /// 随播放进度自动居中。
 ///
 /// 取词逻辑：
-/// - 听书 rid 无 wy:/qq:/kg: 音乐前缀，直接判定为有声书，不联网，落「暂无歌词」空态。
-/// - 网易云音乐按 id 取词；
-/// - 非网易云音乐（QQ / 酷狗）在有标题时通过 [findLyrics] 兜底链（Kugou/lrclib）查词。
+/// - 传了 [controller] 时**完全消费它的快照**（同一份 Lrc、同一份繁简、
+///   同一份偏移、同一个 activeIndex），自己不再联网；
+/// - 否则维持老链路：网易云按 id 取词，其余走 [findLyrics] 兜底链。
 class LyricsPane extends StatefulWidget {
   const LyricsPane({
     super.key,
@@ -176,7 +196,27 @@ class LyricsPane extends StatefulWidget {
     this.onSeek,
     this.onLine,
     this.onLinesLoaded,
+    this.controller,
+    this.simplified = true,
+    this.visible = true,
+    this.handle,
   });
+
+  /// 全局共享的歌词控制器。传了它就不再自己取词，见类注释。
+  final ActiveLyricController? controller;
+
+  /// 繁体歌词自动转简体（只在没有 [controller] 的老链路里生效；
+  /// 有控制器时繁简由控制器的 `simplified` 决定）。
+  final bool simplified;
+
+  /// 这一格当前是否可见。
+  ///
+  /// 由 `false` 变 `true`（例如从封面切回歌词）时，会在下一帧**无动画**把
+  /// 当前行静默放回焦点位置，避免用户看到一个从旧位置滑回来的动画。
+  final bool visible;
+
+  /// 静默定位句柄，见 [LyricsPaneHandle]。
+  final LyricsPaneHandle? handle;
 
   /// 渐隐带末端在**本视口内**的位置（dp，从歌词视口顶算）—— 取**进度条轨道
   /// 顶**，不是控制区整块的上沿（上游 `AppleMusicPlayer.kt:564` 传的就是
@@ -454,38 +494,56 @@ class _LyricBlurLayerState extends State<_LyricBlurLayer> {
   }
 }
 
-/// 换行时逐行错峰归位的级联层。
+/// 换行时的行级层次层：当前行 1.0、其余行 [kLyricInactiveScale]，按距离错峰。
 ///
-/// [distance] 是这一行相对当前行的有符号距离；延迟由 [lyricCascadeDelayMs]
-/// 给出（reduced motion = 0），起点是一个很小的垂直错位，终点恒为 0 —— 动画
-/// 只在「换行那一下」跑，结束就停在原位，不给 pumpAndSettle 留悬挂帧。
+/// 与旧实现的区别（Issue #2）：
+/// * 不再把整行向下瞬移 `+1.4~8.4dp`、再用 `Curves.easeOutBack` 过冲回弹 ——
+///   那正是「每次换行整片字往下一沉」的来源；
+/// * 只动 `Transform.scale`（纯绘制、不参与布局），所以**行高、折行位置、
+///   滚动目标全程不变**；`TweenAnimationBuilder` 会在目标值变化时从当前值
+///   平滑过渡（不会先跳回起点）；
+/// * 曲线换成无过冲的 [kLyricCascadeCurve]。
 class _LyricsCascadeRow extends StatelessWidget {
   const _LyricsCascadeRow({
-    required this.generation,
     required this.distance,
+    required this.current,
     required this.reduced,
+    required this.alignment,
     required this.child,
   });
 
-  final int generation;
   final int distance;
+  final bool current;
   final bool reduced;
+
+  /// 缩放锚点：跟随这一行的文本对齐方向（居中 / 靠左 / 靠右）。
+  final Alignment alignment;
+
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
+    final scale = current ? 1.0 : kLyricInactiveScale;
+    if (reduced) return child;
     final delay = lyricCascadeDelayMs(distance, reduced: reduced);
-    if (reduced || delay == 0) return child;
-    // 距离越远，起点错开越多；6 行以外已经 clamp，视觉上就是一道轻波。
-    final begin = (distance.abs().clamp(1, 6)) * 1.4;
-    final total = delay + 260;
+    const follow = Duration(milliseconds: 260);
+    final total = follow + Duration(milliseconds: delay);
+    final hold = total.inMicroseconds == 0
+        ? 0.0
+        : delay / total.inMilliseconds;
     return TweenAnimationBuilder<double>(
-      key: ValueKey<int>(generation * 1000 + distance + 6000),
-      duration: Duration(milliseconds: total),
-      curve: const Interval(0.0, 1.0, curve: Curves.easeOutBack),
-      tween: Tween<double>(begin: begin, end: 0),
-      builder: (context, value, child) => Transform.translate(
-        offset: Offset(0, value),
+      // begin == end：首帧直接落在目标上、不播一次「入场」。之后 end 变了，
+      // TweenAnimationBuilder 会从**当前值**接着动（它内部会改写 begin）。
+      tween: Tween<double>(begin: scale, end: scale),
+      duration: total,
+      curve: Interval(
+        hold.clamp(0.0, 0.95),
+        1.0,
+        curve: kLyricCascadeCurve,
+      ),
+      builder: (context, value, child) => Transform.scale(
+        scale: value,
+        alignment: alignment,
         child: child,
       ),
       child: child,
@@ -496,7 +554,6 @@ class _LyricsCascadeRow extends StatelessWidget {
 class _LyricsPaneState extends State<LyricsPane>
     with TickerProviderStateMixin {
   double get _mainSize => AmLayout.lyricMainSize * widget.lyricScale;
-  double get _otherSize => AmLayout.lyricOtherSize * widget.lyricScale;
   double get _transSize => AmLayout.lyricTransSize * widget.lyricScale;
 
   /// 罗马音比译文再小一档，作为柔和的发音副行。
@@ -557,24 +614,41 @@ class _LyricsPaneState extends State<LyricsPane>
 
   _Phase _phase = _Phase.idle;
 
-  /// 源站原样的歌词（未套校正）。[_lrc] 是它按 [LyricsPane.lyricOffsetMs] 平移后的结果。
+  /// 源站原样的歌词（未套校正）。[_lrc] 是它按 [LyricsPane.lyricOffsetMs]
+  /// 平移、按 [LyricsPane.simplified] 转繁简之后的结果。
   Lrc _rawLrc = Lrc.empty;
   Lrc _lrc = Lrc.empty;
 
+  /// 共享控制器（可空）。有它时 [_lrc] / [_index] 完全由快照驱动。
+  ActiveLyricController? _controller;
+
+  /// 上一次应用过快照的内容修订号 / 查询键：只有内容变了才重量行高。
+  int _snapRevision = -1;
+  String _snapQueryKey = '';
+
+  /// 第一帧 build 之前不允许 `setState`（initState 里应用快照会走这条路）。
+  bool _built = false;
+
+  /// [TickerMode.valuesOf] 的缓存：页签被盖住 / 播放页收起时立刻停表。
+  bool _tickerMode = true;
+
   Duration get _offsetShift => Duration(milliseconds: widget.lyricOffsetMs);
 
-  /// 把原样歌词按当前校正量平移进 [_lrc]。
+  /// 把原样歌词按当前繁简与校正量装进 [_lrc]。
+  ///
+  /// 有共享控制器时**什么都不做**：同一份词、同一份繁简、同一份偏移都由
+  /// 控制器算好，这里再算一遍只会两处不一致（Issue #6）。
   void _rebuildLrc() {
+    if (_controller != null) return;
+    final simplified = widget.simplified
+        ? convertLrcToSimplified(_rawLrc)
+        : _rawLrc;
     final shift = _offsetShift;
-    _lrc = shift == Duration.zero ? _rawLrc : _rawLrc.shift(shift);
+    _lrc = shift == Duration.zero ? simplified : simplified.shift(shift);
   }
 
   int _index = -1;
   int _requestedSeq = 0;
-
-  /// 每次换行 bump 一次，作为逐行级联动画的 generation key。
-  /// 只用来让 TweenAnimationBuilder 在换行时重新起一条「从错位归零」的动画。
-  int _cascadeGeneration = 0;
 
   // 测量缓存：避免每帧重复 TextPainter 布局
   double _lastMeasureWidth = -1;
@@ -583,16 +657,16 @@ class _LyricsPaneState extends State<LyricsPane>
   // 字体换族会让同一句话排出不同高度（衬线/等宽的度量与 SF Pro 不同），
   // 所以族名必须进缓存键，否则改字体后行高全部错位一格。
   LyricFont? _lastMeasureFont;
-  List<double> _cachedActiveHeights = const [];
-  List<double> _cachedInactiveHeights = const [];
+  // 所有行统一度量（字号 / 字重 / 行高一致），所以只需要一份高度表 ——
+  // 换行时行高不会变，滚动位置与折行都不会重排（Issue #2 的根因）。
+  List<double> _cachedHeights = const [];
 
   void _invalidateMeasure() {
     _lastMeasureWidth = -1;
     _lastMeasureScale = -1;
     _lastMeasureTracking = -1;
     _lastMeasureFont = null;
-    _cachedActiveHeights = const [];
-    _cachedInactiveHeights = const [];
+    _cachedHeights = const [];
   }
 
   bool _deferredLoad = false;
@@ -632,10 +706,119 @@ class _LyricsPaneState extends State<LyricsPane>
     if (mounted) _load();
   }
 
+  /// 退到后台 / 回到前台。
+  ///
+  /// 退后台立刻停表：不停的话系统仍按 60/120Hz 给帧，屏在后台白烧电；回来时
+  /// 还会攒出一个巨大的 `elapsed` 差值。回前台先按上报位置对齐，再按需起表 ——
+  /// 时钟从「此刻」重新计，不补帧、不跳行。
+  void _onForegroundChanged() {
+    if (!mounted) return;
+    if (!appInForeground.value) {
+      _stopClock();
+      return;
+    }
+    _resync(widget.position);
+    _syncClock();
+  }
+
+  void _attachController(ActiveLyricController? controller) {
+    if (identical(controller, _controller)) return;
+    _controller?.removeListener(_onControllerChanged);
+    _controller = controller;
+    _snapRevision = -1;
+    _snapQueryKey = '';
+    if (controller == null) {
+      if (widget.rid.isNotEmpty) _load();
+      return;
+    }
+    controller.addListener(_onControllerChanged);
+    _applySnapshot(controller.value);
+  }
+
+  void _onControllerChanged() {
+    final controller = _controller;
+    if (controller == null || !mounted) return;
+    _applySnapshot(controller.value);
+  }
+
+  /// 把共享快照落到面板上。
+  ///
+  /// 两条路：
+  /// * 内容变了（换词 / 重新繁简 / 改偏移）→ 重量行高、重置时钟、重报锚点；
+  /// * 只是切行 → 只换下标并居中，不碰任何度量（这正是「不跳动」的关键）。
+  void _applySnapshot(ActiveLyricSnapshot snap) {
+    final contentChanged =
+        snap.revision != _snapRevision || snap.queryKey != _snapQueryKey;
+    if (contentChanged) {
+      _snapRevision = snap.revision;
+      _snapQueryKey = snap.queryKey;
+      _invalidateMeasure();
+      final phase = snap.loading
+          ? _Phase.loading
+          : (snap.lrc.isEmpty
+                ? (snap.failed ? _Phase.failed : _Phase.empty)
+                : _Phase.ready);
+      void apply() {
+        _rawLrc = snap.rawLrc;
+        _lrc = snap.lrc;
+        _phase = phase;
+        _index = snap.activeIndex;
+        _clockBase = snap.position;
+        _lastElapsed = Duration.zero;
+        _tickBase = Duration.zero;
+        _glow.value = snap.position;
+      }
+
+      if (_built) {
+        setState(apply);
+      } else {
+        apply();
+      }
+      if (phase == _Phase.loading) {
+        _armLoadingHint();
+      } else {
+        _cancelLoadingHint();
+      }
+      widget.onLine?.call(_index >= 0 ? _lrc.lines[_index].at : null);
+      _notifyLines();
+      if (phase == _Phase.ready) {
+        _syncClock();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_index >= 0) {
+            _center(_index, animate: false);
+          } else {
+            _restAtHead();
+          }
+        });
+      }
+      return;
+    }
+
+    if (snap.activeIndex != _index) {
+      setState(() => _index = snap.activeIndex);
+      _center(snap.activeIndex);
+      widget.onLine?.call(_index >= 0 ? _lrc.lines[_index].at : null);
+    }
+    if (_phase == _Phase.ready) {
+      _resync(snap.position);
+      _syncClock();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _ticker = createTicker(_onTick);
+    appInForeground.addListener(_onForegroundChanged);
+    widget.handle?._attach(this);
+    _controller = widget.controller;
+    _controller?.addListener(_onControllerChanged);
+    if (_controller != null) {
+      // 共享控制器：一帧都不用等，直接把当前快照铺上屏。
+      _applySnapshot(_controller!.value);
+      return;
+    }
     // 播放页正在从迷你条展开时推迟取词与排版，避免抢占展开动画的 300ms 帧预算；
     // 落地后立即拉取，点进歌词态时仍然早已备好。
     if (playerSheetAnimating.value) {
@@ -650,8 +833,28 @@ class _LyricsPaneState extends State<LyricsPane>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // TickerMode 变化（页签被盖住 / 播放页收起）会走到这里：立刻停表，
+    // 恢复时也不补帧（见 [_syncClock]）。
+    _tickerMode = TickerMode.valuesOf(context).enabled;
+    _syncClock();
+  }
+
+  @override
   void didUpdateWidget(covariant LyricsPane old) {
     super.didUpdateWidget(old);
+    if (!identical(old.handle, widget.handle)) {
+      old.handle?._detach(this);
+      widget.handle?._attach(this);
+    }
+    if (!identical(old.controller, widget.controller)) {
+      _attachController(widget.controller);
+    }
+    if (!old.visible && widget.visible) {
+      // 从封面切回歌词：这一帧先把当前行静默放回焦点，不要滑回来。
+      _silentCenterAfterFrame();
+    }
     if (old.controlsTop != widget.controlsTop) {
       // 视口/控制区高度变了（旋转、分屏），照着新锚点重新落一次。
       if (_phase == _Phase.ready) {
@@ -663,6 +866,11 @@ class _LyricsPaneState extends State<LyricsPane>
       }
     }
     if (old.rid != widget.rid) {
+      if (_controller != null) {
+        // 共享控制器：换歌由它负责重取，这里只等新快照。
+        _invalidateMeasure();
+        return;
+      }
       _load();
       return;
     }
@@ -680,7 +888,13 @@ class _LyricsPaneState extends State<LyricsPane>
       _clockBase = _clockNow;
       _tickBase = _lastElapsed;
     }
-    if (old.lyricOffsetMs != widget.lyricOffsetMs) {
+    if (old.simplified != widget.simplified && _controller == null) {
+      _rebuildLrc();
+      _invalidateMeasure();
+      _index = _lrc.isEmpty ? -1 : _lrc.indexAt(widget.position);
+      _glow.value = _clockBase;
+    }
+    if (old.lyricOffsetMs != widget.lyricOffsetMs && _controller == null) {
       _rebuildLrc();
       _invalidateMeasure();
       _index = _lrc.isEmpty ? -1 : _lrc.indexAt(widget.position);
@@ -700,6 +914,9 @@ class _LyricsPaneState extends State<LyricsPane>
     }
     // 上报只做对齐，连续时间由 Ticker 自己走。顺序不能反：先对齐再起表，
     // 否则起表那一帧用的是暂停前冻结的旧时刻。
+    //
+    // 共享控制器模式下也要对齐：行号由控制器决定（[_applyIndex] 是空操作），
+    // 但「这一句扫到哪个字」仍然按同一份上报走，行内 seek 才不会扫错位置。
     _resync(widget.position);
     _syncClock();
   }
@@ -710,6 +927,10 @@ class _LyricsPaneState extends State<LyricsPane>
       _deferredLoad = false;
       playerSheetAnimating.removeListener(_onSheetAnimDone);
     }
+    widget.handle?._detach(this);
+    _controller?.removeListener(_onControllerChanged);
+    _controller = null;
+    appInForeground.removeListener(_onForegroundChanged);
     _followResume?.cancel();
     _boundary?.cancel();
     _loadingHintTimer?.cancel();
@@ -721,6 +942,33 @@ class _LyricsPaneState extends State<LyricsPane>
     _glow.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  /// 公开句柄入口：静默把当前行放回焦点位置（无动画）。
+  ///
+  /// 会顺带解除「用户手动浏览」的挂起：这是宿主显式要求「回到正在唱的那一句」，
+  /// 不该被上一次拖动留下的 2.5 秒恢复计时器挡住。
+  void _silentCenterToCurrent() {
+    if (!mounted || !_scroll.hasClients) return;
+    _followResume?.cancel();
+    _followResume = null;
+    if (_followSuspended) {
+      _followSuspended = false;
+      if (_built) setState(() {});
+    }
+    if (_index >= 0) {
+      _center(_index, animate: false);
+    } else {
+      _restAtHead();
+    }
+  }
+
+  /// 下一帧再静默居中：`visible` 刚变 true 时这一帧的布局还没落定。
+  void _silentCenterAfterFrame() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _silentCenterToCurrent();
+    });
   }
 
   /// 这一行到什么时候算唱完：有下一行就用下一行的起点，末行按逐字终点或
@@ -810,14 +1058,15 @@ class _LyricsPaneState extends State<LyricsPane>
   }
 
   /// 按给定时间换行。只有行号真的变了才重建 —— 每帧都 setState 会把整页拖死。
+  ///
+  /// 有共享控制器时**不在本地换行**：行号由 `ActiveLyricController` 用同一枚
+  /// 定时器、同一毫秒决定（Issue #6），这里只负责画。
   void _applyIndex(Duration at) {
+    if (_controller != null) return;
     if (_phase != _Phase.ready || _lrc.isEmpty) return;
     final i = _lrc.indexAt(at);
     if (i == _index) return;
-    setState(() {
-      _index = i;
-      _cascadeGeneration++;
-    });
+    setState(() => _index = i);
     _center(i);
     // 「一键对齐」的锚点：换到新的一句报一次，-1 表示还没唱到第一句。
     widget.onLine?.call(i >= 0 ? _lrc.lines[i].at : null);
@@ -840,7 +1089,28 @@ class _LyricsPaneState extends State<LyricsPane>
   /// 做的：rAF 只驱动当前行的字动画，换行交给一枚排在边界上的定时器。这里早先
   /// 是整首歌一直跑 60fps —— 幕间、唱完之后都在重绘同一屏字，白烧帧。
   void _syncClock() {
+    if (!appInForeground.value || !_tickerMode || !widget.visible) {
+      // 后台 / 被盖住 / 不可见：立刻停表。回来时按上报位置重新对齐，
+      // 不补帧、不跳行。
+      _stopClock();
+      return;
+    }
     if (!widget.playing || _phase != _Phase.ready || _lrc.isEmpty) {
+      _stopClock();
+      return;
+    }
+    if (_controller != null) {
+      // 共享控制器：换行不归这里管，只把当前行的扫光时钟跑完就停。
+      if (_clockNow < _sweepEndOf(_index)) {
+        _boundary?.cancel();
+        _boundary = null;
+        if (!_ticker.isActive) {
+          _lastElapsed = Duration.zero;
+          _tickBase = Duration.zero;
+          _ticker.start();
+        }
+        return;
+      }
       _stopClock();
       return;
     }
@@ -918,6 +1188,8 @@ class _LyricsPaneState extends State<LyricsPane>
   }
 
   Future<void> _load() async {
+    // 共享控制器模式：取词归控制器，这里不联网。
+    if (_controller != null) return;
     // 换歌 / 重取：上一条的悬挂状态和落点都不带给新歌。
     _followResume?.cancel();
     _followResume = null;
@@ -1097,23 +1369,20 @@ class _LyricsPaneState extends State<LyricsPane>
 
   Color get _ink => widget.dark ? Colors.white : Colors.black;
 
-  TextStyle _mainStyle(bool cur) => cur
-      ? MeiloType.style(
-          size: _mainSize,
-          weight: FontWeight.w700,
-          lineHeight: _mainSize * 1.34,
-          color: _ink,
-          tracking: widget.tracking,
-          fontFamily: widget.lyricFont.family,
-        )
-      : MeiloType.style(
-          size: _otherSize,
-          weight: FontWeight.w500,
-          lineHeight: _otherSize * 1.6,
-          color: _ink.withValues(alpha: 0.44),
-          tracking: widget.tracking,
-          fontFamily: widget.lyricFont.family,
-        );
+  /// 所有行共用的主样式：**同一档字号、同一档字重、同一档行高**。
+  ///
+  /// 当前行与其它行的区别只落在颜色（由调用方 copyWith）、行级
+  /// [kLyricInactiveScale] 与景深模糊上 —— 字号/字重/行高只要有一项随行变化，
+  /// 长句的折行位置就会跟着变、`ListView` 的行高也要重排，换一句就抖一下
+  /// （Issue #2）。[cur] 只保留在签名里给调用方读，不参与度量。
+  TextStyle _mainStyle(bool cur) => MeiloType.style(
+    size: _mainSize,
+    weight: FontWeight.w600,
+    lineHeight: _mainSize * 1.34,
+    color: _ink,
+    tracking: widget.tracking,
+    fontFamily: widget.lyricFont.family,
+  );
 
   TextStyle _transStyle(bool cur, double dim) => MeiloType.style(
     size: _transSize,
@@ -1138,7 +1407,10 @@ class _LyricsPaneState extends State<LyricsPane>
   ///
   /// 和声是「垫在主唱后面」的声部，摆成一样大就会跟主行抢读秒；缩到 0.68 后
   /// 一行里能同时容下主唱与和声，也还是看得清每个字。
-  double _bgSize(bool cur) => (cur ? _mainSize : _otherSize) * 0.68;
+  ///
+  /// 与主行一样**不随当前行变化**：和声也跟着换行变字号的话，行高会跳，
+  /// 整块歌词就会抽一下。
+  double _bgSize(bool cur) => _mainSize * 0.68;
 
   TextStyle _bgStyle(bool cur, double dim) => MeiloType.style(
     size: _bgSize(cur),
@@ -1194,8 +1466,7 @@ class _LyricsPaneState extends State<LyricsPane>
 
   void _ensureMeasured(double contentWidth) {
     if (_lrc.isEmpty) {
-      _cachedActiveHeights = const [];
-      _cachedInactiveHeights = const [];
+      _cachedHeights = const [];
       return;
     }
     final scale = widget.lyricScale;
@@ -1204,7 +1475,7 @@ class _LyricsPaneState extends State<LyricsPane>
         _lastMeasureScale == scale &&
         _lastMeasureTracking == tracking &&
         _lastMeasureFont == widget.lyricFont &&
-        _cachedActiveHeights.length == _lrc.lines.length) {
+        _cachedHeights.length == _lrc.lines.length) {
       return;
     }
     _lastMeasureWidth = contentWidth;
@@ -1213,18 +1484,17 @@ class _LyricsPaneState extends State<LyricsPane>
     _lastMeasureFont = widget.lyricFont;
 
     final n = _lrc.lines.length;
-    final active = List<double>.filled(n, 0.0);
-    final inactive = List<double>.filled(n, 0.0);
-
+    final heights = List<double>.filled(n, 0.0);
     for (var i = 0; i < n; i++) {
-      final line = _lrc.lines[i];
-      active[i] = _computeLineHeight(line, true, contentWidth);
-      inactive[i] = _computeLineHeight(line, false, contentWidth);
+      heights[i] = _computeLineHeight(_lrc.lines[i], i == _index, contentWidth);
     }
-    _cachedActiveHeights = active;
-    _cachedInactiveHeights = inactive;
+    _cachedHeights = heights;
   }
 
+  /// 一行的高度。**与当前行无关**：字号、字重、行高、上下留白全部统一。
+  ///
+  /// [cur] 只为兼容旧调用点保留，不参与任何度量 —— 这是「换行不重排」的
+  /// 根本保证：同一句话在「当前行」与「非当前行」两种状态下量出来必须一模一样。
   double _computeLineHeight(LyricLine line, bool cur, double contentWidth) {
     // 量高度必须用**这一行真正会用的对齐**：对唱时次声部靠右，折行后的行数与
     // 居中/靠左不同，用错对齐量出来的高度会让列表逐行偏一点。
@@ -1238,7 +1508,7 @@ class _LyricsPaneState extends State<LyricsPane>
       )..layout(maxWidth: contentWidth);
       textHeight = painter.height;
     } else {
-      textHeight = cur ? _mainSize * 1.34 : _otherSize * 1.6;
+      textHeight = _mainSize * 1.34;
     }
 
     // 背景和声：主行正文下方的小字，每一句都要算进去 —— 漏算的话和声会被
@@ -1292,35 +1562,18 @@ class _LyricsPaneState extends State<LyricsPane>
       }
     }
 
-    // 当前行还要给「微浮」留一段余量（见 [kLyricGlyphLiftReserve]）。
-    return textHeight +
-        bgHeight +
-        romaHeight +
-        transHeight +
-        (cur ? 14.0 : 10.0) +
-        (cur ? kLyricGlyphLiftReserve : 0.0);
+    // 上下留白固定 12dp：不再给「微浮」预留余量（没有位移了）。
+    return textHeight + bgHeight + romaHeight + transHeight + 12.0;
   }
 
   double _heightFor(int i) {
     if (i < 0 || i >= _lrc.lines.length) return 0.0;
-    if (i < _cachedActiveHeights.length) {
-      return i == _index ? _cachedActiveHeights[i] : _cachedInactiveHeights[i];
-    }
+    if (i < _cachedHeights.length) return _cachedHeights[i];
     return _computeLineHeight(_lrc.lines[i], i == _index, 0);
   }
 
   /// 首尾各垫的半屏高度：第一行和最后一行也能滚到正中。
   double _pad = 0;
-
-  /// 当前行那一格的 key：落点直接问它的真实排版位置，不走行高累加。
-  final GlobalKey _curKey = GlobalKey(debugLabel: 'lyric-current');
-
-  /// 上一帧把 [_curKey] 挂到了哪一行。换行时 setState 还没重建，key 仍挂在
-  /// 旧行上，这时问出来的几何是旧行的 —— 必须核对下标，不能盲信。
-  int? _keyedIndex;
-
-  /// 保护「估算滚过去 → 下一帧按真实几何校正」只补一帧。
-  bool _correcting = false;
 
   /// 上一次 LayoutBuilder 给的视口高度：高度变了说明首帧尺寸还没稳定，要重定位。
   double _lastViewport = -1;
@@ -1378,46 +1631,17 @@ class _LyricsPaneState extends State<LyricsPane>
       topFade: widget.topFade,
       controlsTop: widget.controlsTop,
     );
-    // 首选「真实几何」：直接问当前行的 RenderBox 要偏移。行高缓存只是估算
-    // （译文行、字号档、换行都会让估算值和实排差几 dp），9 行累下来能偏出
-    // 200 多 dp —— 用户看到的就是「词越唱越往下沉」。这里问排版，不再猜。
-    double? revealed;
-    final box = _curKey.currentContext?.findRenderObject();
-    if (_keyedIndex == index &&
-        box is RenderBox &&
-        box.attached &&
-        box.hasSize) {
-      final reveal = RenderAbstractViewport.of(box).getOffsetToReveal(box, 0.0);
-      revealed = reveal.offset + box.size.height / 2 - focus;
+    // 行高只量一次、且与「是不是当前行」无关，所以直接累加就是精确目标 ——
+    // 不需要「先滚过去、再问真实几何补一帧」。旧实现里 `.whenComplete` 的那
+    // 一次硬纠偏也一并删掉：动画结束后瞬跳一下，正是「滚到底又弹一下」的来源。
+    var offset = _pad;
+    for (var i = 0; i < index; i++) {
+      offset += _heightFor(i);
     }
-    double target;
-    if (revealed != null) {
-      target = revealed;
-    } else {
-      var offset = _pad;
-      for (var i = 0; i < index; i++) {
-        offset += _heightFor(i);
-      }
-      target = offset + _heightFor(index) / 2 - focus;
-    }
-    target = target.clamp(
+    final target = (offset + _heightFor(index) / 2 - focus).clamp(
       0.0,
       pos.maxScrollExtent == 0 ? 0.0 : pos.maxScrollExtent,
     );
-
-    // 走了估算路径（当前行还没建出来、或刚换行 key 还在旧行上）时，滚过去
-    // 之后补一帧：这一帧 key 已经挂到目标行，量出来的是真值。
-    final needCorrect = revealed == null;
-    void correctLater() {
-      if (!needCorrect || !mounted || _index != index || _correcting) return;
-      _correcting = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _correcting = false;
-        if (mounted && _index == index && _keyedIndex == index) {
-          _center(index, animate: false);
-        }
-      });
-    }
 
     // 时长按「跳了几行 + 这两句的行间隔」算，见 AmLayout.lyricScrollDuration：
     // 跳 1 行且间隔短 ≈ 240ms（快歌干脆），跳 6 行 ≈ 600ms 上下（跟得上）。
@@ -1433,20 +1657,18 @@ class _LyricsPaneState extends State<LyricsPane>
       interval: interval,
     );
 
+    _lastCentered = index;
     if (animate) {
-      _lastCentered = index;
-      _scroll
-          .animateTo(target, duration: duration, curve: Curves.easeOutCubic)
-          .whenComplete(correctLater);
+      _scroll.animateTo(target, duration: duration, curve: Curves.easeOutCubic);
     } else {
-      _lastCentered = index;
       _scroll.jumpTo(target);
-      correctLater();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    // 第一帧之后才允许 setState：initState 里应用共享快照时 _built 还是 false。
+    _built = true;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: widget.onTap,
@@ -1529,15 +1751,11 @@ class _LyricsPaneState extends State<LyricsPane>
         // 逐字高亮速度只在当前行内缩放时间轴：行首是锚点，行切换仍按真实进度。
         final glow = lyricGlowPosition(pos, line.at, widget.lyricGlowSpeed);
         final spans = <InlineSpan>[];
-        // 这一行此刻该抬多高：取**正在唱的那个字**的位移（其余字是 0 或常驻
-        // 回落值）。用整行一次的 Transform 而不是逐字套 WidgetSpan —— 逐字
-        // WidgetSpan 会把 `TextSpan.text` 变成占位符，既有单测里「按 span 读
-        // 颜色」的断言会整体失效（见 test/lyrics_pane_test.dart 的 colorsOf）。
-        var lift = 0.0;
+        // 逐字只上色 + 辉光，**不再算任何垂直位移**：整行上下抽动在换行时会
+        // 让每一句都「沉一下再弹回来」，长句还会重新折行（Issue #2）。层次
+        // 交给外层行级的 AnimatedScale，文字本身纹丝不动。
         for (final g in glyphs) {
           final lit = g.litAt(glow);
-          final dy = lyricGlyphLift(lit);
-          if (dy < lift) lift = dy;
           spans.add(
             TextSpan(
               text: g.ch,
@@ -1550,9 +1768,8 @@ class _LyricsPaneState extends State<LyricsPane>
           );
         }
         final text = Text.rich(TextSpan(children: spans));
-        // 减动态：位移与横向扫光遮罩都归零，只留「渐亮」这条信息通道。
+        // 减动态：横向扫光遮罩也归零，只留「渐亮」这条信息通道。
         final reduced = MediaQuery.disableAnimationsOf(ctx);
-        final dy = reduced ? 0.0 : lift;
 
         // 正在唱的那个字（0 < lit < 1）：用一层横向 ShaderMask 把「已经唱过
         // 的左半」和「还没唱到的右半」用柔和羽化分开，整行从左到右平滑扫亮。
@@ -1596,12 +1813,10 @@ class _LyricsPaneState extends State<LyricsPane>
             );
           }
         }
-        if (dy == 0) return result;
-        return Transform.translate(
-          key: kLyricGlyphLiftKey,
-          offset: Offset(0, dy),
-          child: result,
-        );
+        if (reduced) return result;
+        // 零位移的定位标记：老单测靠它确认「当前行走了逐字路径」。名字里的
+        // lift 是历史包袱，这里**没有任何 Transform.translate**。
+        return KeyedSubtree(key: kLyricGlyphLiftKey, child: result);
       },
     );
   }
@@ -1865,9 +2080,6 @@ class _LyricsPaneState extends State<LyricsPane>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // 微浮余量：字抬起来是「画」上去的，布局盒不变，不留这段白
-                // 就会被下面那层 ClipRect 削掉字顶。
-                if (cur) const SizedBox(height: kLyricGlyphLiftReserve),
                 AnimatedDefaultTextStyle(
                   duration: MeiloSkin.fast,
                   curve: Curves.easeOut,
@@ -1913,25 +2125,26 @@ class _LyricsPaneState extends State<LyricsPane>
             // 从 0 渐糊到 22px、新行从 22px 渐清到 0，300ms 内完成。原来的写法
             // 只给非当前行加滤镜，切行瞬间是硬切，像镜头「啪」一下换焦。
             body = _LyricBlurLayer(sigma: sigma, child: body);
-            if (cur) _keyedIndex = i;
-            final row = AnimatedContainer(
-              key: cur ? _curKey : null,
-              duration: Motion.of(
-                ctx,
-                const Duration(milliseconds: 220),
-              ),
-              curve: Curves.easeOutCubic,
+            // 行高固定（与当前行无关），所以这里用 SizedBox 而不是
+            // AnimatedContainer：换行时不会因为「当前行/非当前行」的高度差
+            // 触发一次 220ms 的高度动画 —— 那正是过去整页上下抽动的另一半。
+            final row = SizedBox(
               height: _heightFor(i),
               child: ClipRect(
                 child: OverflowBox(maxHeight: double.infinity, child: body),
               ),
             );
-            // 换行级联：邻行按距离延迟几帧再归位，像一道轻轻扫过的波。
-            // reduced motion 时整层退化为 child 本身，零布局位移。
+            // 换行级联：只动 scale（纯绘制、不参与布局），按距离错峰。
+            // reduced motion 时整层退化为 child 本身，零动画。
             final cascaded = _LyricsCascadeRow(
-              generation: _cascadeGeneration,
               distance: offset,
+              current: cur,
               reduced: Motion.reduced(ctx),
+              alignment: switch (align) {
+                TextAlign.left => Alignment.centerLeft,
+                TextAlign.right => Alignment.centerRight,
+                _ => Alignment.center,
+              },
               child: row,
             );
             // 圆角高光只包住视觉内容，不参与布局：alpha 为 0 时直接返回 row，

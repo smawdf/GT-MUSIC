@@ -170,6 +170,8 @@ class _MusicQueuePageState extends State<MusicQueuePage>
   bool _showHistory = false;
 
   bool _initialRevealDone = false;
+  bool _revealInFlight = false;
+  int _revealToken = 0;
   bool _isReordering = false;
   bool _isSnapping = false;
   bool _userSettlePending = false;
@@ -284,6 +286,9 @@ class _MusicQueuePageState extends State<MusicQueuePage>
   void _onRevealSignal() {
     if (!widget.revealCurrentOnOpen) return;
     _initialRevealDone = false;
+    _revealInFlight = false;
+    // 作废上一次还没跑的 reveal 回调（父级连续打开两次队列时）。
+    _revealToken++;
     _revealCurrentIfNeeded();
   }
 
@@ -334,7 +339,12 @@ class _MusicQueuePageState extends State<MusicQueuePage>
 
   /// 首次打开时把当前曲 header 滚到视口顶部（历史区高度就是需要滚过的距离）。
   void _revealCurrentIfNeeded() {
-    if (!widget.revealCurrentOnOpen || _initialRevealDone || !mounted) return;
+    if (!widget.revealCurrentOnOpen ||
+        _initialRevealDone ||
+        _revealInFlight ||
+        !mounted) {
+      return;
+    }
     if (!_scrollController.hasClients) return;
     if (_historyHeight <= 0) {
       // 没有历史区（当前就是第一条）才收工；否则等 MeasureSize 报高度。
@@ -343,8 +353,11 @@ class _MusicQueuePageState extends State<MusicQueuePage>
       if (_q.orderPosition <= 0) _initialRevealDone = true;
       return;
     }
-    _initialRevealDone = true;
+    _revealInFlight = true;
+    final token = ++_revealToken;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (token != _revealToken) return;
+      _revealInFlight = false;
       if (!mounted || !_scrollController.hasClients) return;
       final target = _historyHeight.clamp(
         0.0,
@@ -353,15 +366,31 @@ class _MusicQueuePageState extends State<MusicQueuePage>
       if ((_scrollController.offset - target).abs() > 0.5) {
         _scrollController.jumpTo(target);
       }
+      // 定位完成之后才允许往外报真实位移：这一帧之前报出去的是「历史区把
+      // header 顶下去」的那个值，父级会据此把播放页顶部封面和标题向下拽一
+      // 大段，下一帧又弹回 0（首帧猛拽一下再弹回）。修法是这段时间只报 0.0。
+      _initialRevealDone = true;
       _publishHeaderOffset();
     });
   }
+
+  /// 首次定位是否还没完成 —— 完成前一律对外报 0，见 [_publishHeaderOffset]。
+  bool get _revealPending => widget.revealCurrentOnOpen && !_initialRevealDone;
 
   void _publishHeaderOffset() {
     if (!_scrollController.hasClients) return;
     // 过渡动画正跑着：这一帧的「真值」没有意义（历史视图里根本没有滚动），
     // 交给 [_onHeaderFadeTick] 报，别在这里把曲线打断。
     if (_headerFade.isAnimating) return;
+    // 首次定位（`revealCurrentOnOpen`）还没落位：保持 0.0，别把父级的共享封面
+    // 和标题先向下拽一大段再弹回来。
+    if (_revealPending) {
+      if (_lastHeaderOffset != 0.0) {
+        _lastHeaderOffset = 0.0;
+        widget.onHeaderOffsetChanged?.call(0.0);
+      }
+      return;
+    }
     // 历史区在 header 之上，所以 header 的真实位移是「历史高度 − 滚动量」：
     // 滚动量为 0 时它被历史区顶下去一整段，历史区滚出屏幕顶端时才回到 0。
     final offset = _historyHeight - _scrollController.offset;

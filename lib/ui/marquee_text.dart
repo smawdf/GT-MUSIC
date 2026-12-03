@@ -167,6 +167,43 @@ class _MarqueeTextState extends State<MarqueeText>
   Animation<double>? _progress;
   double _travel = 0;
 
+  /// 上一次量出来的文字宽度 + 它的度量键。
+  ///
+  /// 为什么要缓存：这条跑马灯挂在迷你条上，播放中 AppState 每 200ms 通知一次，
+  /// 每次 build 都跑一遍 `TextPainter.layout()`（等于把整句排版一遍）纯属白烧
+  /// CPU。文字、样式、字号缩放、排版方向四样都没变时，宽度必然一样。
+  String? _measuredText;
+  TextStyle? _measuredStyle;
+  TextScaler? _measuredScaler;
+  TextDirection? _measuredDirection;
+  double _measuredWidth = 0;
+
+  /// 量文字宽：命中缓存直接返回，否则排一次版再记住。
+  double _widthOf(
+    BuildContext context,
+    TextScaler scaler,
+    TextDirection direction,
+  ) {
+    if (_measuredText == widget.text &&
+        _measuredStyle == widget.style &&
+        _measuredScaler == scaler &&
+        _measuredDirection == direction) {
+      return _measuredWidth;
+    }
+    final painter = TextPainter(
+      text: TextSpan(text: widget.text, style: widget.style),
+      maxLines: 1,
+      textDirection: direction,
+      textScaler: scaler,
+    )..layout();
+    _measuredText = widget.text;
+    _measuredStyle = widget.style;
+    _measuredScaler = scaler;
+    _measuredDirection = direction;
+    _measuredWidth = painter.width;
+    return _measuredWidth;
+  }
+
   @override
   void didUpdateWidget(covariant MarqueeText oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -175,6 +212,8 @@ class _MarqueeTextState extends State<MarqueeText>
       _controller?.dispose();
       _controller = null;
       _progress = null;
+      _measuredText = null;
+      _measuredStyle = null;
     }
   }
 
@@ -281,13 +320,11 @@ class _MarqueeTextState extends State<MarqueeText>
         // 歌词右侧缺半字、看着像被遮挡）。
         final scaler =
             MediaQuery.maybeTextScalerOf(context) ?? TextScaler.noScaling;
-        final painter = TextPainter(
-          text: TextSpan(text: widget.text, style: widget.style),
-          maxLines: 1,
-          textDirection: Directionality.of(context),
-          textScaler: scaler,
-        )..layout();
-        final textWidth = painter.width;
+        final textWidth = _widthOf(
+          context,
+          scaler,
+          Directionality.of(context),
+        );
         if (!marqueeOverflows(
           textWidth: textWidth,
           viewportWidth: viewport,

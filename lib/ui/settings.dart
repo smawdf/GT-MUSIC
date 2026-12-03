@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'ios/app_icons.dart';
+import 'ios/sheet.dart';
+import 'ios/subpage_stack.dart';
 import '../account/account_store.dart';
 import '../audio_crossfade.dart';
 import '../app_info.dart';
@@ -48,6 +50,7 @@ import 'eq_page.dart';
 import 'lx_scripts_page.dart';
 import 'lyric_rows.dart';
 import 'sleep_sheet.dart';
+import 'smart_failover_sheet.dart';
 import 'source_audit_page.dart';
 import 'source_priority_page.dart';
 import 'source_rules_page.dart';
@@ -97,7 +100,9 @@ enum SettingsGroup {
 /// 两级都是一段**通栏列表**（`IosPlainList`）：这一页背后是主题纸面（封面取色
 /// 时是双色渐变），卡面会把背景整块盖住，所以设置栈不铺卡。
 /// 这里不推 Navigator 路由：全站是单壳 + 底部玻璃簇，推整页会把簇盖住，
-/// 也会把页面底色换成不透明 Scaffold 底；用同页下钻保持底栏与主题背景不变。
+/// 也会把页面底色换成不透明 Scaffold 底。三级（目录 → 板块 → 深层页）改由
+/// [IosSubpageStack] 在本页矩形里演 iOS 推入动画：底栏与透底画布原地不动，
+/// 父页全程挂载，左边缘还能跟手右滑返回。
 class SettingsView extends StatefulWidget {
   final AppState state;
   final CoverPalette palette;
@@ -168,7 +173,8 @@ enum _DeepPage {
   /// 二级页顶栏标题。
   final String title;
 
-  /// PageStorageKey 的尾段：每页一个，深层页一律从顶部开始。
+  /// 页面标识的尾段（拼进推入栈的 entry id 与滚动视图的 ValueKey）：
+  /// 每页一个，换页时不会串用上一页的滚动状态。
   final String key;
 }
 
@@ -250,12 +256,12 @@ class SettingsViewState extends State<SettingsView> {
   /// Home 头像入口：直接跳到账号板块。
   void openGroup(SettingsGroup group) => _setOpen(group);
 
-  /// 滚动位移只驱动顶栏与大标题的局部重建，不重建整张设置表。
-  final ValueNotifier<double> _scrollOffset = ValueNotifier<double>(0);
-
   /// 内层深层页的开关都从这里走：改完状态立刻同步一次给 Shell。
+  ///
+  /// 滚动位移不再在这里归零：每一层子页自己持有一份滚动状态（见
+  /// [_SettingsLayerPage]），切页时父页的偏移根本不会被碰到 —— 早先共用
+  /// 一个 `_scrollOffset` 并强行写 0，返回时顶栏会先变透明一帧再补回来。
   void _togglePanel(VoidCallback change) {
-    _scrollOffset.value = 0;
     setState(change);
     _syncDeep();
   }
@@ -288,7 +294,6 @@ class SettingsViewState extends State<SettingsView> {
       }
       return;
     }
-    _scrollOffset.value = 0;
     setState(() {
       _open = group;
       _deep = null;
@@ -405,7 +410,6 @@ class SettingsViewState extends State<SettingsView> {
     CustomPlaylistStore.revision.removeListener(_onPlaylistsChanged);
     _auditService.removeListener(_onAuditChanged);
     _audioOutput.dispose();
-    _scrollOffset.dispose();
     super.dispose();
   }
 
@@ -646,9 +650,10 @@ class SettingsViewState extends State<SettingsView> {
     if (mode != null) await mode.reload();
     kAmbientBreath = widget.state.ambientBreath;
     kGlassHiTrans = widget.state.hiTransGlass;
-    // 材质档也是全局读口：皮肤重读之后这里必须再同步一次，否则底栏会停在
-    // 恢复前的档位（比如备份里是纯色，界面仍是液态玻璃）。
-    kNavBarMaterial = skin?.navBarMaterial ?? NavBarMaterial.liquid;
+    // 液态玻璃的折射 / 透明度也是全局读口：皮肤重读之后这里必须再同步一次，
+    // 否则底栏会停在恢复前的参数上（备份里是清透水滴，界面仍是旧观感）。
+    kGlassRefraction = skin?.glassRefraction ?? kDefaultGlassRefraction;
+    kGlassTransparency = skin?.glassTransparency ?? kDefaultGlassTransparency;
     if (!mounted) return;
     setState(() {});
     showToast(result.message);
@@ -666,7 +671,8 @@ class SettingsViewState extends State<SettingsView> {
     if (!mounted) return;
     kAmbientBreath = widget.state.ambientBreath;
     kGlassHiTrans = widget.state.hiTransGlass;
-    kNavBarMaterial = skin?.navBarMaterial ?? NavBarMaterial.liquid;
+    kGlassRefraction = skin?.glassRefraction ?? kDefaultGlassRefraction;
+    kGlassTransparency = skin?.glassTransparency ?? kDefaultGlassTransparency;
     setState(() {});
     showToast('已恢复默认设置');
   }
@@ -1151,6 +1157,24 @@ class SettingsViewState extends State<SettingsView> {
       onTap: () => _openDeep(_DeepPage.sourcePriority),
     );
 
+    /// 智能换源入口：音源页第一行。行尾直接报当前配置摘要（降级方式 + 策略
+    /// 顺序），不用点进去才知道它现在怎么走。
+    Widget smartFailoverRow() {
+      final cfg = widget.state.smartFailover;
+      return actionTile(
+        icon: AppIcons.swapVert,
+        title: '智能换源',
+        subtitle: '母带失败自动降级 · 跨脚本 / 跨平台',
+        value: cfg.summary(),
+        valueColor: cfg.enabled ? accent : null,
+        onTap: () => showSmartFailoverSheet(
+          context: context,
+          state: widget.state,
+          dark: MeiloSkin.sheetDark(context),
+        ),
+      );
+    }
+
     /// 音源体检入口：排在「音源优先级」之后 —— 前面几行是「接什么、谁先试」，
     /// 这一行是「这些接进来的东西现在还灵不灵」。行尾报上次的结论，没跑过就
     /// 写「未体检」，用户一眼知道要不要点进去。
@@ -1216,7 +1240,12 @@ class SettingsViewState extends State<SettingsView> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         subSection('在线音源与脚本'),
-        list(<Widget>[sourcesRow(), lxScriptsRow(), sourcePriorityRow()]),
+        list(<Widget>[
+          smartFailoverRow(),
+          sourcesRow(),
+          lxScriptsRow(),
+          sourcePriorityRow(),
+        ]),
         const SizedBox(height: MeiloSkin.gapCard),
         subSection('自建媒体库'),
         list(<Widget>[subsonicRow()]),
@@ -1496,6 +1525,22 @@ class SettingsViewState extends State<SettingsView> {
               onChanged: widget.state.markShowLyricRomaji,
             ),
           ),
+          // 繁简：只影响歌词正文，是「同一句词怎么写」的最后一档。
+          // 与播放页「更多操作」表里那一格是同一份状态（AppState.lyricSimplified），
+          // 关掉后播放条与播放页同时按源站原文显示。
+          KeyedSubtree(
+            key: const ValueKey<String>('settings-lyric-simplified'),
+            child: switchTile(
+              icon: AppIcons.textSize,
+              title: '歌词自动转简体',
+              subtitle: '繁体歌词按简体显示，关闭后保留原文',
+              value: widget.state.lyricSimplified,
+              onChanged: (v) {
+                unawaited(widget.state.setLyricSimplified(v));
+                setState(() {});
+              },
+            ),
+          ),
           KeyedSubtree(
             key: const ValueKey<String>('settings-lyric-offset-reset'),
             child: IosListRow(
@@ -1618,24 +1663,26 @@ class SettingsViewState extends State<SettingsView> {
       ],
     );
 
-    /// 外观二级页：只留四行 —— 整页入口、主题模式、底栏材质、封面环境光。
+    /// 外观二级页：只留四行 —— 整页入口、主题模式、液态玻璃摘要、封面环境光。
     ///
     /// 整页入口那一行原先也叫「外观与界面」，和这一层（以及目录页那一行）
     /// 三处同名：点进去之前没人分得清「哪一层是哪个外观」。现在它叫
     /// 「高级外观与主题定制」，副标写明里面有什么。
     Widget appearancePage() {
-      final material = skin?.navBarMaterial ?? kNavBarMaterial;
-      // 与外观页同一条口径：总开关关着时 liquid 实际画成纯色面（见
-      // `navGlassShell`），分段与副标就该显示纯色，否则勾着一档不存在的材质。
-      final effective =
-          material == NavBarMaterial.liquid && !widget.state.hiTransGlass
-          ? NavBarMaterial.solid
-          : material;
-      final selected = switch (effective) {
-        NavBarMaterial.liquid => 0,
-        NavBarMaterial.frosted => 1,
-        NavBarMaterial.solid => 2,
-      };
+      final double refraction = skin?.glassRefraction ?? kGlassRefraction;
+      final double transparency = skin?.glassTransparency ?? kGlassTransparency;
+      // 材质档已取消：这里只报当前连续参数，改值一律进外观页（那里有
+      // 实时预览，调起来才有参照）。点击整行与上面的入口是同一个去处。
+      final String summary =
+          '折射 ${(refraction * 100).round()}% · '
+          '透明 ${(transparency * 100).round()}%';
+      // 窄屏（< 380dp）把读数挪进副标题、行尾只留一颗箭头：
+      // 「折射 83% · 透明 12%」这串字塞在 trailing 里会把 IosListRow 的
+      // Row 顶出去（320dp 实测溢出 80px、390dp 也还有 9.5px，chevron 直接
+      // 被挤出屏幕边缘）。副标题那一栏有整行宽度可用，读数放得下，
+      // 标题也不会被挤成两行。
+      final double screenWidth = MediaQuery.sizeOf(context).width;
+      final bool compact = screenWidth < 380;
       return list(<Widget>[
         IosListRow(
           leading: IosGlyph(AppIcons.tune),
@@ -1649,39 +1696,45 @@ class SettingsViewState extends State<SettingsView> {
           ),
         ),
         themeTile(),
-        // 材质档就地可改：省电模式是这一页最实用的一项，不该为了它再下钻一层。
+        // 连续参数只读摘要：这里不再放磨砂/纯色三段控件，改值与实时预览
+        // 都在外观页那两块滑块上。
         KeyedSubtree(
-          key: const ValueKey<String>('settings-appearance-bar-material'),
+          key: const ValueKey<String>('settings-appearance-glass-summary'),
           child: IosListRow(
             leading: IosGlyph(AppIcons.glass),
-            title: '底栏与播放条材质',
-            subtitle: switch (effective) {
-              NavBarMaterial.liquid => '真折射与高光，视觉最通透（GPU 开销较高）',
-              NavBarMaterial.frosted => '轻磨砂模糊，显著省电流畅',
-              NavBarMaterial.solid => '零模糊纯色，老机型首选',
-            },
-            footer: Padding(
-              padding: const EdgeInsets.only(top: 2, bottom: 2),
-              child: IosSegmented(
-                labels: const <String>['液态玻璃', '轻磨砂', '纯色'],
-                selected: selected,
-                onChanged: (index) {
-                  HapticFeedback.selectionClick();
-                  final next = NavBarMaterial.values[index];
-                  skin?.setNavBarMaterial(next);
-                  kNavBarMaterial = next;
-                  // 选「液态玻璃」时总开关必须是亮的：`navGlassShell` 判的是
-                  // 「材质档 = liquid 且 kGlassHiTrans」，关着会退成纯色面。
-                  if (next == NavBarMaterial.liquid &&
-                      !widget.state.hiTransGlass) {
-                    widget.state.markHiTransGlass(true);
-                    kGlassHiTrans = true;
-                  }
-                  setState(() {});
-                  showToast('底栏材质：${next.label}');
-                },
-              ),
-            ),
+            title: '液态玻璃',
+            subtitle: compact ? summary : '折射强度与透明度在外观页实时调节',
+            onTap: _openAppearance,
+            trailing: compact
+                ? Icon(
+                    AppIcons.chevronRight,
+                    size: 16,
+                    color: MeiloSkin.faint(isDark),
+                  )
+                : ConstrainedBox(
+                    // 宽屏也留一道上限：极端字号（2x）下同样不许顶穿整行。
+                    constraints: const BoxConstraints(maxWidth: 176),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            summary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: MeiloType.body(MeiloType.defaultTracking)
+                                .copyWith(color: MeiloSkin.sub(isDark)),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          AppIcons.chevronRight,
+                          size: 16,
+                          color: MeiloSkin.faint(isDark),
+                        ),
+                      ],
+                    ),
+                  ),
           ),
         ),
         switchTile(
@@ -1911,202 +1964,277 @@ class SettingsViewState extends State<SettingsView> {
       ],
     );
 
-    final open = _open;
-    final deepPage = _deep;
-    final Widget body;
-    // 先判深层页：它们挂在某个板块下面，`_open` 仍停在板块上 —— 若先按板块
-    // 取页面，点「自建库」会永远停在音源页，看着像没反应。
-    if (deepPage != null) {
-      body = switch (deepPage) {
-        _DeepPage.subsonic => subsonicPage(),
-        _DeepPage.eq => EqPage(state: widget.state),
-        _DeepPage.sourceRules => sourceRulesPage(),
-        _DeepPage.lxScripts => lxScriptsPage(),
-        _DeepPage.sourcePriority => sourcePriorityPage(),
-        _DeepPage.sourceAudit => sourceAuditPage(),
-      };
-    } else if (open == null) {
-      body = catalogue();
-    } else {
-      body = switch (open) {
-        SettingsGroup.account => accountPage(),
-        SettingsGroup.playback => playbackPage(),
-        SettingsGroup.appearance => appearancePage(),
-        SettingsGroup.download => downloadPage(),
-        SettingsGroup.data => dataPage(),
-        SettingsGroup.sources => sourcesPage(),
-        SettingsGroup.support => supportPage(),
-      };
-    }
+    final SettingsGroup? open = _open;
+    final _DeepPage? deepPage = _deep;
+    final double bottomInset =
+        calculateBottomInset(
+          context,
+          hasActiveTrack: widget.state.hasActiveTrack,
+          measured: widget.state.bottomClusterHeight,
+        ) +
+        24;
+
+    // ── 三层推入栈 ────────────────────────────────────────────────────
+    //
+    // `root → group → deep` 交给 [IosSubpageStack] 演 iOS 推入动画。三层
+    // **同时挂载**：非顶层页只是 Offstage / 视差槽位，父级 CustomScrollView
+    // 不销毁 —— 返回时滚动位置、顶栏毛玻璃状态原样还在，零透明闪烁。
+    //
+    // 每一页都是独立的 [_SettingsLayerPage]，各自持有一份滚动状态：
+    // 早先三层共用一个 `_scrollOffset` 并在切页时强行归零，返回时顶栏会
+    // 先退回全透明再补回来，看着像闪了一下。
+    final List<IosSubpageEntry> pages = <IosSubpageEntry>[
+      IosSubpageEntry(
+        id: 'settings-root',
+        builder: (context) => _SettingsLayerPage(
+          key: const ValueKey<String>('settings-layer-home'),
+          pageKey: 'home',
+          bottomInset: bottomInset,
+          body: catalogue(),
+        ),
+      ),
+      if (open != null)
+        IosSubpageEntry(
+          id: 'settings-group-${open.name}',
+          builder: (context) => _SettingsLayerPage(
+            key: ValueKey<String>('settings-layer-${open.name}'),
+            pageKey: open.name,
+            title: open.title,
+            bottomInset: bottomInset,
+            onBack: _backOneLevel,
+            body: switch (open) {
+              SettingsGroup.account => accountPage(),
+              SettingsGroup.playback => playbackPage(),
+              SettingsGroup.appearance => appearancePage(),
+              SettingsGroup.download => downloadPage(),
+              SettingsGroup.data => dataPage(),
+              SettingsGroup.sources => sourcesPage(),
+              SettingsGroup.support => supportPage(),
+            },
+          ),
+        ),
+      if (deepPage != null)
+        IosSubpageEntry(
+          id: 'settings-deep-${deepPage.key}',
+          builder: (context) => _SettingsLayerPage(
+            key: ValueKey<String>('settings-layer-deep-${deepPage.key}'),
+            pageKey: deepPage.key,
+            title: deepPage.title,
+            bottomInset: bottomInset,
+            onBack: _backOneLevel,
+            body: switch (deepPage) {
+              _DeepPage.subsonic => subsonicPage(),
+              _DeepPage.eq => EqPage(state: widget.state),
+              _DeepPage.sourceRules => sourceRulesPage(),
+              _DeepPage.lxScripts => lxScriptsPage(),
+              _DeepPage.sourcePriority => sourcePriorityPage(),
+              _DeepPage.sourceAudit => sourceAuditPage(),
+            },
+          ),
+        ),
+    ];
 
     return SafeArea(
       bottom: false,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // 目录页大标题与首页 / 发现 / 书库同一条基线（74dp 盒顶）。
-          // 早先只留 10dp，四个 Tab 切过去标题会往上跳一下；纸面版没有这层
-          // 交叠，换皮后并排看才发现。子页有自己的返回顶栏，仍用窄内距。
-          // 判据是 hasDeepPage 而不是 `open`：自建库 / 音源链路 / 社区音源脚本
-          // 这三个面板从目录页直接进，`open` 一直是 null，早先因此漏掉了自己的
-          // 标题与返回键（页面上只剩一个「设置」大标题，退不回去）。
-          final bool deep = hasDeepPage;
-          final double top = deep
-              ? (constraints.maxHeight < 600 ? 4.0 : 10.0)
-              : 74.0;
-          // 每条页面一个 key：早先所有页面共用 'view-settings'，从滚到一半的
-          // 目录页点进深层页，会直接落在那页的第 500px 处（PageStorage 按 key
-          // 还了目录页的偏移）。分开之后深层页一律从顶部开始，回目录页仍记得
-          // 原来的位置。
-          final String pageKey = deepPage?.key ?? (open?.name ?? 'home');
-          // 顶栏标题：深层页报自己的名字，板块页报板块名，目录页报「设置」。
-          final String groupTitle = deepPage?.title ?? (open?.title ?? '设置');
-          final String currentPageKey = 'view-settings-$pageKey';
-          final Widget scopedView =
-              NotificationListener<ScrollMetricsNotification>(
-                // 返回上一页时 CustomScrollView 会被重建，PageStorage 把旧偏移还回去
-                // 之后**不会**再发 ScrollNotification（用户没有滚动），`_scrollOffset`
-                // 就停在切页时归的 0 上：吸顶栏保持全透明、大标题也不淡出，正文却
-                // 已经滚到一半，看着像两层内容叠在一起。
-                // ScrollMetricsNotification 在内容尺寸 / 偏移稳定后补发一次，正好用来
-                // 把归零后的值同步回真实偏移。只认 depth 0 的竖直滚动：子页里的多行
-                // 输入框、横向色板也会冒泡同类通知，不能让它们劫持顶栏。
-                onNotification: (notification) {
-                  if (notification.depth == 0 &&
-                      notification.metrics.axis == Axis.vertical) {
-                    _scrollOffset.value = notification.metrics.pixels;
-                  }
-                  return false;
-                },
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: (notification) {
-                    if (notification.depth == 0 &&
-                        notification.metrics.axis == Axis.vertical) {
-                      _scrollOffset.value = notification.metrics.pixels;
-                    }
-                    return false;
-                  },
-                  child: CustomScrollView(
-                    key: PageStorageKey<String>(currentPageKey),
-                    physics: const BouncingScrollPhysics(
-                      parent: AlwaysScrollableScrollPhysics(),
-                    ),
-                    slivers: [
-                      if (deep)
-                        SliverPersistentHeader(
-                          pinned: true,
-                          delegate: _SettingsHeaderDelegate(
-                            topPad: top,
-                            notifier: _scrollOffset,
-                            title: groupTitle,
-                            onBack: () {
-                              HapticFeedback.selectionClick();
-                              closeDeepPage();
-                            },
-                          ),
-                        )
-                      else
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(16, top, 16, 8),
-                          sliver: SliverToBoxAdapter(
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(0, 0, 0, 8),
-                              child: ValueListenableBuilder<double>(
-                                valueListenable: _scrollOffset,
-                                builder: (context, offset, _) {
-                                  final opacity = (1 - offset / 36).clamp(
-                                    0.0,
-                                    1.0,
-                                  );
-                                  return Opacity(
-                                    opacity: opacity,
-                                    child: const KeyedSubtree(
-                                      key: Key('settings-large-title'),
-                                      child: _SettingsLargeTitle(),
-                                    ),
-                                  );
-                                },
+      child: IosSubpageStack(pages: pages, onPop: closeDeepPage),
+    );
+  }
+
+  /// 顶栏返回键：退一层（深层页 → 板块页 → 目录页）。
+  void _backOneLevel() {
+    HapticFeedback.selectionClick();
+    closeDeepPage();
+  }
+}
+
+/// 推入栈里的一页：吸顶顶栏 + 一长条通栏列表。
+///
+/// 单独成 StatefulWidget 是为了**每一层各有一份滚动状态**（[_offset]）：
+/// 父页被新页盖住时它仍在树上，偏移与吸顶栏的毛玻璃进度都不会被重置。
+class _SettingsLayerPage extends StatefulWidget {
+  const _SettingsLayerPage({
+    super.key,
+    required this.pageKey,
+    required this.body,
+    required this.bottomInset,
+    this.title,
+    this.onBack,
+  });
+
+  /// 页面标识（拼进 ValueKey，保证换页时滚动视图重建而不是串位）。
+  final String pageKey;
+
+  final Widget body;
+
+  /// 列表底部留白：底栏 / 迷你条的实际高度 + 24。
+  final double bottomInset;
+
+  /// 子页顶栏标题；null = 目录页（34dp 大标题 + 滚起来才浮现的「设置」栏）。
+  final String? title;
+
+  final VoidCallback? onBack;
+
+  @override
+  State<_SettingsLayerPage> createState() => _SettingsLayerPageState();
+}
+
+class _SettingsLayerPageState extends State<_SettingsLayerPage> {
+  /// 本页的滚动位移：只驱动本页顶栏与大标题的局部重建。
+  final ValueNotifier<double> _offset = ValueNotifier<double>(0);
+
+  @override
+  void dispose() {
+    _offset.dispose();
+    super.dispose();
+  }
+
+  bool _accept(ScrollNotification notification) {
+    // 只认 depth 0 的竖直滚动：子页里的多行输入框、横向色板也会冒泡同类
+    // 通知，不能让它们劫持顶栏。
+    if (notification.depth == 0 && notification.metrics.axis == Axis.vertical) {
+      _offset.value = notification.metrics.pixels;
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final double tracking =
+        SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking;
+    final bool root = widget.title == null;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 目录页大标题与首页 / 发现 / 书库同一条基线（74dp 盒顶）。子页有
+        // 自己的返回顶栏，仍用窄内距；矮屏（<600dp）再压到 4dp。
+        final double top = root
+            ? 74.0
+            : (constraints.maxHeight < 600 ? 4.0 : 10.0);
+
+        final Widget scroll = NotificationListener<ScrollMetricsNotification>(
+          // 内容尺寸 / 偏移稳定后补发一次，用来把「刚挂载时 offset = 0」
+          // 同步回真实偏移（从 Offstage 回到前台、或窗口尺寸变化时）。
+          onNotification: (notification) {
+            if (notification.depth == 0 &&
+                notification.metrics.axis == Axis.vertical) {
+              _offset.value = notification.metrics.pixels;
+            }
+            return false;
+          },
+          child: NotificationListener<ScrollNotification>(
+            onNotification: _accept,
+            child: CustomScrollView(
+              key: ValueKey<String>('settings-scroll-${widget.pageKey}'),
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
+              ),
+              slivers: [
+                if (root)
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(16, top, 16, 8),
+                    sliver: SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(0, 0, 0, 8),
+                        child: ValueListenableBuilder<double>(
+                          valueListenable: _offset,
+                          builder: (context, offset, _) {
+                            final opacity = (1 - offset / 36).clamp(0.0, 1.0);
+                            return Opacity(
+                              opacity: opacity,
+                              child: const KeyedSubtree(
+                                key: Key('settings-large-title'),
+                                child: _SettingsLargeTitle(),
                               ),
-                            ),
-                          ),
-                        ),
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          16,
-                          0,
-                          16,
-                          calculateBottomInset(
-                                context,
-                                hasActiveTrack: widget.state.hasActiveTrack,
-                                measured: widget.state.bottomClusterHeight,
-                              ) +
-                              24,
-                        ),
-                        sliver: SliverToBoxAdapter(
-                          // 这里原本套着一层 AnimatedSwitcher：切页时整棵 CustomScrollView
-                          // 会因 PageStorageKey 变化而整棵重建（旧树直接销毁），
-                          // AnimatedSwitcher 从来等不到「同一祖先下换 child」的时机，
-                          // 交叉淡入一次都没发生过。删掉这层死代码，免得后来者以为
-                          // 切页有过渡而去调它的时长。
-                          child: KeyedSubtree(
-                            key: ValueKey<String>(pageKey),
-                            child: body,
-                          ),
+                            );
+                          },
                         ),
                       ),
-                    ],
+                    ),
+                  )
+                else
+                  SliverPersistentHeader(
+                    pinned: true,
+                    delegate: _SettingsHeaderDelegate(
+                      topPad: top,
+                      notifier: _offset,
+                      title: widget.title!,
+                      onBack: widget.onBack ?? () {},
+                    ),
+                  ),
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    0,
+                    16,
+                    widget.bottomInset,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: KeyedSubtree(
+                      key: ValueKey<String>(widget.pageKey),
+                      child: widget.body,
+                    ),
                   ),
                 ),
-              );
-          if (deep) return scopedView;
-          return Stack(
-            children: [
-              scopedView,
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: ValueListenableBuilder<double>(
-                  valueListenable: _scrollOffset,
-                  builder: (context, offset, _) {
-                    final progress = (offset / 36).clamp(0.0, 1.0);
-                    if (progress <= 0.01) return const SizedBox.shrink();
-                    return ClipRect(
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                        child: Container(
-                          height: 44,
-                          decoration: BoxDecoration(
-                            // 用渐变的第一站而不是中性的 page 色：顶栏浮在页面
-                            // 渐变之上，取 page 会在两者之间留一条比上边更深的
-                            // 接缝（主题越彩越明显）。
-                            color: MeiloSkin.pageTop(isDark)
-                                .withValues(alpha: 0.82 * progress),
-                            border: Border(
-                              bottom: BorderSide(
-                                color: MeiloSkin.hairline(isDark)
-                                    .withValues(alpha: progress),
-                                width: IosKit.hairline,
-                              ),
-                            ),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            '设置',
-                            style: MeiloType.headline(letterSpacing).copyWith(
-                              color: MeiloSkin.text(isDark)
-                                  .withValues(alpha: progress),
+              ],
+            ),
+          ),
+        );
+
+        if (!root) return scroll;
+        // 目录页的吸顶「设置」栏：滚起来之后才渐入，静止时完全透明以透出
+        // 主题纸面 / 封面渐变。
+        return Stack(
+          children: [
+            scroll,
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: ValueListenableBuilder<double>(
+                valueListenable: _offset,
+                builder: (context, offset, _) {
+                  final progress = (offset / 36).clamp(0.0, 1.0);
+                  if (progress <= 0.01) return const SizedBox.shrink();
+                  return ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                      child: Container(
+                        height: 44,
+                        decoration: BoxDecoration(
+                          // 用渐变的第一站而不是中性的 page 色：顶栏浮在页面
+                          // 渐变之上，取 page 会在两者之间留一条比上边更深的
+                          // 接缝（主题越彩越明显）。
+                          color: MeiloSkin.pageTop(
+                            isDark,
+                          ).withValues(alpha: 0.82 * progress),
+                          border: Border(
+                            bottom: BorderSide(
+                              color: MeiloSkin.hairline(
+                                isDark,
+                              ).withValues(alpha: progress),
+                              width: IosKit.hairline,
                             ),
                           ),
                         ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          '设置',
+                          style: MeiloType.headline(tracking).copyWith(
+                            color: MeiloSkin.text(
+                              isDark,
+                            ).withValues(alpha: progress),
+                          ),
+                        ),
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  );
+                },
               ),
-            ],
-          );
-        },
-      ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -2286,79 +2414,70 @@ class _GroupHeaderContent extends StatelessWidget {
 }
 
 /// 播放日志二级弹层：全文可滚，不占设置目录的版面。
+///
+/// 走全 App 统一的 [showIosModalSheet] + [IosSheetPlate]：早先这里直接调
+/// `showModalBottomSheet` 并自带一块 `MeiloSkin.elevated` 实底，拉起时是一
+/// 块不透明方块从底部升起（没有毛玻璃、圆角与描边也和别的抽屉对不上）。
 Future<void> _openPlayerLogSheet(BuildContext context, List<String> log) async {
   final dark = Theme.of(context).brightness == Brightness.dark;
   final tracking =
       SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking;
-  await showModalBottomSheet<void>(
+  await showIosModalSheet<void>(
     context: context,
-    isScrollControlled: true,
-    backgroundColor: MeiloSkin.elevated(dark),
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-    ),
-    builder: (context) => SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.62,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 8, bottom: 4),
-                child: Container(
-                  width: 36,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: MeiloSkin.hairline(dark),
-                    borderRadius: BorderRadius.circular(2.5),
-                  ),
+    builder: (context) => ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.62,
+      ),
+      child: IosSheetPlate(
+        dark: dark,
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              IosSheetGrip(dark: dark),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '播放日志',
+                        style: MeiloType.headline(tracking)
+                            .copyWith(color: MeiloSkin.text(dark)),
+                      ),
+                    ),
+                    IosRowAction(
+                      label: '复制',
+                      color: iosAccent(context),
+                      onTap: () {
+                        Clipboard.setData(ClipboardData(text: log.join('\n')));
+                        showToast('播放日志已复制');
+                      },
+                    ),
+                  ],
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-              child: Row(
-                children: [
-                  Expanded(
+              Flexible(
+                child: ListView.builder(
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                  itemCount: log.length,
+                  itemBuilder: (context, i) => Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
                     child: Text(
-                      '播放日志',
-                      style: MeiloType.headline(tracking)
-                          .copyWith(color: MeiloSkin.text(dark)),
+                      log[i],
+                      style: MeiloType.footnote(tracking)
+                          .copyWith(height: 1.5, color: MeiloSkin.sub(dark)),
                     ),
                   ),
-                  IosRowAction(
-                    label: '复制',
-                    color: iosAccent(context),
-                    onTap: () {
-                      Clipboard.setData(ClipboardData(text: log.join('\n')));
-                      showToast('播放日志已复制');
-                    },
-                  ),
-                ],
-              ),
-            ),
-            Flexible(
-              child: ListView.builder(
-                physics: const BouncingScrollPhysics(
-                  parent: AlwaysScrollableScrollPhysics(),
-                ),
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-                itemCount: log.length,
-                itemBuilder: (context, i) => Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 3),
-                  child: Text(
-                    log[i],
-                    style: MeiloType.footnote(tracking)
-                        .copyWith(height: 1.5, color: MeiloSkin.sub(dark)),
-                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     ),

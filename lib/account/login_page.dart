@@ -31,9 +31,13 @@ import '../ui/ios/kit.dart';
 import 'account_platform.dart';
 
 /// 打开某个平台的登录页。登录成功返回 cookie 串，取消返回 null。
+///
+/// [CupertinoPageRoute] + `fullscreenDialog: true`：iOS 的原生模态形态 ——
+/// 自下而上弹起、左上角是「取消」。网页登录本来就是一屏独立任务，
+/// 用 Material 的整页推入会让它看起来像站点里的下一层内容。
 Future<String?> openAccountLogin(BuildContext context, AccountPlatform p) {
   return Navigator.of(context).push<String>(
-    MaterialPageRoute<String>(
+    CupertinoPageRoute<String>(
       fullscreenDialog: true,
       builder: (_) => AccountLoginPage(platform: p),
     ),

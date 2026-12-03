@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
@@ -90,11 +91,6 @@ import 'ui_layer_stack.dart';
 /// 底栏强调色（发现 / 书库 / 设置 选中态 + 指示器光晕）。
 /// 跟随皮肤：深浅各取自己的系统红，不再写死暖玫红。
 Color _dockAccent(BuildContext context) => iosAccent(context);
-
-/// 页面玻璃是否合并成一次背景读取。留成常量是为了能一键 A/B：
-/// 只有 Impeller（真机有 Vulkan）才吃这个优化，本机模拟器跑 Skia，开关
-/// 不影响画面与帧率，全部指标要靠真机复验。
-const bool _kGroupGlass = true;
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -217,13 +213,28 @@ class PingshuApp extends StatefulWidget {
   State<PingshuApp> createState() => _PingshuAppState();
 }
 
-class _PingshuAppState extends State<PingshuApp> {
+class _PingshuAppState extends State<PingshuApp> with WidgetsBindingObserver {
   LiquidThemeAudioController? _ownedAudio;
   late final LiquidThemeRevealController _revealController;
+
+  /// App 是否在前台。
+  ///
+  /// 它不是「给某个动画用的开关」，而是整棵页面树的 Ticker 总闸：从播放页上滑
+  /// 进 Android 多任务栏的那一瞬间（`inactive`）就要把全 App 的 60/120fps
+  /// 动画全部冻住 —— 系统此时仍按刷新率给帧，不冻就是一边看不见一边白烧
+  /// GPU，回到前台还会攒出一个巨大的 `elapsed` 差值（背景「唰」地转过一大截、
+  /// 歌词整屏跳行）。
+  ///
+  /// 与 [appInForeground] 分工：[appInForeground] 是给埋在深处的**原始 Ticker**
+  /// （mesh 背景、歌词展示时钟）用的信号，这里是给框架自己那套 controller 的
+  /// 总闸。两者由同一个生命周期回调同时写。
+  bool _appResumed = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    appInForeground.value = true;
     final LiquidThemeAudioAdapter audio =
         widget.liquidAudioAdapter ??
         (_ownedAudio = LiquidThemeAudioController());
@@ -233,6 +244,23 @@ class _PingshuAppState extends State<PingshuApp> {
       audioAdapter: audio,
       onCommitThemeMode: widget.themeController.setThemeMode,
     );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        // 只翻真假，不每帧 setState：这三个状态会连着来（inactive →
+        // hidden → paused），第一次就把闸拉下来，后面几次都是空操作。
+        appInForeground.value = false;
+        if (_appResumed) setState(() => _appResumed = false);
+      case AppLifecycleState.resumed:
+        appInForeground.value = true;
+        if (!_appResumed) setState(() => _appResumed = true);
+    }
   }
 
   @override
@@ -249,6 +277,7 @@ class _PingshuAppState extends State<PingshuApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _revealController.dispose();
     final LiquidThemeAudioController? owned = _ownedAudio;
     _ownedAudio = null;
@@ -260,117 +289,124 @@ class _PingshuAppState extends State<PingshuApp> {
 
   @override
   Widget build(BuildContext context) {
-    return LiquidThemeRevealScope(
-      controller: _revealController,
-      child: ListenableBuilder(
-        listenable: Listenable.merge(<Listenable>[
-          widget.themeController,
-          _revealController,
-        ]),
-        builder: (context, _) {
-          // 字间距来自皮肤滑杆（绝对值 sp）。这里 dependOn 了 SkinScope，
-          // 拖滑杆时 MaterialApp 会跟着重建 —— 字号表必须重建才能生效。
-          final SkinController? skin = SkinScope.maybeOf(context);
-          // 同步音效开关与音量到内置控制器（关闭或音量归零时立刻停声）。
-          _ownedAudio?.configure(
-            enabled: skin?.liquidSound ?? false,
-            volume:
-                skin?.liquidSoundVolume ??
-                SkinController.defaultLiquidSoundVolume,
-          );
-          // 全局配色主题落在 MeiloSkin 的静态读口上：任何页面读色都在这一帧
-          // 之前吃过最新值（SkinScope 通知 → 本 build 先于子页面跑）。
-          MeiloSkin.activeStyle = skin?.themeStyle ?? MeiloSkin.activeStyle;
-          // 封面取色「低调 / 鲜艳」档：只在对封面取色时生效。
-          MeiloSkin.vividCover =
-              skin != null &&
-              skin.themeSource == ThemeSource.cover &&
-              skin.coverMood == CoverMood.vivid;
-          final double tracking =
-              skin?.letterSpacing ?? MeiloType.defaultTracking;
-          final bool liquidAnimating = _revealController.isAnimating;
-          final ThemeMode effectiveMode = _revealController.effectiveThemeMode(
-            widget.themeController.themeMode,
-          );
-          return ValueListenableBuilder<Color?>(
-            valueListenable: kCoverSeed,
-            builder: (context, coverSeed, _) {
-              // 主题来源：固定配色用 skin.preset；封面取色用当前封面种子色。
-              MeiloSkin.activePreset =
-                  (skin != null &&
-                      skin.themeSource == ThemeSource.cover &&
-                      coverSeed != null)
-                  ? coverPreset(coverSeed, seed2: MeiloSkin.activeCoverSeed2)
-                  : (skin?.preset ?? MeiloSkin.activePreset);
-              return MaterialApp(
-                debugShowCheckedModeBanner: false,
-                title: 'GT Listen',
-                themeMode: effectiveMode,
-                themeAnimationDuration: liquidAnimating
-                    ? Duration.zero
-                    : kThemeAnimationDuration,
-                theme: _appTheme(Brightness.light, tracking),
-                darkTheme: _appTheme(Brightness.dark, tracking),
-                // MaterialApp 会把 WidgetsApp.textStyle 设成 _errorTextStyle
-                // （material/app.dart:45-54：红字 monospace 48 + 黄色双下划线
-                //   decorationColor=Color(0xFFFFFF00)），作为全局兜底 DefaultTextStyle。
-                // 修正样式必须挂在 builder: 上才能包住整个 Navigator；挂在 home: 上
-                // 只覆盖 home 这一条路由，而 showGeneralDialog 推入的弹层路由
-                // （GlassSheet 等）不在其子树内，会拿到那套兜底样式 ——
-                // 表现为弹层里每一个文字都被画上纯黄 #FFFF00 下划线。
-                // builder 外面再套一层字号封顶：固定高度版式（播放页运输区、设置
-                // 列表行、迷你条）最多按 1.3× 排版，系统大字号不再把行压穿。
-                // 必须包在 DefaultTextStyle 外层，弹层路由才一起吃这个上限。
-                builder: (context, child) {
-                  final bool dark = _revealController.effectiveIsDark(
-                    context,
-                    widget.themeController.themeMode,
-                  );
-                  return TextScaleClamp(
-                    child: DefaultTextStyle(
-                      style: MeiloType.style(
-                        size: MeiloSkin.body,
-                        tracking: tracking,
-                        decoration: TextDecoration.none,
-                      ),
-                      child: LiquidThemeReveal(
-                        controller: _revealController,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            // 全局背景层：纯色 / 渐变由 MeiloSkin.pageDecoration 决定。
-                            // 路由页把 Scaffold 底色设透明，整站背景就同源这一层。
-                            // 液体切换进行中把过渡时长压为 0，保证揭示层立刻呈现目标主题色。
-                            AnimatedContainer(
-                              duration: liquidAnimating
-                                  ? Duration.zero
-                                  : MeiloSkin.accentMorph,
-                              curve: Curves.easeInOut,
-                              decoration: MeiloSkin.pageDecoration(dark),
-                            ),
-                            child ?? const SizedBox.shrink(),
-                            // 全局 Toast 挂在这里（而不是 Shell 的 Stack）：
-                            // builder 包住的是整个 Navigator，`child` 里既有
-                            // 首页也有 showGeneralDialog 推入的弹层路由 ——
-                            // 设置页 / 液态预览页是全屏路由、底部抽屉是弹层，
-                            // 原先 ToastLayer 在 Shell 里，是被这两者盖住的：
-                            // 在那些页面上点出提示，用户什么都看不到。放在
-                            // builder 顶层（child 之后）就永远是最上面一层。
-                            const ToastLayer(),
-                          ],
+    // 全 App 的 Ticker 总闸：退到后台 / 切多任务栏的瞬间把整棵页面树冻住
+    // （见 [_appResumed] 与 [didChangeAppLifecycleState]）。放在 MaterialApp
+    // 之外，路由转场、播放页弹簧、底栏形变、跑马灯与全部 AnimationController
+    // 一起停表 —— 不冻的话系统照样按 60/120Hz 给帧，只是没人看得见。
+    return TickerMode(
+      enabled: _appResumed,
+      child: LiquidThemeRevealScope(
+        controller: _revealController,
+        child: ListenableBuilder(
+          listenable: Listenable.merge(<Listenable>[
+            widget.themeController,
+            _revealController,
+          ]),
+          builder: (context, _) {
+            // 字间距来自皮肤滑杆（绝对值 sp）。这里 dependOn 了 SkinScope，
+            // 拖滑杆时 MaterialApp 会跟着重建 —— 字号表必须重建才能生效。
+            final SkinController? skin = SkinScope.maybeOf(context);
+            // 同步音效开关与音量到内置控制器（关闭或音量归零时立刻停声）。
+            _ownedAudio?.configure(
+              enabled: skin?.liquidSound ?? false,
+              volume:
+                  skin?.liquidSoundVolume ??
+                  SkinController.defaultLiquidSoundVolume,
+            );
+            // 全局配色主题落在 MeiloSkin 的静态读口上：任何页面读色都在这一帧
+            // 之前吃过最新值（SkinScope 通知 → 本 build 先于子页面跑）。
+            MeiloSkin.activeStyle = skin?.themeStyle ?? MeiloSkin.activeStyle;
+            // 封面取色「低调 / 鲜艳」档：只在对封面取色时生效。
+            MeiloSkin.vividCover =
+                skin != null &&
+                skin.themeSource == ThemeSource.cover &&
+                skin.coverMood == CoverMood.vivid;
+            final double tracking =
+                skin?.letterSpacing ?? MeiloType.defaultTracking;
+            final bool liquidAnimating = _revealController.isAnimating;
+            final ThemeMode effectiveMode = _revealController.effectiveThemeMode(
+              widget.themeController.themeMode,
+            );
+            return ValueListenableBuilder<Color?>(
+              valueListenable: kCoverSeed,
+              builder: (context, coverSeed, _) {
+                // 主题来源：固定配色用 skin.preset；封面取色用当前封面种子色。
+                MeiloSkin.activePreset =
+                    (skin != null &&
+                        skin.themeSource == ThemeSource.cover &&
+                        coverSeed != null)
+                    ? coverPreset(coverSeed, seed2: MeiloSkin.activeCoverSeed2)
+                    : (skin?.preset ?? MeiloSkin.activePreset);
+                return MaterialApp(
+                  debugShowCheckedModeBanner: false,
+                  title: 'GT Listen',
+                  themeMode: effectiveMode,
+                  themeAnimationDuration: liquidAnimating
+                      ? Duration.zero
+                      : kThemeAnimationDuration,
+                  theme: _appTheme(Brightness.light, tracking),
+                  darkTheme: _appTheme(Brightness.dark, tracking),
+                  // MaterialApp 会把 WidgetsApp.textStyle 设成 _errorTextStyle
+                  // （material/app.dart:45-54：红字 monospace 48 + 黄色双下划线
+                  //   decorationColor=Color(0xFFFFFF00)），作为全局兜底 DefaultTextStyle。
+                  // 修正样式必须挂在 builder: 上才能包住整个 Navigator；挂在 home: 上
+                  // 只覆盖 home 这一条路由，而 showGeneralDialog 推入的弹层路由
+                  // （GlassSheet 等）不在其子树内，会拿到那套兜底样式 ——
+                  // 表现为弹层里每一个文字都被画上纯黄 #FFFF00 下划线。
+                  // builder 外面再套一层字号封顶：固定高度版式（播放页运输区、设置
+                  // 列表行、迷你条）最多按 1.3× 排版，系统大字号不再把行压穿。
+                  // 必须包在 DefaultTextStyle 外层，弹层路由才一起吃这个上限。
+                  builder: (context, child) {
+                    final bool dark = _revealController.effectiveIsDark(
+                      context,
+                      widget.themeController.themeMode,
+                    );
+                    return TextScaleClamp(
+                      child: DefaultTextStyle(
+                        style: MeiloType.style(
+                          size: MeiloSkin.body,
+                          tracking: tracking,
+                          decoration: TextDecoration.none,
+                        ),
+                        child: LiquidThemeReveal(
+                          controller: _revealController,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              // 全局背景层：纯色 / 渐变由 MeiloSkin.pageDecoration 决定。
+                              // 路由页把 Scaffold 底色设透明，整站背景就同源这一层。
+                              // 液体切换进行中把过渡时长压为 0，保证揭示层立刻呈现目标主题色。
+                              AnimatedContainer(
+                                duration: liquidAnimating
+                                    ? Duration.zero
+                                    : MeiloSkin.accentMorph,
+                                curve: Curves.easeInOut,
+                                decoration: MeiloSkin.pageDecoration(dark),
+                              ),
+                              child ?? const SizedBox.shrink(),
+                              // 全局 Toast 挂在这里（而不是 Shell 的 Stack）：
+                              // builder 包住的是整个 Navigator，`child` 里既有
+                              // 首页也有 showGeneralDialog 推入的弹层路由 ——
+                              // 设置页 / 液态预览页是全屏路由、底部抽屉是弹层，
+                              // 原先 ToastLayer 在 Shell 里，是被这两者盖住的：
+                              // 在那些页面上点出提示，用户什么都看不到。放在
+                              // builder 顶层（child 之后）就永远是最上面一层。
+                              const ToastLayer(),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  );
-                },
-                home: Shell(
-                  themeController: widget.themeController,
-                  rules: widget.rules,
-                ),
-              );
-            },
-          );
-        },
+                    );
+                  },
+                  home: Shell(
+                    themeController: widget.themeController,
+                    rules: widget.rules,
+                  ),
+                );
+              },
+            );
+          },
+        ),
       ),
     );
   }
@@ -384,6 +420,18 @@ class _PingshuAppState extends State<PingshuApp> {
 /// 仍然以自己为准，但"没写"的默认值全部对齐了。
 ThemeData _appTheme(Brightness brightness, double tracking) => ThemeData(
   brightness: brightness,
+  // 全 App 的推页动效统一成 Cupertino 那一条（Apple Music 的手感）：从右侧
+  // 整页滑入、旧页跟着左移 1/3 并压暗。Material 默认的 Android 转场是
+  // 「淡入 + 从下方升起」的手机壳味，和我们满屏自绘的页面不搭。
+  //
+  // 只列 android / iOS：桌面与 Web 保持 Flutter 默认（那里没有边缘返回手势，
+  // 也没有 Cupertino 的整页推入语义）。
+  pageTransitionsTheme: const PageTransitionsTheme(
+    builders: <TargetPlatform, PageTransitionsBuilder>{
+      TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+      TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+    },
+  ),
   // 必须透明：否则 Scaffold 会盖死 LiquidAtmosphere 极光层，
   // 玻璃背后只剩均匀纯色，折射/模糊输出同一个纯色 → 玻璃退化成死板色块。
   scaffoldBackgroundColor: Colors.transparent,
@@ -393,81 +441,30 @@ ThemeData _appTheme(Brightness brightness, double tracking) => ThemeData(
   splashFactory: NoSplash.splashFactory,
 );
 
-/// 底部 Tab 切换时的柔和淡入：只改不透明度，不改几何、不重建子树。
+/// 主 Tab 的切换壳：**0ms 直切**，不淡入、不压暗。
 ///
-/// 初始值固定为 1.0 —— 冷启动第一帧必须立刻满不透明显示，不能先闪一下半透明。
-/// [index] 变化时从 [startOpacity] 走一条 easeOut 淡回 1.0；系统要求减少动态
-/// 效果时直接停在 1.0，完全不动。
-class TabFadeSwitcher extends StatefulWidget {
-  const TabFadeSwitcher({
-    super.key,
-    required this.index,
-    required this.child,
-    this.duration = const Duration(milliseconds: 140),
-    this.startOpacity = 0.62,
-  });
+/// 早先这里在切 Tab 时先把整页压到 0.62 再 140ms 淡回 1.0。真机上那一下读起来
+/// 是「闪了一下」：整屏明暗跳变，而用户其实只是换了一页内容。Apple Music /
+/// 微信 / 网易云的底栏切换都是**瞬间换页** —— 页与页之间只有内容差别。
+///
+/// 直切不等于重建：里面那棵 IndexedStack 原样保留，四个 Tab 的 State、滚动
+/// 位置与 TickerMode 全部照旧。这个壳留着，是为了给「切换点」一个稳定的 key
+/// （`tab-fade-transition`），以后要加别的切换效果也只改这一处。
+class TabFadeSwitcher extends StatelessWidget {
+  const TabFadeSwitcher({super.key, required this.index, required this.child});
 
-  /// 当前选中的 Tab 序号；只有它变化才触发淡入。
+  /// 当前选中的 Tab 序号。换页本身由 `IndexedStack.index` 完成，这里留着它
+  /// 是因为调用方按 Tab 序号组织视图树。
   final int index;
 
   /// 被包裹的视图（Shell 里是一棵 IndexedStack，State 与滚动位置全留着）。
   final Widget child;
 
-  final Duration duration;
-  final double startOpacity;
-
   @override
-  State<TabFadeSwitcher> createState() => _TabFadeSwitcherState();
-}
-
-class _TabFadeSwitcherState extends State<TabFadeSwitcher>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _fade = AnimationController(
-    vsync: this,
-    duration: widget.duration,
-    value: 1.0,
+  Widget build(BuildContext context) => KeyedSubtree(
+    key: const ValueKey<String>('tab-fade-transition'),
+    child: child,
   );
-
-  late Animation<double> _opacity = _buildOpacity();
-
-  Animation<double> _buildOpacity() => Tween<double>(
-    begin: widget.startOpacity,
-    end: 1.0,
-  ).animate(CurvedAnimation(parent: _fade, curve: Curves.easeOut));
-
-  @override
-  void didUpdateWidget(covariant TabFadeSwitcher oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.duration != widget.duration) {
-      _fade.duration = widget.duration;
-    }
-    if (oldWidget.startOpacity != widget.startOpacity) {
-      _opacity = _buildOpacity();
-    }
-    if (oldWidget.index != widget.index) {
-      if (Motion.reduced(context)) {
-        _fade.value = 1.0;
-      } else {
-        _fade.forward(from: 0.0);
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _fade.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final reduced = Motion.reduced(context);
-    return FadeTransition(
-      key: const ValueKey<String>('tab-fade-transition'),
-      opacity: reduced ? const AlwaysStoppedAnimation<double>(1.0) : _opacity,
-      child: widget.child,
-    );
-  }
 }
 
 /// 全屏覆盖层。栈序即层级：越靠后越在上。
@@ -660,7 +657,15 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
     // 单条脚本最多等 4 秒；12 条逐个试时 6 秒×N 的尾部等待太长。
     attemptTimeout: const Duration(seconds: 4),
   );
-  late final _player = PlayerService(_state, sources: _sources);
+  late final _player = PlayerService(
+    _state,
+    sources: _sources,
+    // 智能换源逐 (平台, 脚本, 档位) 调 hub.askScript；没有它就只能走老的
+    // 整组链路调度（母带一失败就整组轮转，正是「卡在这首」的来源）。
+    lxHub: _lxHub,
+    // 音质降级 / 跨脚本换源 / 播放失败自动下一首：三类顶部轻提示。
+    onToast: showToast,
+  );
   late final _downloads = DownloadManager(state: _state, sources: _sources);
   final _localMusic = LocalMusicStore.shared;
   final _downloadedLibrary = DownloadedLibraryStore.shared;
@@ -792,12 +797,37 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
   /// 0 = 收起、1 = 展开。播放页有自己那条弹簧（[_playEnter]），不走这条。
   ///
   /// 这些层原来是 Offstage 硬切的：进去「啪」地出现、返回「啪」地消失。现在给
-  /// 进场从右侧 28dp + 淡入、退场反向，和系统页面的推入感一致。
+  /// 进场从右侧整页推入、退场反向滑出，和系统页面的推入感一致。
   late final AnimationController _layerEnter = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 240),
+    duration: kLayerEnterDuration,
     value: 1,
   );
+
+  /// 推入是 350ms 的 [kLayerEnterCurve]（Apple Music 那条：起步快、收尾贴着
+  /// 不动），退出是独立的 320ms [Curves.easeOutCubic]。
+  ///
+  /// **绝不**把进场曲线倒放成退场：`Cubic(0.32, 0.72, 0, 1)` 倒着播就是一条
+  /// easeIn —— 返回的头几帧页面几乎不动，读起来像点了没反应，然后「啪」地
+  /// 滑走。方向不同，曲线也必须是两条。
+  static const Duration kLayerEnterDuration = Duration(milliseconds: 350);
+  static const Duration kLayerExitDuration = Duration(milliseconds: 320);
+  static const Cubic kLayerEnterCurve = Cubic(0.32, 0.72, 0, 1);
+
+  /// 推入 / 退出期间压在新页左侧的那道 18dp 柔和投影（Apple Music 的推页
+  /// 会在两页之间留一条阴影，提示「这是压上来的一层」）。
+  static const double kLayerPushShadowBlur = 18;
+
+  /// 当前这一层的位移进度（0 = 完全在屏幕外、1 = 落位），按动画方向选曲线。
+  double _layerEnterProgress() {
+    final v = _layerEnter.value.clamp(0.0, 1.0);
+    if (_layerEnter.status == AnimationStatus.reverse) {
+      // 退场：v 从 1 走回 0。把 easeOutCubic 作用在「剩余位移」上再取反，
+      // 于是退场也是「起步快、贴边慢」，而不是进场的倒放。
+      return 1.0 - Curves.easeOutCubic.transform(1.0 - v);
+    }
+    return kLayerEnterCurve.transform(v);
+  }
 
   /// 正在进场/退场的那一层（用 entry id 精确标识）；只有它吃 transform，别的层保持原样。
   int? _animEntryId;
@@ -1201,9 +1231,12 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
     // 设置页开关同步到全局：玻璃质感 / 环境光晕呼吸。
     kGlassHiTrans = _state.hiTransGlass;
     kAmbientBreath = _state.ambientBreath;
-    // 底栏材质档（液态玻璃 / 轻磨砂 / 纯色省电）同一条口径：材质层同步读它。
+    // 液态玻璃的两个连续参数同一条口径：材质层同步读它们。
     final skin = _skinListened;
-    if (skin != null) kNavBarMaterial = skin.navBarMaterial;
+    if (skin != null) {
+      kGlassRefraction = skin.glassRefraction;
+      kGlassTransparency = skin.glassTransparency;
+    }
   }
 
   String _palBook = '';
@@ -1636,6 +1669,7 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
     });
     if (animateLayer) {
       final int animId = entry.id;
+      _layerEnter.duration = kLayerEnterDuration;
       _layerEnter.forward(from: 0).whenComplete(() {
         if (!mounted || _animEntryId != animId) return;
         // 进场落地就把「正在动的那一层」清掉（P1-2）：否则 [_animEntryId]
@@ -1836,20 +1870,26 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
       });
       return;
     }
-    // 非播放页：先跑一段 240ms 的退场（淡出 + 右移），跑完再真正摘层；
+    // 非播放页：先跑一段 320ms 的退场（整页右移滑出），跑完再真正摘层；
     // 早先是直接 _dropEntry，返回时「啪」地消失。
+    //
+    // 进场还没走完就按返回：从**当前进度**平滑反向退回，不再等进场落地、
+    // 也不再 0ms 硬切 —— 用户的手指比动画快，界面必须跟着他的节奏走。
     if (entry.layer != _Layer.nowPlaying &&
         !Motion.reduced(context) &&
-        _topEntry?.id == entry.id &&
-        !_layerEnter.isAnimating) {
+        _topEntry?.id == entry.id) {
       // 必须 setState：`_animEntryId` 决定这一层要不要吃位移，写在 setState
       // 外面的话主 build 不重跑、AnimatedBuilder 的 builder 也不会立刻醒 ——
       // 退场动画在跑，页面却定在原地，240ms 后「啪」地消失（P0-3）。
       setState(() => _animEntryId = entry.id);
-      _layerEnter.value = 1;
-      _layerEnter.reverse().whenCompleteOrCancel(() {
-        if (mounted) _dropEntry(entry);
-      });
+      // 320ms 是「满行程」的时长：animateBack 会按剩余行程等比缩短，
+      // 所以中途反向时速度曲线是连续的，不会先顿一下再重新加速。
+      _layerEnter.duration = kLayerExitDuration;
+      _layerEnter
+          .animateBack(0)
+          .whenCompleteOrCancel(() {
+            if (mounted && _topEntry?.id == entry.id) _dropEntry(entry);
+          });
       return;
     }
     _dropEntry(entry);
@@ -2671,9 +2711,10 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
     // 每帧把开关同步一次：设置页一改，玻璃质感/呼吸立刻生效。
     kGlassHiTrans = _state.hiTransGlass;
     kAmbientBreath = _state.ambientBreath;
-    // 底栏材质档也是同步读口（navGlassShell 里没有 context 可查），
-    // 在这里每帧对齐一次：外观页一改，底栏与迷你条当场换材质，不必重启。
-    kNavBarMaterial = skin.navBarMaterial;
+    // 液态玻璃的折射 / 透明度也是同步读口，在这里每帧对齐一次：
+    // 外观页一改，底栏与迷你条当场换材质，不必重启。
+    kGlassRefraction = skin.glassRefraction;
+    kGlassTransparency = skin.glassTransparency;
     // 四个主 Tab 统一同一块纸面（问题 #19）：以前首页/发现用 plainDecoration、
     // 书库/设置用 pageDecoration，切换 Tab 时底栏上方那条留白会换色，视觉上
     // 像多出一条色差带。现在一律走 pageDecoration。
@@ -2705,6 +2746,18 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
           playing: _topLayer == _Layer.nowPlaying,
           progress: _playEnter.value,
         );
+
+    // 底栏被播放页**完全**盖住（已落位、无拖拽、无动画）时才可以整块 Offstage：
+    // 半开状态仍要画 —— 形变容器就是从迷你条原位长出来的，底下必须有东西。
+    // 三个液态玻璃着色器（迷你条 / 底栏药丸 / 搜索圆钮）每帧都要两次整屏拷贝
+    // （模糊 + 折射），在播放页底下空转就是纯烧 GPU。
+    final hideDocked =
+        _topLayer == _Layer.nowPlaying &&
+        !_closingPlay &&
+        !_draggingPlay &&
+        !_playEnter.isAnimating &&
+        _edgeSwipeProgress.value <= 0 &&
+        _playEnter.value >= 1.0;
 
     // 播放页归哪一层，只看它在栈里的位置（P0-1）。
     //
@@ -2818,9 +2871,7 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
                                   _topLayer != _Layer.nowPlaying &&
                                   _animEntryId == _topEntry?.id &&
                                   !Motion.reduced(context)
-                              ? Curves.easeOutCubic.transform(
-                                  _layerEnter.value.clamp(0.0, 1.0),
-                                )
+                              ? _layerEnterProgress()
                               : 0.0;
                           if (p <= 0.001 && !edgeUnder && layerP <= 0.001) {
                             return child!;
@@ -2936,43 +2987,57 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
           // 折射），三个面就是六次；同一组里模糊与霜层只做一次，只剩折射各算
           // 各的。三者互不重叠（普通态上下两行、紧凑态左右同排），满足
           // 「玻璃看不见玻璃」的前提。Skia（模拟器）下该组是空操作。
-          child: GlassBackdropGroup(
-            child: IgnorePointer(
-              ignoring: !showBottomBars,
-              child: MeasureSize(
-                onChange: (size) {
-                  // live 高度：只喂下载胶囊的 `bottom`（它必须跟着真实高度走，
-                  // 收折那 320ms 里才不会悬在半空）。
-                  _liveBottomClusterPx = size.height;
-                  // 形变途中只记账不广播，落地由 [_onMorphStatus] 补一次。
-                  if (_dockMorph.isAnimating) return;
-                  // 收折态量到的是 68dp 的紧凑高度：**不**写回内容页的留白。
-                  // 写回去等于「一折叠，三页的底部留白跟着缩 50dp」，内容不足
-                  // 一屏的短列表会被弹回顶部（P2-1）。留白恒按展开态预留。
-                  if (_dockCompact) return;
-                  _bottomClusterPx = size.height;
-                  _state.markBottomClusterHeight(size.height);
-                },
-                child: SafeArea(
-                  top: false,
-                  // 底栏恒为悬浮胶囊，底部安全区一律让开。
-                  bottom: true,
-                  child: ListenableBuilder(
-                    listenable: _state,
-                    builder: (context, _) {
-                      // 播放条在第一次播放后**常驻**：换集时 setEpisode 会把
-                      // position 归零，若直接用它判断，播放条会先塌下去再弹出来
-                      // （库的 AnimatedSize 300ms）—— 用户看到的「回缩再出现」。
-                      // 播放条只属于「已经加载进库的那本书」：App 不再自带书目，
-                      // 冷启动时 bookId 可能指向一本已经不存在的书，那会画出一条
-                      // 空标题的幽灵播放条。
-                      // 「上次听」常驻在底部播放条上（首屏那张座舱已撤）：
-                      // 冷启动时断点书往往还没进内存库，但只要历史里还有它，
-                      // 标题与封面就还在，播放条照样先立起来 —— 点它再走取表。
-                      final active = _resumeId.isNotEmpty;
-                      if (active) _hasPlayedOnce = true;
-                      return _buildBottomDock(isDark, _hasPlayedOnce);
+          child: Offstage(
+            // 完全被播放页盖住时停止绘制（见 hideDocked）：State、实测高度、
+            // 玻璃配方全部保留，开始下拉手势或点关闭的瞬间就切回 offstage:
+            // false —— 过渡的第一帧已经是一整条画好的底栏，不会掉帧。
+            offstage: hideDocked,
+            child: TickerMode(
+              // 被播放页 / 键盘挡住时连 Ticker 一起停：跑马灯、均衡器、
+              // 玻璃形变都不该在看不见的地方继续烧帧。
+              enabled: showBottomBars,
+              child: GlassBackdropGroup(
+                child: IgnorePointer(
+                  ignoring: !showBottomBars,
+                  child: MeasureSize(
+                    onChange: (size) {
+                      // live 高度：只喂下载胶囊的 `bottom`（它必须跟着真实高度走，
+                      // 收折那 320ms 里才不会悬在半空）。
+                      _liveBottomClusterPx = size.height;
+                      // 形变途中只记账不广播，落地由 [_onMorphStatus] 补一次。
+                      if (_dockMorph.isAnimating) return;
+                      // 收折态量到的是 68dp 的紧凑高度：**不**写回内容页的留白。
+                      // 写回去等于「一折叠，三页的底部留白跟着缩 50dp」，内容不足
+                      // 一屏的短列表会被弹回顶部（P2-1）。留白恒按展开态预留。
+                      if (_dockCompact) return;
+                      _bottomClusterPx = size.height;
+                      _state.markBottomClusterHeight(size.height);
                     },
+                    child: SafeArea(
+                      top: false,
+                      // 底栏恒为悬浮胶囊，底部安全区一律让开。
+                      bottom: true,
+                      child: ListenableBuilder(
+                        // 只盯结构变化：底栏的字幕、封面、下载角标、选中态都
+                        // 不是「每 200ms 变一次」的量。绑在 _state 上等于每
+                        // 200ms 重建一次三块玻璃 + 跑马灯（Issue #9）。
+                        listenable: _state.structuralChanges,
+                        builder: (context, _) {
+                          // 播放条在第一次播放后**常驻**：换集时 setEpisode 会把
+                          // position 归零，若直接用它判断，播放条会先塌下去再弹出来
+                          // （库的 AnimatedSize 300ms）—— 用户看到的「回缩再出现」。
+                          // 播放条只属于「已经加载进库的那本书」：App 不再自带书目，
+                          // 冷启动时 bookId 可能指向一本已经不存在的书，那会画出一条
+                          // 空标题的幽灵播放条。
+                          // 「上次听」常驻在底部播放条上（首屏那张座舱已撤）：
+                          // 冷启动时断点书往往还没进内存库，但只要历史里还有它，
+                          // 标题与封面就还在，播放条照样先立起来 —— 点它再走取表。
+                          final active = _resumeId.isNotEmpty;
+                          if (active) _hasPlayedOnce = true;
+                          return _buildBottomDock(isDark, _hasPlayedOnce);
+                        },
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -2990,7 +3055,10 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
         // MeasureSize 里为什么不回填折叠态），拿它定位会让胶囊在收折后悬空
         // 一大截。合并 `_dockMorph` 一起听，形变中途也能逐帧跟上。
         ListenableBuilder(
-          listenable: Listenable.merge(<Listenable>[_state, _dockMorph]),
+          listenable: Listenable.merge(<Listenable>[
+            _state.structuralChanges,
+            _dockMorph,
+          ]),
           builder: (context, _) => Positioned(
             left: 0,
             right: 0,
@@ -3002,7 +3070,10 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
             child: IgnorePointer(
               ignoring: !showBottomBars,
               child: ListenableBuilder(
-                listenable: Listenable.merge(<Listenable>[_downloads, _state]),
+                listenable: Listenable.merge(<Listenable>[
+                  _downloads,
+                  _state.structuralChanges,
+                ]),
                 builder: (context, _) {
                   final running = <DownloadTask>[
                     for (final DownloadTask t in _downloads.tasks)
@@ -3271,7 +3342,9 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
           childOwnsContentFade: ModeScope.of(context) == AppMode.music,
           reduced: Motion.reduced(context),
           child: DeferredRebuild(
-            listenable: _state,
+            // 只盯结构变化：播放页的进度条自己订 positionListenable，
+            // 整页树不再随 200ms 上报重建（Issue #9）。
+            listenable: _state.structuralChanges,
             defer: playerSheetAnimating,
             builder: (context) => ModeScope.of(context) == AppMode.music
                 ? NowPlaying(
@@ -3441,12 +3514,29 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
       child: swipeChild,
       builder: (context, inner) {
         final animate = entry.id == _animEntryId && !Motion.reduced(context);
-        final t = animate
-            ? Curves.easeOutCubic.transform(_layerEnter.value.clamp(0.0, 1.0))
-            : 1.0;
+        final t = animate ? _layerEnterProgress() : 1.0;
+        Widget page = inner!;
+        // 推入 / 退出期间在新页左缘压一道 18dp 柔和投影：两页之间的分界靠
+        // 阴影读出来，不靠描边或色差。落位（t→1）时投影一起淡到 0，
+        // 静止态一个像素都不多画。
+        if (animate && t < 0.999) {
+          page = DecoratedBox(
+            decoration: BoxDecoration(
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.26 * (1 - t)),
+                  blurRadius: kLayerPushShadowBlur,
+                  spreadRadius: -2,
+                  offset: const Offset(-6, 0),
+                ),
+              ],
+            ),
+            child: page,
+          );
+        }
         return Transform.translate(
           offset: Offset((1 - t) * screenWidth, 0),
-          child: inner,
+          child: page,
         );
       },
     );
@@ -3503,9 +3593,7 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
               _topLayer != _Layer.nowPlaying &&
               _animEntryId == _topEntry?.id &&
               !Motion.reduced(context)) {
-            final double topT = Curves.easeOutCubic.transform(
-              _layerEnter.value.clamp(0.0, 1.0),
-            );
+            final double topT = _layerEnterProgress();
             if (topT < 0.999) {
               underShift = -screenWidth * 0.25 * topT;
               underDim = 0.10 * topT;
@@ -3572,10 +3660,8 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
     final dock = _MeiloDock(
       index: _tabIndex,
       dark: isDark,
-      refract: skin.glass,
       fixed: false,
       showLabels: skin.showDockLabels,
-      material: skin.navBarMaterial,
       morph: morph,
       onExpand: () {
         HapticFeedback.selectionClick();
@@ -3725,107 +3811,95 @@ class _ShellState extends State<Shell> with TickerProviderStateMixin {
   Widget _buildTabView(int index) {
     switch (index) {
       case 1:
-        return _groupGlass(
-          DiscoverView(
-            key: _tabRootKeys[1],
-            state: _state,
-            onOpenPlaylist: _openPlaylist,
-            palette: _pal,
-            onOpenBook: _openBook,
-            // 快捷入口一律走 [_onTabSelected]：它负责 visited、设置页深度与
-            // 切完之后的底栏形态（[_syncDockToTab]）。自己 setState 改
-            // _tabIndex 会让底栏停在上一个 Tab 的收/展状态上。
-            onOpenLibrary: () => _onTabSelected(2),
-            onOpenAll: () {
-              HapticFeedback.selectionClick();
-              _pushLayer(_Layer.allBooks);
-            },
-            onOpenCategory: _openCategory,
-            onOpenArtist: _openArtist,
-          ),
+        return DiscoverView(
+          key: _tabRootKeys[1],
+          state: _state,
+          onOpenPlaylist: _openPlaylist,
+          palette: _pal,
+          onOpenBook: _openBook,
+          // 快捷入口一律走 [_onTabSelected]：它负责 visited、设置页深度与
+          // 切完之后的底栏形态（[_syncDockToTab]）。自己 setState 改
+          // _tabIndex 会让底栏停在上一个 Tab 的收/展状态上。
+          onOpenLibrary: () => _onTabSelected(2),
+          onOpenAll: () {
+            HapticFeedback.selectionClick();
+            _pushLayer(_Layer.allBooks);
+          },
+          onOpenCategory: _openCategory,
+          onOpenArtist: _openArtist,
         );
       case 2:
-        return _groupGlass(
-          ShelfView(
-            key: _tabRootKeys[2],
-            state: _state,
-            palette: _pal,
-            onOpenBook: _openBookFromLibrary,
-            onResumeCurrent: _resumeCurrent,
-            onOpenHistory: _openEpisode,
-            // 收藏里存的是 bookId，冷启动后库里还没有这本书 —— 交给 Shell 现取。
-            onEnsureBook: _ensureAdopted,
-            // 库页只留四个入口，列表在二级页里看（点进去才知道有几首）。
-            onOpenMusicList: _openMusicList,
-            // 「我的歌单」与「我喜欢」走的是与发现页同一个歌单详情页。
-            onOpenPlaylist: _openPlaylist,
-            // 「已置顶 / 最近添加」里的歌手卡进艺术家页（与搜索页同一个入口）。
-            onOpenArtist: _openArtistPage,
-            onOpenDiscover: () => _onTabSelected(1),
-          ),
+        return ShelfView(
+          key: _tabRootKeys[2],
+          state: _state,
+          palette: _pal,
+          onOpenBook: _openBookFromLibrary,
+          onResumeCurrent: _resumeCurrent,
+          onOpenHistory: _openEpisode,
+          // 收藏里存的是 bookId，冷启动后库里还没有这本书 —— 交给 Shell 现取。
+          onEnsureBook: _ensureAdopted,
+          // 库页只留四个入口，列表在二级页里看（点进去才知道有几首）。
+          onOpenMusicList: _openMusicList,
+          // 「我的歌单」与「我喜欢」走的是与发现页同一个歌单详情页。
+          onOpenPlaylist: _openPlaylist,
+          // 「已置顶 / 最近添加」里的歌手卡进艺术家页（与搜索页同一个入口）。
+          onOpenArtist: _openArtistPage,
+          onOpenDiscover: () => _onTabSelected(1),
         );
       case 3:
-        return _groupGlass(
-          SettingsView(
-            key: _settingsKey,
-            state: _state,
-            palette: _pal,
-            player: _player,
-            rules: widget.rules,
-            lxHub: _lxHub,
-            downloads: _downloads,
-            themeController: _effectiveThemeController,
-            onDeepChanged: (deep) {
-              if (!mounted || deep == _settingsDeep) return;
-              setState(() => _settingsDeep = deep);
-            },
-          ),
+        return SettingsView(
+          key: _settingsKey,
+          state: _state,
+          palette: _pal,
+          player: _player,
+          rules: widget.rules,
+          lxHub: _lxHub,
+          downloads: _downloads,
+          themeController: _effectiveThemeController,
+          onDeepChanged: (deep) {
+            if (!mounted || deep == _settingsDeep) return;
+            setState(() => _settingsDeep = deep);
+          },
         );
       // 0 = 首页。HomeView 的构造签名是契约（另一条线在填内部），
       // 这里只负责接线：开书 / 去书库 / 开搜索全部复用 Shell 现有入口。
       default:
-        return _groupGlass(
-          HomeView(
-            key: _tabRootKeys[0],
-            state: _state,
-            onOpenPlaylist: _openPlaylist,
-            onOpenDaily: _openDailySongs,
-            palette: _pal,
-            onOpenBook: _openBook,
-            onOpenHistory: _openEpisode,
-            // 头像直达账号 / 设置：SettingsView 的账号板块就在第一格，
-            // 切到设置 Tab 即可（不另造路由，保持单壳 + 底栏）。
-            onOpenAccount: () {
-              // 走 [_onTabSelected]：它会同步 visited 与切完之后的底栏形态。
-              _onTabSelected(3);
-              final settings = _settingsKey.currentState;
-              if (settings != null) {
-                settings.openGroup(SettingsGroup.account);
-              } else {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (!mounted) return;
-                  _settingsKey.currentState?.openGroup(SettingsGroup.account);
-                });
-              }
-            },
-            // 音乐回忆 / Replay：复用音乐库那张 ReplayPage 的压层入口。
-            onOpenReplay: () {
-              HapticFeedback.selectionClick();
-              _openMusicList(const MusicListRequest(MusicListKind.replay));
-            },
-            onOpenLibrary: () => _onTabSelected(2),
-            onOpenSearch: () {
-              HapticFeedback.selectionClick();
-              _openSearch();
-            },
-          ),
+        return HomeView(
+          key: _tabRootKeys[0],
+          state: _state,
+          onOpenPlaylist: _openPlaylist,
+          onOpenDaily: _openDailySongs,
+          palette: _pal,
+          onOpenBook: _openBook,
+          onOpenHistory: _openEpisode,
+          // 头像直达账号 / 设置：SettingsView 的账号板块就在第一格，
+          // 切到设置 Tab 即可（不另造路由，保持单壳 + 底栏）。
+          onOpenAccount: () {
+            // 走 [_onTabSelected]：它会同步 visited 与切完之后的底栏形态。
+            _onTabSelected(3);
+            final settings = _settingsKey.currentState;
+            if (settings != null) {
+              settings.openGroup(SettingsGroup.account);
+            } else {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted) return;
+                _settingsKey.currentState?.openGroup(SettingsGroup.account);
+              });
+            }
+          },
+          // 音乐回忆 / Replay：复用音乐库那张 ReplayPage 的压层入口。
+          onOpenReplay: () {
+            HapticFeedback.selectionClick();
+            _openMusicList(const MusicListRequest(MusicListKind.replay));
+          },
+          onOpenLibrary: () => _onTabSelected(2),
+          onOpenSearch: () {
+            HapticFeedback.selectionClick();
+            _openSearch();
+          },
         );
     }
   }
-
-  /// 一页的玻璃面共享一次背景读取（[GlassBackdropGroup]）。
-  static Widget _groupGlass(Widget child) =>
-      _kGroupGlass ? GlassBackdropGroup(child: child) : child;
 }
 
 /// 管理主 Tab 视图树在未被覆盖时响应 [AppState] 更新，
@@ -3952,15 +4026,15 @@ class _OpeningHud extends StatelessWidget {
 /// 底部悬浮控制台 —— 材质配方在 lib/core/liquid_glass.dart，形态与选中态在
 /// lib/ui/meilo_dock.dart（库 GlassTabBar 的薄壳）。
 ///
-/// 这里只做「把 Shell 的状态翻译成参数」：Tab 清单、要不要折射、贴底与否、
-/// 以及当前播放内容的封面主色。底栏的几何与指示块由 MeiloDock 交给库组件决定
+/// 这里只做「把 Shell 的状态翻译成参数」：Tab 清单、贴底与否、以及当前播放
+/// 内容的封面主色。折射强度直接订阅 `SkinScope.glassRefraction`（见 MeiloDock），
+/// 不再从这个薄壳里转一手。底栏的几何与指示块由 MeiloDock 交给库组件决定
 /// —— 以前这套参数（barHeight / indicatorColor / iconSize…）散在这里，
 /// 一改就是两处漂移。
 class _MeiloDock extends StatelessWidget {
   const _MeiloDock({
     required this.index,
     required this.dark,
-    required this.refract,
     required this.fixed,
     required this.tracking,
     required this.onSelected,
@@ -3968,7 +4042,6 @@ class _MeiloDock extends StatelessWidget {
     required this.morph,
     required this.onExpand,
     this.showLabels = true,
-    this.material,
     this.palette,
   });
 
@@ -3984,16 +4057,10 @@ class _MeiloDock extends StatelessWidget {
   /// 四格是否显示文字标签（外观页「底栏显示文字」）。
   final bool showLabels;
 
-  /// 底栏材质档（外观页「导航栏材质」）：真液态玻璃 / 轻磨砂 / 纯色省电。
-  final NavBarMaterial? material;
-
   /// 当前这本书（或这首歌）的封面调色板。只有它的 accent 会被带进底栏 ——
   /// 而且只带进选中格的图标与文字（源码 GlassBottomBar.kt:1089）。
   /// null = 还没有任何封面（冷启动首屏、纯搜索态），退回主题强调色。
   final CoverPalette? palette;
-
-  /// 「液态玻璃」开关：开着走库的折射 shader，关掉把厚度与色散收平。
-  final bool refract;
 
   /// 贴底长条模式。
   final bool fixed;
@@ -4063,13 +4130,11 @@ class _MeiloDock extends StatelessWidget {
       dark: dark,
       accent: palette?.accent,
       tabs: ModeScope.isMusic(context) ? _tabsMusic : _tabs,
-      refract: refract,
       fixed: fixed,
       tracking: tracking,
       morph: morph,
       onExpand: onExpand,
       showLabels: showLabels,
-      material: material,
       onSelected: onSelected,
       onSearch: onSearch,
     );

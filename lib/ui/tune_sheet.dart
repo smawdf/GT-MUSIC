@@ -11,11 +11,13 @@ import '../music_feed.dart';
 import '../music_platform.dart';
 import '../music_quality.dart';
 import '../music_search.dart';
+import '../state.dart';
 import 'ios/app_icons.dart';
 import 'ios/kit.dart';
 import 'common.dart';
 import 'ios/sheet.dart';
 import 'sheet.dart';
+import 'smart_failover_sheet.dart';
 
 /// 播放页音质胶囊点开后弹的那张表：上半「换源」，下半「播放音质」。
 ///
@@ -41,6 +43,9 @@ Future<TunePick?> showTuneSheet({
   /// 白底完全不是一套 —— 这个坑在 meilo_skin.dart 的 sheetDark 注释里记过。
   bool dark = true,
   MusicSongSearch? search,
+
+  /// 有 AppState 时，表底会多一行「智能换源设置」快捷入口。
+  AppState? state,
 }) async {
   // 换源目录是一次性用品：表关掉连 HttpClient 一起释放，不在页面上养连接池。
   final owned = search == null ? MusicSongSearch() : null;
@@ -63,6 +68,7 @@ Future<TunePick?> showTuneSheet({
             showQuality: showQuality,
             dark: dark,
             search: search ?? owned!,
+            state: state,
           ),
         ),
       ),
@@ -105,6 +111,7 @@ class TuneSheetContent extends StatefulWidget {
     this.actual,
     this.showQuality = true,
     this.dark = true,
+    this.state,
   });
 
   /// 预填进搜索框的「歌名 歌手」。
@@ -124,6 +131,9 @@ class TuneSheetContent extends StatefulWidget {
 
   final MusicSongSearch search;
   final bool dark;
+
+  /// 设置页的 AppState；给 null 时不摆「智能换源设置」那一行（老测试不受影响）。
+  final AppState? state;
 
   @override
   State<TuneSheetContent> createState() => _TuneSheetContentState();
@@ -256,6 +266,38 @@ class _TuneSheetContentState extends State<TuneSheetContent> {
                   if (widget.showQuality) ...[
                     IosSectionHeader('播放音质 · ${_playing.label}'),
                     _qualityCard(dark),
+                  ],
+                  if (widget.state != null) ...[
+                    const SizedBox(height: 12),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: IosGroupedCard(
+                        dark: dark,
+                        children: [
+                          IosListRow(
+                            key: const ValueKey<String>(
+                              'tune-smart-failover-entry',
+                            ),
+                            leading: IosGlyph(
+                              AppIcons.swapVert,
+                              dark: dark,
+                            ),
+                            title: '智能换源设置',
+                            subtitle: widget.state!.smartFailover.summary(),
+                            trailing: Icon(
+                              AppIcons.chevronRight,
+                              size: 18,
+                              color: MeiloSkin.faint(dark),
+                            ),
+                            onTap: () => showSmartFailoverSheet(
+                              context: context,
+                              state: widget.state!,
+                              dark: dark,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ],
               ),

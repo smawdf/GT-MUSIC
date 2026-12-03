@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'local_music.dart';
 import 'models.dart';
 import 'remote_catalog.dart';
 
@@ -48,13 +49,27 @@ class FavMeta {
   /// 收藏那一刻的毫秒时间戳 —— 只用于排序，不影响能否恢复。
   final int atMillis;
 
+  /// 本地音乐 / 单曲下载的源站标识。
+  ///
+  /// 这两类书的 id 本身就是 `local:<...>`（见 [LocalTrack.toBookAudio]），
+  /// 没有可切的源前缀 —— 源站就是「本机」。
+  static const String localSourceId = 'local';
+
   /// 把一本已入库的书拍成快照。收藏只可能发生在播放页，那时书必然在库里。
   factory FavMeta.ofBook(BookAudio book, {int? atMillis}) {
-    final sourceId = RemoteBook.sourceOfLocalId(book.id) ?? RemoteBook.echo;
+    // 本地音乐 / 单曲下载：占位 id 不是「源前缀 + 源站 id」，按首字母切前缀
+    // 会把 `local:...` 切成 `ocal:...` 并把源记成回声（Issue #10c：收藏后
+    // 元数据损坏、回放恢复找不到文件）。整串原样留在 [remoteId] 里。
+    final isLocal = book.id.startsWith(LocalTrack.ridPrefix);
+    final sourceId = isLocal
+        ? localSourceId
+        : (RemoteBook.sourceOfLocalId(book.id) ?? RemoteBook.echo);
     return FavMeta(
       id: book.id,
       sourceId: sourceId,
-      remoteId: book.id.length > 1 ? book.id.substring(1) : book.id,
+      remoteId: isLocal
+          ? book.id
+          : (book.id.length > 1 ? book.id.substring(1) : book.id),
       title: book.title,
       artist: book.artist,
       cover: book.cover,
@@ -114,16 +129,24 @@ class FavMeta {
     final m = raw.cast<String, Object?>();
     final id = '${m['id'] ?? ''}';
     if (id.isEmpty) return null;
+    final isLocal = id.startsWith(LocalTrack.ridPrefix);
+    final rawSource = '${m['source'] ?? ''}';
+    final rawRid = '${m['rid'] ?? ''}';
+    // 老版本 / 老备份里本地曲目被错记成「回声 + ocal:...」：认得出来就顺手
+    // 修回原样，收藏页与回放恢复都不必再兼容这种坏行。
+    final brokenLocal =
+        isLocal && (rawSource == RemoteBook.echo || rawRid.startsWith('ocal:'));
     return FavMeta(
       id: id,
       // 老备份里可能缺源字段：认本地 id 的前缀，认不出来就当回声。
-      sourceId:
-          '${m['source'] ?? ''}'.isEmpty
-          ? (RemoteBook.sourceOfLocalId(id) ?? RemoteBook.echo)
-          : '${m['source']}',
-      remoteId: '${m['rid'] ?? ''}'.isEmpty
-          ? (id.length > 1 ? id.substring(1) : id)
-          : '${m['rid']}',
+      sourceId: isLocal || brokenLocal
+          ? localSourceId
+          : (rawSource.isEmpty
+                ? (RemoteBook.sourceOfLocalId(id) ?? RemoteBook.echo)
+                : rawSource),
+      remoteId: isLocal
+          ? id
+          : (rawRid.isEmpty ? (id.length > 1 ? id.substring(1) : id) : rawRid),
       title: '${m['title'] ?? ''}',
       artist: '${m['artist'] ?? ''}',
       cover: '${m['cover'] ?? ''}',

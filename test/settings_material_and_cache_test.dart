@@ -30,49 +30,60 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
-    // 全局材质量是材质层的每帧读口，用例之间必须复位，否则会串味。
-    kNavBarMaterial = NavBarMaterial.liquid;
+    // 全局材质读口是材质层的每帧读口，用例之间必须复位，否则会串味。
+    kGlassRefraction = kDefaultGlassRefraction;
+    kGlassTransparency = kDefaultGlassTransparency;
     kGlassHiTrans = true;
     AudioCache.maxBudgetBytes = AudioCache.budgetBytes;
   });
 
   tearDown(() {
-    kNavBarMaterial = NavBarMaterial.liquid;
+    kGlassRefraction = kDefaultGlassRefraction;
+    kGlassTransparency = kDefaultGlassTransparency;
     kGlassHiTrans = true;
     AudioCache.maxBudgetBytes = AudioCache.budgetBytes;
     CoverCache.useDirectory(null);
     LyricDiskCache.useDirectory(null);
   });
 
-  // ── ① 皮肤三件套：材质档 / 底栏自动收起 / 底栏文字 ──────────────────────
-  group('SkinController 底栏材质与两个开关', () {
-    test('默认值保持既有行为：液态玻璃 + 自动收起 + 显示文字', () {
+  // ── ① 皮肤：液态玻璃两个参数 + 底栏两个开关 ────────────────────────────
+  group('SkinController 液态玻璃参数与两个开关', () {
+    test('默认值：0.60 / 0.40 + 自动收起 + 显示文字', () {
+      expect(kDefaultGlassRefraction, 0.60);
+      expect(kDefaultGlassTransparency, 0.40);
       final skin = SkinController();
-      expect(skin.navBarMaterial, NavBarMaterial.liquid);
+      expect(skin.glassRefraction, kDefaultGlassRefraction);
+      expect(skin.glassTransparency, kDefaultGlassTransparency);
       expect(skin.dockAutoCollapse, isTrue);
       expect(skin.showDockLabels, isTrue);
-      // 全局读口与实例同值（构造完就同步过一次）。
-      expect(kNavBarMaterial, NavBarMaterial.liquid);
     });
 
-    test('三档材质都能落盘并读回，且同步写进全局读口', () async {
-      for (final material in NavBarMaterial.values) {
-        SharedPreferences.setMockInitialValues(<String, Object>{});
-        final skin = SkinController();
-        await skin.setNavBarMaterial(material);
-        // 同步：不等下一个 await，材质层立刻就能读到新档。
-        expect(kNavBarMaterial, material);
-        expect(
-          (await SharedPreferences.getInstance()).getString(
-            SkinController.keyNavBarMaterial,
-          ),
-          material.id,
-        );
+    test('两个参数都能落盘并读回，且同步写进全局读口', () async {
+      final skin = SkinController();
+      await skin.setGlassRefraction(0.83);
+      await skin.setGlassTransparency(0.12);
+      // 同步：不等下一个 await，材质层立刻就能读到新值。
+      expect(kGlassRefraction, 0.83);
+      expect(kGlassTransparency, 0.12);
+      final sp = await SharedPreferences.getInstance();
+      expect(sp.getDouble(SkinController.keyGlassRefraction), 0.83);
+      expect(sp.getDouble(SkinController.keyGlassTransparency), 0.12);
 
-        final again = await SkinController.load();
-        expect(again.navBarMaterial, material);
-        expect(kNavBarMaterial, material);
-      }
+      final again = await SkinController.load();
+      expect(again.glassRefraction, 0.83);
+      expect(again.glassTransparency, 0.12);
+      expect(kGlassRefraction, 0.83);
+      expect(kGlassTransparency, 0.12);
+    });
+
+    test('越界值一律夹到 0..1', () async {
+      final skin = SkinController();
+      await skin.setGlassRefraction(2.5);
+      await skin.setGlassTransparency(-1.0);
+      expect(skin.glassRefraction, 1.0);
+      expect(skin.glassTransparency, 0.0);
+      expect(kGlassRefraction, 1.0);
+      expect(kGlassTransparency, 0.0);
     });
 
     test('两个底栏开关落盘并读回', () async {
@@ -87,73 +98,108 @@ void main() {
       expect(again.showDockLabels, isFalse);
     });
 
-    test('盘上是非法材质 id 时回落液态玻璃', () async {
+    test('老用户迁移：旧三档材质键映射到折射 / 透明度', () async {
+      // frosted → 无折射、略厚的 0.35。
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'skin.nav_bar_material': 'frosted',
+      });
+      var skin = await SkinController.load();
+      expect(skin.glassRefraction, 0.0);
+      expect(skin.glassTransparency, 0.35);
+
+      // solid → 无折射、几乎不透明的 0.05。
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'skin.nav_bar_material': 'solid',
+      });
+      skin = await SkinController.load();
+      expect(skin.glassRefraction, 0.0);
+      expect(skin.glassTransparency, 0.05);
+
+      // liquid + 以前关过「折射与色散」→ 不折射，但保留默认通透度。
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'skin.nav_bar_material': 'liquid',
+        'skin.glass': false,
+      });
+      skin = await SkinController.load();
+      expect(skin.glassRefraction, 0.0);
+      expect(skin.glassTransparency, 0.40);
+
+      // 认不出的旧 id（以及全新安装）→ 默认平衡档。
       SharedPreferences.setMockInitialValues(<String, Object>{
         'skin.nav_bar_material': 'metal',
-        'skin.dock_auto_collapse': true,
-        'skin.dock_labels': true,
       });
-      final skin = await SkinController.load();
-      expect(skin.navBarMaterial, NavBarMaterial.liquid);
-      expect(NavBarMaterial.fromId('metal'), NavBarMaterial.liquid);
-      expect(NavBarMaterial.fromId(null), NavBarMaterial.liquid);
+      skin = await SkinController.load();
+      expect(skin.glassRefraction, kDefaultGlassRefraction);
+      expect(skin.glassTransparency, kDefaultGlassTransparency);
     });
 
-    test('reset() 把三项一起回默认并清盘', () async {
+    test('新键存在时不再看旧键', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'skin.nav_bar_material': 'solid',
+        'skin.glass_refraction': 0.7,
+        'skin.glass_transparency': 0.9,
+      });
+      final skin = await SkinController.load();
+      expect(skin.glassRefraction, 0.7);
+      expect(skin.glassTransparency, 0.9);
+    });
+
+    test('reset() 把参数与两个开关一起回默认并清盘', () async {
       final skin = SkinController();
-      await skin.setNavBarMaterial(NavBarMaterial.solid);
+      await skin.setGlassRefraction(0.9);
+      await skin.setGlassTransparency(0.8);
       await skin.setDockAutoCollapse(false);
       await skin.setShowDockLabels(false);
 
       await skin.reset();
-      expect(skin.navBarMaterial, NavBarMaterial.liquid);
+      expect(skin.glassRefraction, kDefaultGlassRefraction);
+      expect(skin.glassTransparency, kDefaultGlassTransparency);
       expect(skin.dockAutoCollapse, isTrue);
       expect(skin.showDockLabels, isTrue);
-      // 全局读口也要跟着回默认，否则底栏会停在上一档（纯色）画。
-      expect(kNavBarMaterial, NavBarMaterial.liquid);
+      // 全局读口也要跟着回默认，否则底栏会停在上一组参数上画。
+      expect(kGlassRefraction, kDefaultGlassRefraction);
+      expect(kGlassTransparency, kDefaultGlassTransparency);
 
       final sp = await SharedPreferences.getInstance();
-      expect(sp.getString(SkinController.keyNavBarMaterial), isNull);
+      expect(sp.getDouble(SkinController.keyGlassRefraction), isNull);
+      expect(sp.getDouble(SkinController.keyGlassTransparency), isNull);
       expect(sp.getBool(SkinController.keyDockAutoCollapse), isNull);
       expect(sp.getBool(SkinController.keyShowDockLabels), isNull);
     });
 
-    test('reload() 从盘上重读三项（恢复备份之后走这条）', () async {
+    test('reload() 从盘上重读（恢复备份之后走这条）', () async {
       final skin = SkinController();
       final sp = await SharedPreferences.getInstance();
-      await sp.setString(
-        SkinController.keyNavBarMaterial,
-        NavBarMaterial.frosted.id,
-      );
+      await sp.setDouble(SkinController.keyGlassRefraction, 0.2);
+      await sp.setDouble(SkinController.keyGlassTransparency, 0.75);
       await sp.setBool(SkinController.keyDockAutoCollapse, false);
       await sp.setBool(SkinController.keyShowDockLabels, false);
 
       await skin.reload();
-      expect(skin.navBarMaterial, NavBarMaterial.frosted);
+      expect(skin.glassRefraction, 0.2);
+      expect(skin.glassTransparency, 0.75);
       expect(skin.dockAutoCollapse, isFalse);
       expect(skin.showDockLabels, isFalse);
-      expect(kNavBarMaterial, NavBarMaterial.frosted);
+      expect(kGlassRefraction, 0.2);
+      expect(kGlassTransparency, 0.75);
     });
   });
-
-  // ── ② 备份：五个新键的导出 / 恢复 / 拒收 ────────────────────────────────
-  group('SettingsBackup 新键', () {
-    test('五个键都在白名单里并原样往返', () async {
+  // ── ② 备份：两个液态玻璃键的导出 / 恢复 / 旧键忽略 ──────────────────────
+  group('SettingsBackup 液态玻璃键', () {
+    test('两个新键都在白名单里并原样往返', () async {
       SharedPreferences.setMockInitialValues(<String, Object>{
-        'skin.nav_bar_material': 'solid',
+        'skin.glass_refraction': 0.83,
+        'skin.glass_transparency': 0.12,
         'skin.dock_auto_collapse': false,
-        'skin.dock_labels': false,
         'set.cacheBudgetMb': 2048,
         'set.wifiOnlyPreload': true,
       });
       final body = await backup.exportJson();
       final exported =
           Map<String, Object?>.from(jsonDecode(body) as Map)['prefs']! as Map;
-      expect(exported['skin.nav_bar_material'], 'solid');
-      expect(exported['skin.dock_auto_collapse'], isFalse);
-      expect(exported['skin.dock_labels'], isFalse);
-      expect(exported['set.cacheBudgetMb'], 2048);
-      expect(exported['set.wifiOnlyPreload'], isTrue);
+      expect(exported['skin.glass_refraction'], 0.83);
+      expect(exported['skin.glass_transparency'], 0.12);
+      expect(exported.containsKey('skin.nav_bar_material'), isFalse);
 
       // 换一台「干净」的设备恢复。
       SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -163,16 +209,33 @@ void main() {
       expect(restored.skipped, 0);
 
       final sp = await SharedPreferences.getInstance();
-      expect(sp.getString('skin.nav_bar_material'), 'solid');
+      expect(sp.getDouble('skin.glass_refraction'), 0.83);
+      expect(sp.getDouble('skin.glass_transparency'), 0.12);
       expect(sp.getBool('skin.dock_auto_collapse'), isFalse);
-      expect(sp.getBool('skin.dock_labels'), isFalse);
       expect(sp.getInt('set.cacheBudgetMb'), 2048);
       expect(sp.getBool('set.wifiOnlyPreload'), isTrue);
     });
 
+    test('越界的数值被夹到 0..1，整数也认', () async {
+      final result = await backup.applyJson(
+        jsonEncode(<String, Object>{
+          'app': 'gt_listen',
+          'version': 1,
+          'prefs': <String, Object>{
+            'skin.glass_refraction': 7,
+            'skin.glass_transparency': -3,
+          },
+        }),
+      );
+      expect(result.applied, 2);
+      final sp = await SharedPreferences.getInstance();
+      expect(sp.getDouble('skin.glass_refraction'), 1.0);
+      expect(sp.getDouble('skin.glass_transparency'), 0.0);
+    });
+
     test('非法值整键拒收：不覆盖本机当前设置', () async {
       SharedPreferences.setMockInitialValues(<String, Object>{
-        'skin.nav_bar_material': 'frosted',
+        'skin.glass_refraction': 0.33,
         'set.cacheBudgetMb': 512,
       });
       final result = await backup.applyJson(
@@ -180,24 +243,43 @@ void main() {
           'app': 'gt_listen',
           'version': 1,
           'prefs': <String, Object>{
-            // 认不出的材质 id / 不在五档里的预算 / 类型不对的三个开关。
-            'skin.nav_bar_material': 'metal',
+            // 类型不对的折射 / 字符串透明度 / 不在五档里的预算。
+            'skin.glass_refraction': 'strong',
+            'skin.glass_transparency': 'clear',
             'set.cacheBudgetMb': 300,
-            'skin.dock_auto_collapse': 'yes',
-            'skin.dock_labels': 1,
-            'set.wifiOnlyPreload': 'true',
           },
         }),
       );
 
       expect(result.applied, 0);
-      expect(result.skipped, 5);
+      expect(result.skipped, 3);
       final sp = await SharedPreferences.getInstance();
-      expect(sp.getString('skin.nav_bar_material'), 'frosted');
+      expect(sp.getDouble('skin.glass_refraction'), 0.33);
+      expect(sp.getDouble('skin.glass_transparency'), isNull);
       expect(sp.getInt('set.cacheBudgetMb'), 512);
-      expect(sp.getBool('skin.dock_auto_collapse'), isNull);
-      expect(sp.getBool('skin.dock_labels'), isNull);
-      expect(sp.getBool('set.wifiOnlyPreload'), isNull);
+    });
+
+    test('旧备份里的 skin.nav_bar_material 平滑忽略，不报错也不覆盖新键', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'skin.glass_refraction': 0.5,
+      });
+      final result = await backup.applyJson(
+        jsonEncode(<String, Object>{
+          'app': 'gt_listen',
+          'version': 1,
+          'prefs': <String, Object>{
+            'skin.nav_bar_material': 'solid',
+            'skin.dock_labels': false,
+          },
+        }),
+      );
+
+      expect(result.ok, isTrue);
+      expect(result.applied, 1);
+      expect(result.unknown, 1);
+      final sp = await SharedPreferences.getInstance();
+      expect(sp.getDouble('skin.glass_refraction'), 0.5);
+      expect(sp.getString('skin.nav_bar_material'), isNull);
     });
 
     test('0 也是合法的缓存预算（不限 / 手动管理）', () async {
@@ -216,90 +298,93 @@ void main() {
     });
   });
 
-  // ── ③ 三条材质路径 ──────────────────────────────────────────────────────
-  group('navGlassShell 材质分岔', () {
-    Widget shell(NavBarMaterial material) {
-      kNavBarMaterial = material;
-      return MaterialApp(
-        home: Scaffold(
+  // ── ③ navGlassShell：永远液态玻璃，只有高对比度 / 形变期退化 ─────────────
+  group('navGlassShell 只有液态玻璃一条路', () {
+    Widget shell({
+      LiquidGlassSettings? settings,
+      double? refraction,
+      double? transparency,
+      bool flat = false,
+      bool highContrast = false,
+    }) => MaterialApp(
+      home: MediaQuery(
+        data: MediaQueryData(highContrast: highContrast),
+        child: Scaffold(
           body: Center(
             child: navGlassShell(
               dark: false,
-              settings: kNavGlassLight,
+              settings: settings,
+              refraction: refraction,
+              transparency: transparency,
               radius: BorderRadius.circular(28),
               width: 320,
               height: 56,
+              flat: flat,
               child: const Center(child: Text('玻璃')),
             ),
           ),
         ),
-      );
-    }
+      ),
+    );
 
-    testWidgets('frosted：轻磨砂面（有模糊、没有库玻璃组件）', (tester) async {
-      await tester.pumpWidget(shell(NavBarMaterial.frosted));
+    testWidgets('默认：库的 GlassContainer，子树照常挂载', (tester) async {
+      await tester.pumpWidget(shell(settings: kNavGlassLight));
       await tester.pump();
 
-      expect(find.byType(FrostedNavSurface), findsOneWidget);
-      expect(find.byType(SolidNavSurface), findsNothing);
-      expect(find.byType(BackdropFilter), findsOneWidget);
-      // 关键：这一档根本不进折射管线。
-      expect(find.byType(GlassContainer), findsNothing);
-      // 子树照常挂载（底栏四格、迷你条内容都在里面）。
-      expect(find.text('玻璃'), findsOneWidget);
-
-      final blur = tester.widget<BackdropFilter>(find.byType(BackdropFilter));
-      expect(blur.filter, isNotNull);
-      expect(FrostedNavSurface.blurSigma, 22);
-    });
-
-    testWidgets('solid：纯色面（零模糊、零离屏层）', (tester) async {
-      await tester.pumpWidget(shell(NavBarMaterial.solid));
-      await tester.pump();
-
-      expect(find.byType(SolidNavSurface), findsOneWidget);
-      expect(find.byType(FrostedNavSurface), findsNothing);
-      expect(find.byType(BackdropFilter), findsNothing);
-      expect(find.byType(GlassContainer), findsNothing);
-      expect(find.text('玻璃'), findsOneWidget);
-    });
-
-    testWidgets('liquid：仍是库的玻璃组件（默认档零变化）', (tester) async {
-      await tester.pumpWidget(shell(NavBarMaterial.liquid));
-      await tester.pump();
-
-      expect(find.byType(FrostedNavSurface), findsNothing);
-      expect(find.byType(SolidNavSurface), findsNothing);
       expect(find.byType(GlassContainer), findsWidgets);
+      expect(find.byType(SolidNavSurface), findsNothing);
+      expect(find.byType(FlatNavSurface), findsNothing);
       expect(find.text('玻璃'), findsOneWidget);
     });
 
-    testWidgets('液态玻璃总开关关掉时退成纯色面（一条离屏层都不留）', (tester) async {
-      kGlassHiTrans = false;
-      await tester.pumpWidget(shell(NavBarMaterial.liquid));
+    testWidgets('传折射 / 透明度：壳现算一份（0 折射 → thickness 归零）', (tester) async {
+      await tester.pumpWidget(
+        shell(refraction: 0.0, transparency: 0.9),
+      );
       await tester.pump();
 
-      // 「不要玻璃」= 零模糊、零折射：这一档连库组件都不挂。
-      expect(find.byType(SolidNavSurface), findsOneWidget);
-      expect(find.byType(BackdropFilter), findsNothing);
-      expect(find.byType(GlassContainer), findsNothing);
-      expect(find.byType(FrostedNavSurface), findsNothing);
+      final pc = tester.widget<GlassContainer>(
+        find.byType(GlassContainer).first,
+      );
+      expect(pc.settings!.thickness, 0.0);
+      expect(pc.settings!.refractiveIndex, 1.0);
+      expect(pc.settings!.chromaticAberration, 0.0);
+      // transparency 0.9 → 浅色 frostOpacity 从 0.90 lerp 到 0.15。
+      expect(pc.settings!.frostOpacity, closeTo(0.225, 0.001));
     });
 
-    testWidgets('选了轻磨砂就不受液态玻璃总开关影响', (tester) async {
-      kGlassHiTrans = false;
-      await tester.pumpWidget(shell(NavBarMaterial.frosted));
+    testWidgets('高对比度：退回 SolidNavSurface，一条离屏层都不留', (tester) async {
+      await tester.pumpWidget(
+        shell(settings: kNavGlassLight, highContrast: true),
+      );
       await tester.pump();
 
-      // 轻磨砂本来就不吃折射管线：关掉总开关不该把它降级成纯色。
-      expect(find.byType(FrostedNavSurface), findsOneWidget);
-      expect(find.byType(SolidNavSurface), findsNothing);
+      expect(find.byType(SolidNavSurface), findsOneWidget);
       expect(find.byType(GlassContainer), findsNothing);
+      expect(find.byType(BackdropFilter), findsNothing);
+    });
+
+    testWidgets('形变途中：FlatNavSurface，不挂玻璃组件', (tester) async {
+      await tester.pumpWidget(shell(settings: kNavGlassLight, flat: true));
+      await tester.pump();
+
+      expect(find.byType(FlatNavSurface), findsOneWidget);
+      expect(find.byType(GlassContainer), findsNothing);
+      expect(find.text('玻璃'), findsOneWidget);
+    });
+
+    testWidgets('液态玻璃总开关不再影响底栏（老用户升级不吃亏）', (tester) async {
+      kGlassHiTrans = false;
+      await tester.pumpWidget(shell(settings: kNavGlassLight));
+      await tester.pump();
+
+      expect(find.byType(GlassContainer), findsWidgets);
+      expect(find.byType(SolidNavSurface), findsNothing);
     });
   });
 
-  // ── ④ MeiloDock 的轻量档 ────────────────────────────────────────────────
-  group('MeiloDock 轻量材质', () {
+  // ── ④ MeiloDock：只有液态玻璃一条路，参数来自 SkinScope / 显式入参 ──────
+  group('MeiloDock 液态玻璃', () {
     const tabs = <MeiloDockTab>[
       MeiloDockTab(icon: Icons.home_outlined, label: '首页'),
       MeiloDockTab(icon: Icons.explore, label: '发现'),
@@ -307,30 +392,36 @@ void main() {
       MeiloDockTab(icon: Icons.settings_outlined, label: '设置'),
     ];
 
-    Future<void> pumpDock(
+    Future<SkinController> pumpDock(
       WidgetTester tester, {
-      NavBarMaterial material = NavBarMaterial.frosted,
+      double? refraction,
+      double? transparency,
       bool showLabels = true,
       ValueChanged<int>? onSelected,
       VoidCallback? onSearch,
+      SkinController? skin,
     }) async {
-      kNavBarMaterial = material;
+      final controller = skin ?? SkinController();
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Center(
-              child: SizedBox(
-                width: 400,
-                height: 80,
-                child: MeiloDock(
-                  index: 0,
-                  dark: false,
-                  tabs: tabs,
-                  material: material,
-                  showLabels: showLabels,
-                  morph: const AlwaysStoppedAnimation<double>(0),
-                  onSelected: onSelected ?? (_) {},
-                  onSearch: onSearch ?? () {},
+        SkinScope(
+          controller: controller,
+          child: MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: SizedBox(
+                  width: 400,
+                  height: 80,
+                  child: MeiloDock(
+                    index: 0,
+                    dark: false,
+                    tabs: tabs,
+                    refraction: refraction,
+                    transparency: transparency,
+                    showLabels: showLabels,
+                    morph: const AlwaysStoppedAnimation<double>(0),
+                    onSelected: onSelected ?? (_) {},
+                    onSearch: onSearch ?? () {},
+                  ),
                 ),
               ),
             ),
@@ -338,29 +429,49 @@ void main() {
         ),
       );
       await tester.pump();
+      return controller;
     }
 
-    testWidgets('frosted：不挂库的四格条，四格与搜索圆都在', (tester) async {
+    testWidgets('永远由库的 GlassTabBar 承载，四格与搜索圆都在', (tester) async {
       await pumpDock(tester);
 
-      // 折射组件一个都不该挂（那是这一档要省掉的全部开销）。
-      expect(find.byType(GlassTabBar), findsNothing);
-      expect(find.byType(FrostedNavSurface), findsWidgets);
+      expect(find.byType(GlassTabBar), findsOneWidget);
+      expect(find.byType(SolidNavSurface), findsNothing);
+      expect(find.byType(FlatNavSurface), findsNothing);
       for (final tab in tabs) {
-        expect(find.text(tab.label), findsOneWidget);
+        // 选中格（首页）在库的 GlassTabBar 里会同时挂两份字形（普通 + 选中），
+        // 所以只断言「在场」而不锁数量。
+        expect(find.text(tab.label), findsWidgets);
       }
       expect(find.byKey(const Key('dock-lightweight-search')), findsOneWidget);
     });
 
-    testWidgets('solid：底栏整条零 BackdropFilter', (tester) async {
-      await pumpDock(tester, material: NavBarMaterial.solid);
-      expect(find.byType(SolidNavSurface), findsWidgets);
-      expect(find.byType(GlassTabBar), findsNothing);
-      // 两颗紧凑圆与四格条都走同一条纯色快路径：整条底栏没有一处模糊。
-      expect(find.byType(BackdropFilter), findsNothing);
+    testWidgets('订阅 SkinScope：皮肤里的折射 / 透明度直接进 GlassTabBar', (tester) async {
+      final skin = SkinController(
+        glassRefraction: 0.0,
+        glassTransparency: 0.9,
+      );
+      await pumpDock(tester, skin: skin);
+
+      final bar = tester.widget<GlassTabBar>(find.byType(GlassTabBar));
+      expect(bar.settings!.thickness, 0.0);
+      expect(bar.settings!.frostOpacity, closeTo(0.225, 0.001));
     });
 
-    testWidgets('frosted：点第三格提交 2', (tester) async {
+    testWidgets('显式入参覆盖皮肤（外观页预览用）', (tester) async {
+      final skin = SkinController(
+        glassRefraction: 0.0,
+        glassTransparency: 0.9,
+      );
+      await pumpDock(tester, skin: skin, refraction: 1.0, transparency: 0.0);
+
+      final bar = tester.widget<GlassTabBar>(find.byType(GlassTabBar));
+      expect(bar.settings!.thickness, closeTo(54.0, 0.001));
+      expect(bar.settings!.refractiveIndex, closeTo(1.52, 0.001));
+      expect(bar.settings!.frostOpacity, closeTo(0.90, 0.001));
+    });
+
+    testWidgets('点第三格提交 2', (tester) async {
       final picked = <int>[];
       await pumpDock(tester, onSelected: picked.add);
       await tester.tap(find.text('书库'));
@@ -376,14 +487,7 @@ void main() {
       // 图标仍在（找的是 MeiloDockTab 里的字形）。
       expect(find.byIcon(Icons.home_outlined), findsWidgets);
     });
-
-    testWidgets('liquid：仍由库的 GlassTabBar 承载', (tester) async {
-      await pumpDock(tester, material: NavBarMaterial.liquid);
-      expect(find.byType(GlassTabBar), findsOneWidget);
-      expect(find.byType(SolidNavSurface), findsNothing);
-    });
   });
-
   // ── ⑤ 缓存预算与三块缓存 ────────────────────────────────────────────────
   group('AudioCache 预算', () {
     setUp(() {

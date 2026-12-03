@@ -2,10 +2,17 @@
 /// 分组曲目卡）。与远端歌单页同一条起播链路，只是数据来自本机而不是源站。
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
-import 'package:flutter/cupertino.dart' show CupertinoPageRoute;
+import 'package:flutter/cupertino.dart'
+    show
+        CupertinoAlertDialog,
+        CupertinoDialogAction,
+        CupertinoPageRoute,
+        CupertinoTextField,
+        showCupertinoDialog;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -267,7 +274,7 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
   Future<void> _rename() async {
     final pl = _playlist;
     if (pl == null) return;
-    final name = await showDialog<String>(
+    final name = await showCupertinoDialog<String>(
       context: context,
       builder: (ctx) => _NameDialog(initial: pl.name, title: '重命名歌单'),
     );
@@ -343,8 +350,8 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
                         headerTitleSize: 26,
                         headerTitleLineHeight: 32,
                         headerHorizontal: 28,
-                        // 动作区是「双胶囊 + 整理歌曲圆钮」，骨架也要占出圆钮那块。
-                        hasCompactAction: true,
+                        // 动作区只剩「播放 / 随机播放」双胶囊。
+                        hasCompactAction: false,
                       )
                     : pl == null
                     ? Center(
@@ -511,8 +518,7 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
                               SliverToBoxAdapter(
                                 child: ReorderableListView.builder(
                                   shrinkWrap: true,
-                                  physics:
-                                      const NeverScrollableScrollPhysics(),
+                                  physics: const NeverScrollableScrollPhysics(),
                                   buildDefaultDragHandles: false,
                                   itemCount: songs.length,
                                   // onReorderItem 已把「移除后位移」算进 newIndex。
@@ -523,29 +529,26 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
                                       newIndex,
                                     );
                                   },
-                                  itemBuilder: (context, index) =>
-                                      KeyedSubtree(
-                                        key: ValueKey<String>(
-                                          'reorder-${songs[index].rid}-$index',
-                                        ),
-                                        child: _songRow(songs, index),
-                                      ),
+                                  itemBuilder: (context, index) => KeyedSubtree(
+                                    key: ValueKey<String>(
+                                      'reorder-${songs[index].rid}-$index',
+                                    ),
+                                    child: _songRow(songs, index),
+                                  ),
                                 ),
                               )
                             else
-                              // 非编辑态走分组卡：行与行之间的发丝线与全站一致，
-                              // 不用再手画。IosListRow 自带 16dp 内距，外面只留
-                              // 卡片与屏幕的边（以前还包一层 16 → 32dp 双缩进）。
-                              SliverPadding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: IosKit.rowInset,
+                              // 无卡片、无外框：与 AlbumPage / MusicPlaylistPage /
+                              // ArtistPage 一致的透明通铺列表（行距由 IosListRow 自管）。
+                              IosGroupedSliver(
+                                dark: true,
+                                color: Colors.transparent,
+                                dividerColor: Colors.white.withValues(
+                                  alpha: 0.10,
                                 ),
-                                sliver: IosGroupedSliver(
-                                  dark: true,
-                                  itemCount: shown.length,
-                                  itemBuilder: (context, index) =>
-                                      _songRow(shown, index),
-                                ),
+                                itemCount: shown.length,
+                                itemBuilder: (context, index) =>
+                                    _songRow(shown, index),
                               ),
                           // 底栏高度是运行时实测的：订阅后换曲 / 迷你条
                           // 出现或消失时，留白立刻跟上。
@@ -600,30 +603,63 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
           onTap: _close,
         ),
         trailing: <Widget>[
-          if (pl != null) ...[
-            _glassCircle(
-              key: const ValueKey<String>('custom-playlist-rename'),
-              label: '重命名歌单',
-              icon: AppIcons.edit,
-              onTap: _rename,
+          if (pl != null)
+            // 右上角只留一颗 ⋯：重命名 / 排序整理 / 删除都收进菜单，
+            // 不再并排三颗圆钮。
+            Builder(
+              builder: (menuContext) => _glassCircle(
+                key: const ValueKey<String>('custom-playlist-more'),
+                label: '更多',
+                icon: AppIcons.more,
+                onTap: () => unawaited(_showPlaylistMenu(menuContext)),
+              ),
             ),
-            const SizedBox(width: 10),
-            _glassCircle(
-              key: const ValueKey<String>('custom-playlist-sort'),
-              label: _editing ? '完成排序' : '编辑排序',
-              icon: _editing ? AppIcons.check : AppIcons.swapVert,
-              onTap: () => setState(() => _editing = !_editing),
-            ),
-            const SizedBox(width: 10),
-            _glassCircle(
-              key: const ValueKey<String>('custom-playlist-delete'),
-              label: '删除歌单',
-              icon: AppIcons.delete,
-              onTap: _delete,
-            ),
-          ],
         ],
       ),
+    );
+  }
+
+  /// 歌单级「⋯」菜单：重命名、排序 / 整理歌曲、删除歌单。
+  Future<void> _showPlaylistMenu(BuildContext anchor) async {
+    final pl = _playlist;
+    if (pl == null) return;
+    final box = anchor.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final dark = iosIsDark(context);
+    await showIosContextMenu(
+      context: context,
+      dark: dark,
+      anchorRect: box.localToGlobal(Offset.zero) & box.size,
+      preview: IosContextPreviewCard(
+        dark: dark,
+        coverUrl: pl.cover,
+        title: pl.name.isEmpty ? '未命名歌单' : pl.name,
+        subtitle: '自建歌单 · ${pl.trackCount} 首',
+      ),
+      actions: <IosContextAction>[
+        IosContextAction(
+          label: '重命名歌单',
+          icon: AppIcons.edit,
+          onTap: () => unawaited(_rename()),
+        ),
+        IosContextAction(
+          label: _editing ? '完成排序' : '整理歌曲',
+          icon: _editing ? AppIcons.check : AppIcons.swapVert,
+          onTap: () {
+            if (pl.songs.isEmpty) {
+              showToast('歌单里还没有歌');
+              return;
+            }
+            setState(() => _editing = !_editing);
+          },
+        ),
+        IosContextAction(
+          label: '删除歌单',
+          icon: AppIcons.delete,
+          destructive: true,
+          onTap: () => unawaited(_delete()),
+        ),
+      ],
     );
   }
 
@@ -664,63 +700,14 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
     );
   }
 
-  /// Apple Music 双等宽胶囊 + 下方紧凑的「整理歌曲」圆钮（保留
-  /// custom-playlist-edit 契约，测试与用户入口都不动）。
+  /// Apple Music 双等宽胶囊。整理歌曲收进右上角 ⋯ 菜单，不再多摆一颗圆钮。
   Widget _actions(CustomPlaylist pl) {
     final enabled = pl.songs.isNotEmpty && !_busy;
-    return Column(
-      children: <Widget>[
-        DetailPlayShuffleBar(
-          playKey: const ValueKey<String>('custom-playlist-play'),
-          shuffleKey: const ValueKey<String>('custom-playlist-shuffle'),
-          onPlay: enabled ? () => _playAll() : null,
-          onShuffle: enabled ? () => _playAll(shuffle: true) : null,
-        ),
-        const SizedBox(height: 10),
-        _circleAction(
-          key: const ValueKey<String>('custom-playlist-edit'),
-          label: _editing ? '完成' : '整理歌曲',
-          icon: _editing ? AppIcons.check : AppIcons.edit,
-          onTap: pl.songs.isEmpty
-              ? null
-              : () => setState(() => _editing = !_editing),
-        ),
-      ],
-    );
-  }
-
-  Widget _circleAction({
-    required Key key,
-    required String label,
-    required IconData icon,
-    required VoidCallback? onTap,
-  }) {
-    final live = onTap != null;
-    return Semantics(
-      button: true,
-      label: label,
-      child: Pressable(
-        key: key,
-        onTap: onTap,
-        builder: (context, pressed) => AnimatedScale(
-          scale: pressed ? 0.92 : 1,
-          duration: Motion.fast,
-          child: Container(
-            width: 46,
-            height: 46,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: Colors.white.withValues(alpha: pressed ? 0.26 : 0.18),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.30)),
-            ),
-            child: Icon(
-              icon,
-              size: 21,
-              color: live ? Colors.white : Colors.white.withValues(alpha: 0.45),
-            ),
-          ),
-        ),
-      ),
+    return DetailPlayShuffleBar(
+      playKey: const ValueKey<String>('custom-playlist-play'),
+      shuffleKey: const ValueKey<String>('custom-playlist-shuffle'),
+      onPlay: enabled ? () => _playAll() : null,
+      onShuffle: enabled ? () => _playAll(shuffle: true) : null,
     );
   }
 
@@ -849,36 +836,27 @@ class _NameDialogState extends State<_NameDialog> {
       context,
       override: SkinScope.maybeOf(context)?.accent,
     );
-    return AlertDialog(
-      backgroundColor: MeiloSkin.card(dark),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(MeiloSkin.radiusHero),
-      ),
-      title: Text(
-        widget.title,
-        style: MeiloType.title3(iosTracking(context))
-            .copyWith(color: MeiloSkin.text(dark)),
-      ),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        maxLines: 1,
-        onSubmitted: (value) => Navigator.of(context).pop(value.trim()),
-        cursorColor: accent,
-        style: MeiloType.body(iosTracking(context))
-            .copyWith(color: MeiloSkin.text(dark)),
-        decoration: InputDecoration(
-          hintText: '歌单名称',
-          hintStyle: MeiloType.body(iosTracking(context))
-              .copyWith(color: MeiloSkin.faint(dark)),
+    return CupertinoAlertDialog(
+      title: Text(widget.title),
+      content: Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: CupertinoTextField(
+          controller: _controller,
+          autofocus: true,
+          maxLines: 1,
+          placeholder: '歌单名称',
+          cursorColor: accent,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (value) => Navigator.of(context).pop(value.trim()),
         ),
       ),
       actions: <Widget>[
-        TextButton(
+        CupertinoDialogAction(
           onPressed: () => Navigator.of(context).pop(),
           child: Text('取消', style: TextStyle(color: MeiloSkin.sub(dark))),
         ),
-        TextButton(
+        CupertinoDialogAction(
+          isDefaultAction: true,
           onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
           child: Text('完成', style: TextStyle(color: accent)),
         ),

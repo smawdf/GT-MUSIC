@@ -157,16 +157,37 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   });
 
-  testWidgets('空档点下去给一句实话，不开空页', (tester) async {
+  testWidgets('空的音乐分类直接进二级页，不再用 Toast 拦人', (tester) async {
     final state = AppState();
     MusicListRequest? opened;
     await _pumpShelf(tester, state, onOpenMusicList: (r) => opened = r);
     await tester.pump();
 
-    await tester.tap(find.text('我的收藏'));
-    await tester.pump();
-    expect(opened, isNull);
-    expect(toastMsg.value, '还没有收藏的歌');
-    await tester.pump(const Duration(seconds: 3));
+    Future<void> tapRow(String title) async {
+      final row = find.text(title);
+      await tester.ensureVisible(row);
+      await tester.pump();
+      await tester.tap(row);
+      await tester.pump();
+    }
+
+    await tapRow('我的收藏');
+    expect(opened?.kind, MusicListKind.favorites);
+
+    opened = null;
+    await tapRow('收藏的专辑');
+    expect(opened?.kind, MusicListKind.favoriteAlbums);
+
+    opened = null;
+    await tapRow('收藏的歌手');
+    expect(opened?.kind, MusicListKind.favoriteArtists);
+
+    opened = null;
+    await tapRow('收藏的歌单');
+    expect(opened?.kind, MusicListKind.favoritePlaylists);
+
+    opened = null;
+    await tapRow('最近播放');
+    expect(opened?.kind, MusicListKind.recent);
   });
 }

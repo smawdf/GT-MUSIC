@@ -262,6 +262,14 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   bool _albumsFilling = false;
   bool _albumsDone = false;
 
+  /// 屏幕上正在展示的那张「最新发布」。
+  ///
+  /// 与 [_albums] 解耦是 Issue #4 的根因修复：后台 [_fillAlbums] 每续接一页
+  /// 都可能带来一张更新的专辑，若直接 `pickLatestRelease(_albums)`，封面每次
+  /// 换人都会让 [CoverArt] 走一遍「清空 → 暗底 → 淡入」，整个「最新发布」卡
+  /// 闪到分页结束。这里只在首包与全部续接完成后各定一次，中间绝不动它。
+  ArtistAlbum? _displayedLatestAlbum;
+
   /// 屏幕上真正摆出来的那份曲目（不是截断到 8 首的预览份）。
   ///
   /// 新口径还在路上时继续展示上一桶，保证列表不清空、专辑区块不动。
@@ -367,6 +375,10 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         _manualSource = false;
         _moreBusy = false;
         _albums = detail.albums;
+        // 首包只定一次「最新发布」；后续续接在 [_fillAlbums] 收尾时统一裁决。
+        _displayedLatestAlbum = detail.albums.length > 1
+            ? pickLatestRelease(detail.albums)
+            : null;
         _albumsFilling = false;
         _albumsDone = false;
         _similar = detail.similarArtists;
@@ -428,7 +440,9 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     final p = _detail?.profile;
     if (p == null) return widget.row;
     final qqMid = p.source == MusicSearchSource.qq
-        ? (p.id.isNotEmpty && int.tryParse(p.id) == null ? p.id : widget.row.mid)
+        ? (p.id.isNotEmpty && int.tryParse(p.id) == null
+              ? p.id
+              : widget.row.mid)
         : '';
     return MusicSearchRow(
       kind: MusicSearchKind.artist,
@@ -752,8 +766,49 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     } catch (_) {
       // 续接失败就保留已拿到的：首屏照常可用，不为「更多专辑」报错。
     } finally {
-      if (gen == _loadGen) _albumsFilling = false;
+      if (gen == _loadGen) {
+        _albumsFilling = false;
+        // 分页过程里**绝不**改动「最新发布」，等全部拉完才在这里裁决一次。
+        await _commitLatestAlbum(gen);
+      }
     }
+  }
+
+  /// 分页收尾时把「最新发布」和已拿到的全量专辑对齐 —— 每次续接最多一次。
+  ///
+  /// 换图前先 [precacheImage] 预热新封面，再单次 `setState`；配合 [AnimatedSwitcher]
+  /// 只留一次柔和交叉过渡，不会中途反复闪白 / 闪黑（Issue #4）。
+  Future<void> _commitLatestAlbum(int gen) async {
+    if (!mounted || gen != _loadGen) return;
+    final finalLatest = _albums.length > 1 ? pickLatestRelease(_albums) : null;
+    if (!_isDifferentAlbum(_displayedLatestAlbum, finalLatest)) return;
+    // 预热失败的封面照常交给 CoverArt 自己重试：这里只负责「到位再换」。
+    final url = _latestCoverUrl(finalLatest);
+    if (url.isNotEmpty) {
+      try {
+        await precacheImage(NetworkImage(url), context).catchError((_) {});
+      } catch (_) {
+        // 静默：网络图取不到不影响卡片照常显示。
+      }
+    }
+    if (!mounted || gen != _loadGen) return;
+    setState(() => _displayedLatestAlbum = finalLatest);
+  }
+
+  String _latestCoverUrl(ArtistAlbum? album) {
+    if (album == null) return '';
+    if (album.cover.isNotEmpty) return album.cover;
+    final profileCover = _detail?.profile.cover ?? '';
+    return profileCover.isNotEmpty ? profileCover : widget.row.cover;
+  }
+
+  static bool _isDifferentAlbum(ArtistAlbum? a, ArtistAlbum? b) {
+    if (identical(a, b)) return false;
+    if (a == null || b == null) return a != b;
+    if (a.mid.isNotEmpty || b.mid.isNotEmpty) {
+      return a.mid != b.mid || a.name != b.name;
+    }
+    return a.id != b.id || a.name != b.name;
   }
 
   static String _albumKey(ArtistAlbum a) =>
@@ -801,6 +856,9 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         _moreBusy = false;
         _sortGen++;
         _albums = detail.albums;
+        _displayedLatestAlbum = detail.albums.length > 1
+            ? pickLatestRelease(detail.albums)
+            : null;
         // 上一位的续接已被作废，它的 finally 不会再清这个标记：这里必须重置。
         _albumsFilling = false;
         _albumsDone = false;
@@ -891,7 +949,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final detail = _detail;
-    final latestAlbum = _albums.length > 1 ? pickLatestRelease(_albums) : null;
+    // 只认已裁决的那张：后台续接期间它保持不变，卡片不会反复换封面。
+    final latestAlbum = _displayedLatestAlbum;
     final activeSongs = _activeSongs;
     // 曲目下面还有没有别的段落（专辑横排 / 相似艺人 / 简介）。
     //
@@ -907,8 +966,10 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         activeSongs.length > _previewSongCount;
     final songRows = showPreview ? _previewSongCount : activeSongs.length;
     // 专辑横排：先摘掉「最新发布」那张，再按当前排序口径排。
+    final shownLatest =
+        latestAlbum ?? (_albums.length == 1 ? _albums.first : null);
     final stripAlbums = sortArtistAlbums(
-      _albums.where((a) => !identical(a, latestAlbum)).toList(growable: false),
+      _albums.where((a) => !identical(a, shownLatest)).toList(growable: false),
       _albumSort,
     );
     final size = MediaQuery.sizeOf(context);
@@ -1009,7 +1070,22 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                                   _latestRelease(_albums.first),
                                 ] else if (latestAlbum != null) ...[
                                   IosSectionHeader('最新发布'),
-                                  _latestRelease(latestAlbum),
+                                  // 换「最新发布」时只做一次 240ms 的柔和交叉淡入：
+                                  // 新封面已经 precache 过，不会出现清空 → 暗底 → 淡入
+                                  // 的三段闪烁（Issue #4）。
+                                  AnimatedSwitcher(
+                                    duration: const Duration(milliseconds: 240),
+                                    switchInCurve: Curves.easeOut,
+                                    switchOutCurve: Curves.easeIn,
+                                    child: KeyedSubtree(
+                                      key: ValueKey<String>(
+                                        'artist-latest-'
+                                        '${latestAlbum.mid.isNotEmpty ? latestAlbum.mid : latestAlbum.id}'
+                                        '|${latestAlbum.name}',
+                                      ),
+                                      child: _latestRelease(latestAlbum),
+                                    ),
+                                  ),
                                 ],
                                 const SizedBox(height: MeiloSkin.gapCard),
                               ],
@@ -1900,6 +1976,9 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         pressedScale: 0.96,
         borderRadius: IosKit.cardRadius,
         child: Container(
+          // 固定最小高：标题 1 行 / 2 行切换时卡片高度不变，下方热门歌曲
+          // 不会跟着上下跳（Issue #4）。
+          constraints: const BoxConstraints(minHeight: 88),
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
             color: Colors.white.withValues(alpha: 0.08),
@@ -1920,6 +1999,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (album.date.isNotEmpty)
@@ -1929,18 +2010,26 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                             .copyWith(color: MeiloSkin.faint(dark)),
                       ),
                     const SizedBox(height: 4),
-                    Text(
-                      album.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: MeiloType.style(
-                        size: 17,
-                        weight: FontWeight.w600,
-                        color: MeiloSkin.text(dark),
+                    // 固定至少 2 行的位置：短标题也占住这块高，长标题截断在
+                    // 第二行；1 行 / 2 行切换时卡片总高不变。
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          album.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: MeiloType.style(
+                            size: 17,
+                            weight: FontWeight.w600,
+                            color: MeiloSkin.text(dark),
+                          ),
+                        ),
                       ),
                     ),
                     if (album.trackCount > 0) ...[
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 2),
                       Text(
                         '${album.trackCount} 首',
                         style: MeiloType.withTabular(

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  通知卡片「随机播放」：交叉双箭头（24dp VectorDrawable）。
+  两条对角线在正中交叉，交叉处留断口（12~13 一带），右侧各收成水平箭头，
+  端点与转折全部圆角；左右上下对称于 (12,12)。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M4.6,6.4 L10.7,11 M13.1,12.9 L15.4,14.7 L18.9,14.7 M16.9,12.7 L19.3,14.7 L16.9,16.7 M4.6,17.6 L10.7,13 M13.1,11.1 L15.4,9.3 L18.9,9.3 M16.9,7.3 L19.3,9.3 L16.9,11.3"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

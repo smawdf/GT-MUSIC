@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoTextField;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/app_mode.dart';
@@ -139,7 +140,13 @@ void main() {
         '播放测试',
         initialSongs: const <MusicSong>[
           song,
-          MusicSong(id: 2, name: '稻香', artist: '周杰伦', seconds: 223, rid: 'wy:2'),
+          MusicSong(
+            id: 2,
+            name: '稻香',
+            artist: '周杰伦',
+            seconds: 223,
+            rid: 'wy:2',
+          ),
         ],
       );
       await tester.pumpWidget(
@@ -181,8 +188,12 @@ void main() {
       );
       await settle(tester);
 
-      // 用编辑模式的删除按钮更稳定（左滑依赖手势速度，单测里不稳定）
-      await tester.tap(find.byKey(const ValueKey<String>('custom-playlist-edit')));
+      // 整理歌曲收进右上角 ⋯ 菜单；进入编辑模式后点行尾删除按钮。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('custom-playlist-more')),
+      );
+      await settle(tester);
+      await tester.tap(find.text('整理歌曲'));
       await settle(tester);
       await tester.tap(find.byTooltip('移出歌单'));
       await settle(tester);
@@ -210,34 +221,35 @@ void main() {
       );
       await settle(tester);
 
-      // 重命名
+      // 重命名（右上角 ⋯ 菜单）
       await tester.tap(
-        find.byKey(const ValueKey<String>('custom-playlist-rename')),
+        find.byKey(const ValueKey<String>('custom-playlist-more')),
       );
       await settle(tester);
-      await tester.enterText(find.byType(TextField), '新名字');
+      await tester.tap(find.text('重命名歌单'));
+      await settle(tester);
+      await tester.enterText(find.byType(CupertinoTextField), '新名字');
       await tester.tap(find.text('完成'));
       await settle(tester);
       expect((await CustomPlaylistStore.byId(pl.id))?.name, '新名字');
 
       // 删除（二次确认）
       await tester.tap(
-        find.byKey(const ValueKey<String>('custom-playlist-delete')),
+        find.byKey(const ValueKey<String>('custom-playlist-more')),
       );
       await settle(tester);
-      expect(find.text('删除歌单'), findsNWidgets(2)); // 顶栏 tooltip + 确认表
+      await tester.tap(find.text('删除歌单'));
+      await settle(tester);
+      expect(find.text('删除歌单'), findsWidgets);
       // 点确认表里的破坏性动作（红色那枚）
-      await tester.tap(
-        find.text('删除歌单').last,
-      );
+      await tester.tap(find.text('删除歌单').last);
       await settle(tester);
       expect(await CustomPlaylistStore.byId(pl.id), isNull);
       await drainToast(tester);
     });
   });
 
-  testWidgets('音乐库未登录：点「我的歌单」进入列表页并新建/打开自建歌单',
-      (tester) async {
+  testWidgets('音乐库未登录：点「我的歌单」进入列表页并新建/打开自建歌单', (tester) async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final state = AppState();
     MusicListRequest? openedList;
@@ -289,7 +301,7 @@ void main() {
     // 新建
     await tester.tap(find.text('新建歌单').first);
     await settle(tester);
-    await tester.enterText(find.byType(TextField), '库里建');
+    await tester.enterText(find.byType(CupertinoTextField), '库里建');
     await tester.tap(find.text('创建'));
     await settle(tester);
     var list = await CustomPlaylistStore.load();

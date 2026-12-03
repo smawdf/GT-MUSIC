@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  通知卡片「已收藏」实心爱心（24dp VectorDrawable）。
+  与 ic_notif_heart 共用完全相同的轮廓与描边：填充后再描一圈，外缘与空心
+  版本严丝合缝，切换时不会“跳一下”或变瘦。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M12,20.4 C11,19.5 3.6,14.1 3.6,9.5 C3.6,6.4 6,4.1 8.9,4.1 C10.5,4.1 11.6,4.9 12,5.8 C12.4,4.9 13.5,4.1 15.1,4.1 C18,4.1 20.4,6.4 20.4,9.5 C20.4,14.1 13,19.5 12,20.4 Z"
+        android:fillColor="#FFFFFFFF"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

@@ -131,12 +131,14 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     // 全局读口是进程级的，测试之间必须复位。
     kGlassHiTrans = true;
-    kNavBarMaterial = NavBarMaterial.liquid;
+    kGlassRefraction = kDefaultGlassRefraction;
+    kGlassTransparency = kDefaultGlassTransparency;
   });
 
   tearDown(() {
     kGlassHiTrans = true;
-    kNavBarMaterial = NavBarMaterial.liquid;
+    kGlassRefraction = kDefaultGlassRefraction;
+    kGlassTransparency = kDefaultGlassTransparency;
   });
 
   // ── ① 缓存上限 / 自定义 EQ 的落盘 ─────────────────────────────────────────
@@ -192,23 +194,27 @@ void main() {
     });
   });
 
-  // ── ② 临时 SkinController 不许改全局材质档 ───────────────────────────────
-  test('随手 new 的 SkinController 不会覆盖 kNavBarMaterial', () {
-    kNavBarMaterial = NavBarMaterial.frosted;
+  // ── ② 临时 SkinController 不许改全局材质读口 ─────────────────────────────
+  test('随手 new 的 SkinController 不会覆盖 kGlassRefraction / kGlassTransparency', () async {
+    kGlassRefraction = 0.11;
+    kGlassTransparency = 0.22;
     final throwaway = SkinController();
     addTearDown(throwaway.dispose);
     expect(
-      kNavBarMaterial,
-      NavBarMaterial.frosted,
+      kGlassRefraction,
+      0.11,
       reason: '构造函数是默认值持有者，不是真值来源；同步只发生在 load/reload/set',
     );
-    // 真值来源仍然会同步：setNavBarMaterial 就是那条路。
-    throwaway.setNavBarMaterial(NavBarMaterial.solid);
-    expect(kNavBarMaterial, NavBarMaterial.solid);
+    expect(kGlassTransparency, 0.22);
+    // 真值来源仍然会同步：两个 setter 就是那条路。
+    await throwaway.setGlassRefraction(0.9);
+    await throwaway.setGlassTransparency(0.8);
+    expect(kGlassRefraction, 0.9);
+    expect(kGlassTransparency, 0.8);
   });
 
-  // ── ③ 液态玻璃关掉时，MeiloDock 不挂库的折射组件 ─────────────────────────
-  testWidgets('kGlassHiTrans = false：MeiloDock 走纯色面，不挂 GlassTabBar', (tester) async {
+  // ── ③ 总开关不再影响底栏：磨砂/纯色已取消，底栏永远是液态玻璃 ────────────
+  testWidgets('kGlassHiTrans = false 时 MeiloDock 仍挂 GlassTabBar', (tester) async {
     const tabs = <MeiloDockTab>[
       MeiloDockTab(icon: AppIcons.navHome, label: '首页'),
       MeiloDockTab(icon: AppIcons.navDiscover, label: '发现'),
@@ -216,42 +222,39 @@ void main() {
       MeiloDockTab(icon: AppIcons.navSettings, label: '设置'),
     ];
 
-    Future<void> pump() async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Center(
-              child: SizedBox(
-                width: 400,
-                child: MeiloDock(
-                  index: 0,
-                  dark: false,
-                  tabs: tabs,
-                  material: NavBarMaterial.liquid,
-                  morph: const AlwaysStoppedAnimation<double>(0),
-                  onSelected: (_) {},
-                  onSearch: () {},
-                ),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 400,
+              child: MeiloDock(
+                index: 0,
+                dark: false,
+                tabs: tabs,
+                refraction: 0.0,
+                transparency: 0.2,
+                morph: const AlwaysStoppedAnimation<double>(0),
+                onSelected: (_) {},
+                onSearch: () {},
               ),
             ),
           ),
         ),
-      );
-      await tester.pump();
-    }
+      ),
+    );
+    await tester.pump();
 
-    kGlassHiTrans = true;
-    await pump();
-    expect(find.byType(GlassTabBar), findsOneWidget);
-
-    kGlassHiTrans = false;
-    await pump();
+    // 看穿一步：`navGlassShell` 现在会包一层 Builder，GlassTabBar 的 settings
+    // 仍由 MeiloDock 直接给。
     expect(
       find.byType(GlassTabBar),
-      findsNothing,
-      reason: '总开关关掉后展开态也要换掉库的折射组件，与紧凑圆/迷你条一致',
+      findsOneWidget,
+      reason: '总开关只影响播放页滑槽，底栏不再有纯色分支',
     );
-    expect(find.byType(SolidNavSurface), findsWidgets);
+    expect(find.byType(SolidNavSurface), findsNothing);
+    final bar = tester.widget<GlassTabBar>(find.byType(GlassTabBar));
+    expect(bar.settings!.thickness, 0.0);
   });
 
   // ── ④ 音乐库版本号 ───────────────────────────────────────────────────────

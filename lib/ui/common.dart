@@ -593,10 +593,31 @@ class _CoverArtState extends State<CoverArt> {
   /// 本张图是否已经通知过 [CoverArt.onImageReady]。换 url 时清零。
   bool _readyNotified = false;
 
+  /// 网络图（或它的缓存）是否已经真的画出来了。
+  ///
+  /// 有本地缓存底图时，本地 `Image.file` 与 `CachedNetworkImage` 会同时在
+  /// 树里各解一张全尺寸图（同一个文件 + 同一个网络 url，两层叠画、两份解码）。
+  /// 网络图画出来之后就没必要再留底图：置位后把本地层摘掉，省一份解码与
+  /// 一张全屏位图。
+  bool _networkLoaded = false;
+
   @override
   void didUpdateWidget(CoverArt oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) _readyNotified = false;
+    if (oldWidget.url != widget.url) {
+      _readyNotified = false;
+      _networkLoaded = false;
+    }
+  }
+
+  /// 网络图首帧画出来之后摘掉本地底图。必须放到当前帧之后：
+  /// `imageBuilder` 在 build 里被调用，同步 `setState` 会撞断言。
+  void _markNetworkLoaded() {
+    if (_networkLoaded) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _networkLoaded) return;
+      setState(() => _networkLoaded = true);
+    });
   }
 
   /// 只通知一次，且永远放在当前帧之后：`build` 里同步回调外部 `setState`
@@ -666,7 +687,9 @@ class _CoverArtState extends State<CoverArt> {
               ),
             ),
             // 本地缓存底图：与网络图同一个解码宽度，避免先按原图解码再缩。
-            if (localPath != null)
+            // 网络图一画出来就摘掉这一层（见 [_networkLoaded]）：两张全尺寸
+            // 图永久叠画等于白付一份解码和一张位图。
+            if (localPath != null && !_networkLoaded)
               Positioned.fill(
                 child: Image.file(
                   File(localPath),
@@ -696,6 +719,7 @@ class _CoverArtState extends State<CoverArt> {
                   // 采一次背景，滚动直接塌到 10fps 级。占位只用下面的底色块。
                   placeholder: (context, urlStr) => const SizedBox.shrink(),
                   imageBuilder: (context, imageProvider) {
+                    _markNetworkLoaded();
                     _notifyReady();
                     return Image(
                       image: imageProvider,
@@ -1024,18 +1048,16 @@ class MiniPlayerCapsule extends StatelessWidget {
     // 所以配 navGlass（压白雾、把颜色让给叠色层），不用 tabGlass —— 后者
     // 自己带 5% 白雾，配上叠色层就是「白上叠白」，实机量出播放条 (2,2,2)
     // 对底栏 (34,34,35)，两条玻璃差 17 倍。
-    final baseSettings = navGlass(context, dark: isDark);
-    // 「折射与色散」子项跟底栏同一口径（`MeiloDock` 的 `refract`）：关掉时并不是
-    // 换成纯色，只是把透镜厚度 / 折射率 / 色散压平。播放条与底栏并排贴着，
-    // 这里不跟随的话两条玻璃就会一条有棱一条没有。
-    final refract = SkinScope.maybeOf(context)?.glass ?? true;
-    final settings = refract
-        ? baseSettings
-        : baseSettings.copyWith(
-            thickness: 0,
-            refractiveIndex: 1.0,
-            chromaticAberration: 0,
-          );
+    //
+    // 折射 / 透明度直接订阅 SkinScope：外观页滑块一动，迷你条与底栏必须同一帧
+    // 换材质，否则两条并排立刻看出不是一种玻璃。没有 SkinScope 时退回全局量。
+    final skinScope = SkinScope.maybeOf(context);
+    final settings = navGlass(
+      context,
+      dark: isDark,
+      refraction: skinScope?.glassRefraction,
+      transparency: skinScope?.glassTransparency,
+    );
 
     // 音乐模式的迷你条与听书模式只差一处（下面用到）：右下那颗键是「下一首」
     // 而不是「下一集」—— 歌没有回目的概念。
@@ -1098,6 +1120,32 @@ class MiniPlayerCapsule extends StatelessWidget {
     // + 已经有播放进度」才换。听书没有词；胶囊指着历史上的另一本时，位置是
     // 别的歌的时间轴，换了就是拿别人家的词配上这首歌。
     final showLyric = music && sameBook && state.hasActiveTrack;
+
+    // 生产环境一律读 AppState 上那一枚共享控制器：播放条与播放页同一份词、
+    // 同一份繁简、同一份偏移、同一个毫秒切行（Issue #6）。调用方显式注入了
+    // 取词链 / loader（单测的离线链路）时不接管 —— 注入即覆盖，那条链路本来
+    // 就是为了不联网而存在的。
+    final sharedLyrics = (lyricLoader == null && lyricChain == null)
+        ? state.activeLyrics
+        : null;
+
+    // 老链路把进度喂给第二行；有共享控制器时这一整块连 ValueListenableBuilder
+    // 都不挂 —— 播放条（玻璃 / 封面 / 跑马灯 / 两颗键）不再跟着 200ms 时钟重建。
+    Widget lyricLine(Duration at) => MiniLyricLine(
+      rid: ep?.rid ?? '',
+      title: titleText,
+      artist: artistText,
+      position: at,
+      duration: state.duration > Duration.zero ? state.duration : null,
+      // 与播放页同一条时间轴：全局 + 本曲。
+      offsetMs: state.effectiveLyricOffsetMs(ep?.rid ?? ''),
+      fallback: subText,
+      style: subStyle,
+      chain: lyricChain,
+      loader: lyricLoader,
+      controller: sharedLyrics,
+      simplified: state.lyricSimplified,
+    );
 
     // 一整条：玻璃只画一层，封面、两行字、两颗键都长在同一条胶囊里。
     // 拆成左右两块读起来像两个互不相干的部件，而播放条本身就是一个控件。
@@ -1190,21 +1238,15 @@ class MiniPlayerCapsule extends StatelessWidget {
                   ),
                 ),
                 if (showLyric)
-                  MiniLyricLine(
-                    rid: ep?.rid ?? '',
-                    title: titleText,
-                    artist: artistText,
-                    position: state.position,
-                    duration: state.duration > Duration.zero
-                        ? state.duration
-                        : null,
-                    // 与播放页同一条时间轴：全局 + 本曲。
-                    offsetMs: state.effectiveLyricOffsetMs(ep?.rid ?? ''),
-                    fallback: subText,
-                    style: subStyle,
-                    chain: lyricChain,
-                    loader: lyricLoader,
-                  )
+                  if (sharedLyrics != null)
+                    lyricLine(state.position)
+                  else
+                    // 只有「注入独立取词链」的那条路还需要父级按 200ms 供时钟：
+                    // 共享控制器自己按下一行的时间戳排定时器，播放条整块不动。
+                    ValueListenableBuilder<Duration>(
+                      valueListenable: state.positionListenable,
+                      builder: (context, at, _) => lyricLine(at),
+                    )
                 else
                   MarqueeText(text: subText, style: subStyle),
               ],
@@ -1383,13 +1425,9 @@ class _MiniStripState extends State<_MiniStrip> {
 
   @override
   Widget build(BuildContext context) {
-    // 底栏材质档（液态玻璃 / 轻磨砂 / 纯色省电）是材质层**同步读**的全局量
-    // （`navGlassShell` 里没有 context 可查）。这里订阅一次 SkinScope：外观页
-    // 改档之后，迷你条不必等下一次换歌 / 重启就换材质 —— 否则底栏已经变磨砂，
-    // 上面那条播放条还挂着折射玻璃，两条并排立刻看出不是一种材质。
-    // 读到的值本身不在这里用（真正的分岔在 navGlassShell 里），只为建立依赖。
-    final navBarMaterial =
-        SkinScope.maybeOf(context)?.navBarMaterial ?? kNavBarMaterial;
+    // 材质只有一种（液态玻璃），折射 / 透明度由 [MeiloDock] 或本文件的
+    // [MiniPlayerCapsule] 现算后从 [widget.settings] 传进来 —— 这里不再订阅
+    // SkinScope，也不再有磨砂 / 纯色分支。
     // 高度以**父级紧约束**为准，`height` 只在没有约束时（单测、预览）当名义值。
     //
     // Shell 的两种形态现在都给 50（播放条与合并后的导航栏同高，2026-11-23 YG），
@@ -1428,12 +1466,7 @@ class _MiniStripState extends State<_MiniStrip> {
                   // 平涂那一层是一块 srcOver 渐变，和真玻璃互换时会在起/落那一帧
                   // 闪一下白（用户 2026-11-17 比对参考机时点出来的）。standard 仍是
                   // 玻璃（Impeller 下是不抓纹理的 fragment shader），过渡里看不出接缝。
-                  //
-                  // 磨砂 / 纯色这两档根本没有折射管线，quality 对它们无效（见
-                  // navGlassShell 的两条快路径），所以原样给 premium 不会多花一分钱。
-                  quality: navBarMaterial == NavBarMaterial.liquid
-                      ? navGlassQuality(value)
-                      : GlassQuality.premium,
+                  quality: navGlassQuality(value),
                   flat: false,
                   child: shellChild!,
                 ),

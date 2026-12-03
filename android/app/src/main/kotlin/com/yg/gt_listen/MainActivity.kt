@@ -25,12 +25,21 @@ import io.flutter.embedding.engine.FlutterEngine
 import android.net.Uri as AndroidUri
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 // 媒体会话要求宿主 Activity 继承 AudioServiceActivity（而非 FlutterActivity）：
 // 它把同一个 FlutterEngine 共享给 AudioService，通知点击、媒体键、耳机线控
 // 才能回到正在跑的播放器，而不是另起一个空引擎。
 class MainActivity : AudioServiceActivity() {
     private val liquidSfx = LiquidSoundEngine()
+
+    // 主线程减负（Issue #9 Android 部分）：桌面小组件刷新要读封面文件并做位图
+    // 圆角绘制，本地音乐扫描要翻 MediaStore —— 两件事都不产出 UI 对象，放在
+    // 主线程上只会在切歌/开扫时卡住播放动画。单线程串行，天然避免两次刷新
+    // 互相覆盖；结果经 runOnUiThread 回到主线程再 result.success。onDestroy
+    // 里 shutdown，Activity 走了就不再有新任务。
+    private val backgroundExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     // 原生音效实例按 audio session id 复用。越界/设备异常一律吞掉，绝不让
     // 音效设置把播放页带崩。Equalizer 与 LoudnessEnhancer 在 onDestroy 释放。
@@ -192,18 +201,35 @@ class MainActivity : AudioServiceActivity() {
         widgetChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "update" -> {
+                    // 参数在主线程读出来（MethodCall 不跨线程），随后整段落盘/
+                    // 绘图交给后台线程，完成后再把结果送回主线程。
+                    val title = call.argument<String>("title") ?: ""
+                    val artist = call.argument<String>("artist") ?: ""
+                    val playing = call.argument<Boolean>("playing") ?: false
+                    val accentColor = (call.argument<Number>("accentColor") ?: 0).toInt()
+                    val coverPath = call.argument<String>("coverPath") ?: ""
+                    val hasTrack = call.argument<Boolean>("hasTrack") ?: false
                     try {
-                        MusicAppWidgetProvider.updateAll(
-                            applicationContext,
-                            call.argument<String>("title") ?: "",
-                            call.argument<String>("artist") ?: "",
-                            call.argument<Boolean>("playing") ?: false,
-                            (call.argument<Number>("accentColor") ?: 0).toInt(),
-                            call.argument<String>("coverPath") ?: "",
-                            call.argument<Boolean>("hasTrack") ?: false,
-                        )
-                        result.success(true)
+                        backgroundExecutor.execute {
+                            try {
+                                MusicAppWidgetProvider.updateAll(
+                                    applicationContext,
+                                    title,
+                                    artist,
+                                    playing,
+                                    accentColor,
+                                    coverPath,
+                                    hasTrack,
+                                )
+                                runOnUiThread { result.success(true) }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    result.error("widget_update_failed", e.message, null)
+                                }
+                            }
+                        }
                     } catch (e: Exception) {
+                        // 线程池已 shutdown（Activity 正在销毁）：如实回报失败。
                         result.error("widget_update_failed", e.message, null)
                     }
                 }
@@ -230,31 +256,41 @@ class MainActivity : AudioServiceActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "scan" -> {
-                        try {
-                            if (!hasAudioReadPermission()) {
-                                requestAudioReadPermissionIfNeeded()
-                                result.success(
-                                    mapOf(
-                                        "permissionDenied" to true,
-                                        "tracks" to emptyList<Map<String, Any>>(),
-                                    )
+                        if (!hasAudioReadPermission()) {
+                            requestAudioReadPermissionIfNeeded()
+                            result.success(
+                                mapOf(
+                                    "permissionDenied" to true,
+                                    "tracks" to emptyList<Map<String, Any>>(),
                                 )
-                            } else {
+                            )
+                        } else {
+                            // MediaStore 查询可能跨上万行：别堵主线程，查完再回。
+                            try {
+                                backgroundExecutor.execute {
+                                    val payload = try {
+                                        mapOf(
+                                            "permissionDenied" to false,
+                                            "tracks" to queryMediaStore(),
+                                        )
+                                    } catch (e: Exception) {
+                                        mapOf(
+                                            "permissionDenied" to false,
+                                            "tracks" to emptyList<Map<String, Any>>(),
+                                            "error" to (e.message ?: "扫描失败"),
+                                        )
+                                    }
+                                    runOnUiThread { result.success(payload) }
+                                }
+                            } catch (e: Exception) {
                                 result.success(
                                     mapOf(
                                         "permissionDenied" to false,
-                                        "tracks" to queryMediaStore(),
+                                        "tracks" to emptyList<Map<String, Any>>(),
+                                        "error" to (e.message ?: "扫描失败"),
                                     )
                                 )
                             }
-                        } catch (e: Exception) {
-                            result.success(
-                                mapOf(
-                                    "permissionDenied" to false,
-                                    "tracks" to emptyList<Map<String, Any>>(),
-                                    "error" to (e.message ?: "扫描失败"),
-                                )
-                            )
                         }
                     }
                     else -> result.notImplemented()
@@ -889,6 +925,7 @@ class MainActivity : AudioServiceActivity() {
         MusicAppWidgetProvider.actionListener = null
         unregisterVolumeReceiver()
         unregisterAudioDeviceCallback()
+        backgroundExecutor.shutdown()
         liquidSfx.dispose()
         releaseAudioFx()
         super.onDestroy()

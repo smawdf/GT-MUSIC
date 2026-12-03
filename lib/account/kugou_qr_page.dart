@@ -36,9 +36,12 @@ import '../ui/pressable.dart';
 import 'account_platform.dart';
 
 /// 打开酷狗登录页。登录成功返回 cookie 串，取消返回 null。
+///
+/// 与另外三家的网页登录同一条规矩：[CupertinoPageRoute] +
+/// `fullscreenDialog: true`，iOS 原生「自下而上」的模态形态。
 Future<String?> openKugouLogin(BuildContext context) {
   return Navigator.of(context).push<String>(
-    MaterialPageRoute<String>(
+    CupertinoPageRoute<String>(
       fullscreenDialog: true,
       builder: (_) => const KugouLoginPage(),
     ),

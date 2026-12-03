@@ -2,19 +2,25 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../active_lyric_controller.dart';
 import '../lyric_fallback.dart';
+import '../lyric_script.dart';
 import '../music_lyrics.dart';
 import '../music_netease.dart';
 import '../music_platform.dart';
-import 'lyrics_view.dart' show cleanBiliTitle;
 import 'marquee_text.dart';
 
 /// 播放条第二行：正在唱的那一句歌词。
 ///
-/// 取词链路与播放页的歌词格**同一条** —— 网易云按 id 取、其余走酷狗 / lrclib
-/// 兜底（[findLyrics]），并且共用它的进程级缓存（128 条，键是
-/// 歌名|歌手|时长|网易云id）。所以「播放页先开过歌词」之后这里不再打一次网络，
-/// 反过来也一样；每 200ms 的进度重建只是从已解析好的 [Lrc] 里二分取行，不联网。
+/// 两条路：
+///
+/// 1. **共享控制器**（推荐）：传 [controller]，直接读它的 `snapshot.lrc` 与
+///    `snapshot.activeIndex`。播放页与播放条拿到的是同一份词、同一份繁简、
+///    同一份偏移、同一毫秒的切行（Issue #6），这里不联网、不解析、不转码。
+/// 2. **老链路**（兼容旧单测）：不传 [controller] 时按 rid 自己取词 —— 网易云
+///    按 id 取、其余走酷狗 / lrclib 兜底（[findLyrics]），共用进程级缓存
+///    （128 条，键是歌名|歌手|时长|网易云id）。每 200ms 的进度重建只是从已
+///    解析好的 [Lrc] 里二分取行，不联网。
 ///
 /// 只在「音乐模式 + 这条胶囊就是正在放的那一首」时由父级挂上。听书的 rid 没有
 /// wy: / qq: / kg: 前缀，[MusicPlatform.fromRid] 返回 null，这里不会联网，
@@ -32,6 +38,8 @@ class MiniLyricLine extends StatefulWidget {
     this.offsetMs = 0,
     this.loader,
     this.chain,
+    this.controller,
+    this.simplified = true,
   });
 
   /// 当前曲目的 rid；音乐平台前缀与 B 站 `bili:` 分 P 才会取词。
@@ -54,13 +62,18 @@ class MiniLyricLine extends StatefulWidget {
 
   /// 时间轴校正（毫秒，= 全局 + 本曲）：与播放页歌词吃同一份量。
   ///
-  /// 不加这一条，用户在播放页把某首歌校正了 0.5s，播放条上的那一行仍旧按
-  /// 原始时间轴选句 —— 两处对不上，等于白调。
+  /// 不在 [controller] 模式下生效 —— 那时偏移由控制器统一套。
   final int offsetMs;
 
   /// 注入点：单测不联网（与 [LyricsPane] 同形）。
   final Future<Lrc> Function(int id)? loader;
   final List<LyricFetcher>? chain;
+
+  /// 全局共享的歌词控制器。传了就不再自己取词，见类注释。
+  final ActiveLyricController? controller;
+
+  /// 繁体歌词自动转简体（老链路用；控制器模式下繁简由控制器决定）。
+  final bool simplified;
 
   @override
   State<MiniLyricLine> createState() => _MiniLyricLineState();
@@ -72,9 +85,12 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
   Lrc _lrc = Lrc.empty;
 
   void _applyShift() {
+    final simplified = widget.simplified
+        ? convertLrcToSimplified(_rawLrc)
+        : _rawLrc;
     _lrc = widget.offsetMs == 0
-        ? _rawLrc
-        : _rawLrc.shift(Duration(milliseconds: widget.offsetMs));
+        ? simplified
+        : simplified.shift(Duration(milliseconds: widget.offsetMs));
   }
 
   /// 换歌竞态：只认最后一次请求的结果。
@@ -104,12 +120,30 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
   @override
   void initState() {
     super.initState();
+    // 有共享控制器：一行都不取，等它的快照（见 build）。
+    if (widget.controller != null) return;
     _load();
   }
 
   @override
   void didUpdateWidget(covariant MiniLyricLine old) {
     super.didUpdateWidget(old);
+    final controllerChanged = !identical(old.controller, widget.controller);
+    if (controllerChanged) {
+      // 从「自己取词」切到共享控制器（或反过来）：清掉本地那份，
+      // 避免控制器模式还画着上一首的老词。
+      _retry?.cancel();
+      _retryIndex = 0;
+      _loose = false;
+      _rawLrc = Lrc.empty;
+      _lrc = Lrc.empty;
+      if (widget.controller == null) _load();
+      return;
+    }
+    if (widget.controller != null) {
+      // 共享控制器模式：词、繁简、偏移、当前行都由它决定。
+      return;
+    }
     final bool sameSong =
         old.rid == widget.rid &&
         old.title == widget.title &&
@@ -128,7 +162,9 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
     // 再赌一次网络（开播瞬间集表时长换成真实时长，清空后那次重取万一失败，
     // 整首就停在歌手行）。没词才用新时长再问一次。
     if (old.duration != widget.duration && _lrc.isEmpty) _load();
-    if (old.offsetMs != widget.offsetMs && _rawLrc.isNotEmpty) {
+    if ((old.offsetMs != widget.offsetMs ||
+            old.simplified != widget.simplified) &&
+        _rawLrc.isNotEmpty) {
       _applyShift();
     }
     // 播放条在「还没开播」时就挂着，那次取词往往撞上冷网络。真开播时（进度
@@ -143,6 +179,8 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
   }
 
   Future<void> _load() async {
+    // 共享控制器模式：不在这里发请求。
+    if (widget.controller != null) return;
     final seq = ++_seq;
     final isBili = widget.rid.startsWith('bili:');
     if (MusicPlatform.fromRid(widget.rid) == null && !isBili) return;
@@ -211,16 +249,42 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
 
   @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
+    if (controller == null) return _marquee(_localLine());
+    // 共享控制器：直接读它的快照。这里不再二分、不再持有时钟 —— 播放页与
+    // 播放条在同一个毫秒换到同一句。
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final snap = controller.value;
+        final i = snap.activeIndex;
+        var raw = (i >= 0 && i < snap.lrc.lines.length)
+            ? snap.lrc.lines[i].text.trim()
+            : '';
+        // 控制器没开繁简、而这一格要求繁简：就地补一次（不联网、不改控制器，
+        // 因为「这一格要什么」属于这一格的显示参数）。
+        if (raw.isNotEmpty && widget.simplified && !snap.simplified) {
+          raw = toSimplifiedChinese(raw);
+        }
+        return _marquee(raw.isEmpty ? widget.fallback : raw);
+      },
+    );
+  }
+
+  String _localLine() {
     final i = _lrc.indexAt(widget.position);
     final raw = i >= 0 ? _lrc.lines[i].text.trim() : '';
-    final line = raw.isEmpty ? widget.fallback : raw;
-    // 换行时给一个新的 State：跑马灯从行首重新读，而不是从上一句的
-    // 滚动位置接着跑。
-    //
-    // 节奏按「一句歌词只挂三到五秒」定，不能照抄标题那套默认值（3 秒起跑 +
-    // 视口/13.5 的慢速 + 3 秒收尾 ≈ 一轮十秒）：那样一句唱完动画才刚起步，
-    // 屏幕上永远是被裁掉后半句的静止文字（YG 2026-11-19 实拍）。
-    // 400ms 起跑 + 60dp/s：普通一句滚完约 1 秒，剩下两秒能看完整的句子。
+    return raw.isEmpty ? widget.fallback : raw;
+  }
+
+  /// 换行时给一个新的 State：跑马灯从行首重新读，而不是从上一句的
+  /// 滚动位置接着跑。
+  ///
+  /// 节奏按「一句歌词只挂三到五秒」定，不能照抄标题那套默认值（3 秒起跑 +
+  /// 视口/13.5 的慢速 + 3 秒收尾 ≈ 一轮十秒）：那样一句唱完动画才刚起步，
+  /// 屏幕上永远是被裁掉后半句的静止文字（YG 2026-11-19 实拍）。
+  /// 400ms 起跑 + 60dp/s：普通一句滚完约 1 秒，剩下两秒能看完整的句子。
+  Widget _marquee(String line) {
     return MarqueeText(
       key: ValueKey<String>('mini-lyric-$line'),
       text: line,

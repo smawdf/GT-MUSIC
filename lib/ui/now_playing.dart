@@ -135,6 +135,52 @@ double volumeSpeakerNudge(double press, {required bool isRight}) {
   return isRight ? 3.5 * p : -3.5 * p;
 }
 
+/// 歌词 ↔ 待播清单的交叉淡入时长。
+///
+/// 早先退场 250ms（线性 `reverse`）与进场 250ms 各跑各的，中间还有 42ms 谁都
+/// 不在的「死区」；[_queueHeader] 又用一条 500ms 的弹簧，三者节奏对不上，
+/// 整段切换读起来是「先空一拍、再突然并到一半、最后停住」。现在统一 320ms
+/// `easeInOutCubic`，两层用对称的错峰区间（见 [queueLyricLayerAlpha] /
+/// [queuePanelAlpha]），过渡中途始终有一层在主位。
+const Duration queueSwap = Duration(milliseconds: 320);
+
+/// 退场层（歌词）的淡出区间：走到 65% 就已经完全透明，余下 35% 留给进场层收尾。
+const Interval queueOutInterval = Interval(
+  0.0,
+  0.65,
+  curve: Curves.easeOutCubic,
+);
+
+/// 进场层（待播清单）的淡入区间：前 25% 原地等着，让退场层先走半个身位，
+/// 否则两层在同一时刻各占一半，糊成一层灰。
+const Interval queueInInterval = Interval(
+  0.25,
+  1.0,
+  curve: Curves.easeOutCubic,
+);
+
+/// 歌词层在 `q`（0 = 歌词、1 = 队列）处的透明度：退场用 [queueOutInterval]。
+///
+/// 反向（1 → 0）走的是同一条曲线的镜像 —— 一个 q 值对应一个不透明度，两个
+/// 方向都不会出现「进场比退场快」的不对称手感。
+@visibleForTesting
+double queueLyricLayerAlpha(double q) =>
+    1.0 - queueOutInterval.transform(q.clamp(0.0, 1.0));
+
+/// 歌词层的轻缩放：1.0 → 0.96，与透明度同步退场（不出屏、不位移）。
+@visibleForTesting
+double queueLyricLayerScale(double q) =>
+    lerpDouble(1.0, 0.96, 1.0 - queueLyricLayerAlpha(q))!;
+
+/// 队列层在 `q` 处的透明度：进场用 [queueInInterval]。
+@visibleForTesting
+double queuePanelAlpha(double q) => queueInInterval.transform(q.clamp(0.0, 1.0));
+
+/// 队列层的轻缩放：0.96 → 1.0，随 [queuePanelAlpha] 一起进场。
+@visibleForTesting
+double queuePanelScale(double q) =>
+    lerpDouble(0.96, 1.0, queuePanelAlpha(q))!;
+
 /// 把「正在播放的那首歌」转成可加入自定义歌单的 [MusicSong]。
 ///
 /// 关键是 source 与 id：source 必须从 rid 前缀解析（QQ / 酷狗 / 咪咕都不是
@@ -329,6 +375,14 @@ double fullBleedArtworkHeight(double width, PlayPlan plan) {
 }
 
 class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
+  /// 单测用：整页 `build` 次数。
+  ///
+  /// 进度 tick（`AppState.markProgress`）**不该**让它涨 —— 那是 Issue #9 的
+  /// 核心契约：以前每 200ms 一次的全页重建（3884 行）必须彻底消失，进度只由
+  /// 进度条那一格自己的 `ValueListenableBuilder<Duration>` 接。
+  @visibleForTesting
+  static int debugBuildCount = 0;
+
   bool backToSong() {
     if (_pane == NowPlayingPane.main) return false;
     _toPane(NowPlayingPane.main);
@@ -444,12 +498,17 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   /// 封面播放/暂停缩放：真弹簧（mass 1 / stiffness 260 / damping 24），
   /// 两端精确停在 1.0 与 0.88 —— [TweenAnimationBuilder] 仍在 build 里挂着
   /// 作为契约端点，实际绘制值由这条弹簧给出。
+  ///
+  /// **不再** `addListener(() => setState(() {}))`：那会在松手后那 300ms 里
+  /// 逐帧重建整页树（3884 行），只为把封面放大约 12%。这条弹簧现在被并进
+  /// 封面那一格局部的 `AnimatedBuilder`（见 `_buildStage` 的封面层），
+  /// 每帧只重跑那一小块。
   late final AnimationController _artworkScaleSpring = AnimationController(
     vsync: this,
     lowerBound: NowPlaying.artworkScalePaused,
     upperBound: 1.0,
     value: _initialPlayScale,
-  )..addListener(() => setState(() {}));
+  );
 
   static const SpringDescription _artworkScaleDescription =
       SpringDescription(mass: 1.0, stiffness: 260.0, damping: 24.0);
@@ -660,14 +719,15 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   );
 
   /// 歌词 ↔ 队列的交叉淡入。与 [_lyric] 分开：队列是从封面态直接开的另一页，
-  /// 它自己的进出只有 300ms，跟「封面缩小」不是同一件事。
+  /// 它自己的进出只有一条 320ms 的对称曲线（退场层与进场层错开半个身位，
+  /// 见 [queueLyricLayerAlpha] / [queuePanelAlpha]）。
   late final AnimationController _queue = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 250),
+    duration: queueSwap,
   );
   late final AnimationController _queueHeader = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 300),
+    duration: queueSwap,
   );
 
   bool _queueOpen = false;
@@ -675,6 +735,13 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   bool _queuePrepared = false;
   final ValueNotifier<double> _queueHeaderOffset = ValueNotifier(0);
   final ValueNotifier<int> _queueReveal = ValueNotifier(0);
+
+  /// 歌词列表的静默定位句柄：从待播清单切回歌词时先无动画把当前行放回焦点位。
+  final LyricsPaneHandle _lyricsHandle = LyricsPaneHandle();
+
+  /// 歌词层此刻是不是「当前这一页」。给 [LyricsPane.visible] 用：它在淡入
+  /// 中途不该自己滚一下再停住（见 [LyricsPaneHandle.snapToCurrent]）。
+  bool get _lyricOpen => _pane == NowPlayingPane.lyrics;
 
   AppState get _s => widget.state;
 
@@ -684,7 +751,11 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     // 播放页三态都直接读 AppState 与队列，所以两个源都要盯住：外层 main.dart 的
     // ListenableBuilder 只盯 _state，队列（PlayQueue 是独立 ChangeNotifier）改了
     // 它不会重建 —— 「待播清单里拖一下顺序」就会看起来没反应。
-    _s.addListener(_refresh);
+    //
+    // 这里盯的是 structuralChanges 而不是 AppState 本体：播放器每 200ms 上报一次
+    // 进度（`markProgress`），绑在 AppState 上等于每 200ms 重建一次整页 3884 行
+    // 的树（Issue #9）。进度本身由进度条那一格自己的 ValueListenableBuilder 接。
+    _s.structuralChanges.addListener(_refresh);
     _s.queue.addListener(_refresh);
     playerSheetAnimating.addListener(_flushRefresh);
     // 音量的初值与事件流从这一帧起接管：Android 上读的是 STREAM_MUSIC，
@@ -712,7 +783,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     if (widget.volumeBridge == null) _volume.dispose();
     _audioOutput.removeListener(_refresh);
     if (_ownsAudioOutput) _audioOutput.dispose();
-    _s.removeListener(_refresh);
+    _s.structuralChanges.removeListener(_refresh);
     _s.queue.removeListener(_refresh);
     playerSheetAnimating.removeListener(_flushRefresh);
     _lyric.dispose();
@@ -843,30 +914,48 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     _syncControlsFade();
     final showDetail = pane != NowPlayingPane.main;
     final showLyrics = pane == NowPlayingPane.lyrics;
+    // 待播清单 → 歌词：先无动画把当前行静默摆回焦点位，再开始 320ms 交叉淡入。
+    // 否则 LyricsPane 在淡入途中接到 visible=true 才去定位，用户会看到歌词
+    // 从上一首的位置「跳滚」一下（Issue #11）。
+    if (showLyrics && _lastDetailPane == NowPlayingPane.queue) {
+      _lyricsHandle.snapToCurrent();
+    }
     _queueOpen = showDetail && !showLyrics;
     if (showDetail) _lastDetailPane = pane;
     if (pane == NowPlayingPane.queue) _queuePrepared = true;
     if (showDetail) {
       if (showLyrics) {
-        _queue.reverse(from: _queue.value);
+        // 反向：从当前进度平滑退回，不重头开始（中途反悔也不会闪一下）。
+        _queue.animateBack(
+          0,
+          duration: queueSwap,
+          curve: Curves.easeInOutCubic,
+        );
       } else {
-        _queue.animateTo(1, duration: const Duration(milliseconds: 250));
-      }
-      if (_lyric.value == 0) {
-        _queueHeader.value = showLyrics ? 0 : 1;
-      } else {
-        _queueHeader.animateWith(
-          AmMotion.lyricSimulation(
-            _queueHeader.value,
-            showLyrics ? 0 : 1,
-            velocity: _queueHeader.velocity,
-          ),
+        _queue.animateTo(
+          1,
+          duration: queueSwap,
+          curve: Curves.easeInOutCubic,
         );
       }
+      // 头部与内容同一条 320ms 曲线（原先是一条 500ms 弹簧、一条 250ms 线性，
+      // 两者脱节：内容都落定了，封面那行还在半路）。从当前值出发，中途反向
+      // 也能连续接管。
+      _queueHeader.animateTo(
+        showLyrics ? 0 : 1,
+        duration: queueSwap,
+        curve: Curves.easeOutCubic,
+      );
     } else {
       _queue.animateTo(
         _lastDetailPane == NowPlayingPane.queue ? 1 : 0,
-        duration: const Duration(milliseconds: 250),
+        duration: queueSwap,
+        curve: Curves.easeInOutCubic,
+      );
+      _queueHeader.animateTo(
+        _lastDetailPane == NowPlayingPane.queue ? 1 : 0,
+        duration: queueSwap,
+        curve: Curves.easeOutCubic,
       );
     }
     _driveLyric(to: showDetail ? 1 : 0);
@@ -910,6 +999,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
+    debugBuildCount += 1;
     // 先读 SkinScope：InheritedNotifier 的依赖要在这里登记，开关切换后才会重建。
     final skin = SkinScope.maybeOf(context);
     final tracking = skin?.letterSpacing ?? MeiloType.defaultTracking;
@@ -1151,18 +1241,22 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                     ]),
                     builder: (context, child) {
                       final p = _lyric.value;
+                      final q = _queue.value;
                       final sheet = sheetAnim?.value ?? 1.0;
                       // 歌词层从播放页一打开就挂着：p=0 时透明度为 0（RenderOpacity
                       // 直接跳过画笔），但子树仍然建、仍然 layout，所以 LyricsPane
                       // 的 initState 与取词在封面态就已经跑完。此前 p<=0.001 直接
                       // 返回 SizedBox.shrink()，歌词面板要等点下「歌词」才挂载，
                       // 取词那半秒就是用户说的「点了歌词一片空白」。
+                      //
+                      // 与队列的交接走 [queueLyricLayerAlpha]：0 → 1 时它在前 65%
+                      // 就退干净（队列在后 75% 才起来），两层错峰、不退成空气。
                       final alpha =
                           amLyricsAlpha(p) *
-                          (1 - amQueueDetailAlpha(_queue.value)) *
+                          queueLyricLayerAlpha(q) *
                           playerContentAlpha(sheet);
                       return IgnorePointer(
-                        ignoring: p < 0.99 || _queue.value > 0.01,
+                        ignoring: p < 0.99 || q > 0.01,
                         child: Opacity(
                           opacity: alpha,
                           child: Transform.translate(
@@ -1176,7 +1270,12 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                             ),
                             child: Padding(
                               padding: EdgeInsets.only(top: lyricViewportTop),
-                              child: child,
+                              child: Transform.scale(
+                                // 退场时轻轻缩 4%：比纯淡出更有「让位」的空间感，
+                                // 又不会真的位移（歌词一移就会和下一句错位）。
+                                scale: queueLyricLayerScale(q),
+                                child: child,
+                              ),
                             ),
                           ),
                         ),
@@ -1188,8 +1287,14 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                     ),
                   ),
                 ),
-                // 2. 队列：与歌词互斥，出 250 进 250（延迟 50，重叠 200ms），
-                //    同时从 0.92 放大到 1 —— 只缩不放会像抽屉。
+                // 2. 队列：与歌词互斥。进场层与退场层用对称错峰区间（见
+                //    [queuePanelAlpha] / [queueLyricLayerAlpha]），320ms 走完，
+                //    同时从 0.96 放大到 1 —— 只缩不放会像抽屉。
+                //
+                //    **常驻保活**：第一次打开过之后，q 归零不再返回
+                //    `SizedBox.shrink()` 把整页销毁重挂，改成 Offstage 压着。
+                //    以前每次切回来都是冷挂载：List 重建 + 历史记录重新拉一次，
+                //    那半秒空白就是用户说的「切一下卡一下、历史还闪一下」。
                 Positioned.fill(
                   child: AnimatedBuilder(
                     animation: Listenable.merge([
@@ -1200,39 +1305,46 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                       ?sheetAnim,
                     ]),
                     builder: (context, child) {
+                      // 没打开过队列页时连子树都不挂：首次进入才 initState。
+                      if (!_queuePrepared) return const SizedBox.shrink();
                       final q = _queue.value;
-                      if (!_queuePrepared || q <= 0.001) {
-                        return const SizedBox.shrink();
-                      }
                       final sheet = sheetAnim?.value ?? 1.0;
                       final alpha =
-                          amQueueDetailAlpha(q) *
+                          queuePanelAlpha(q) *
                           amLyricsAlpha(_lyric.value) *
                           playerContentAlpha(sheet);
-                      if (alpha <= 0.001) return const SizedBox.shrink();
-                      return IgnorePointer(
-                        ignoring: alpha < 0.99,
-                        child: Opacity(
-                          opacity: alpha,
-                          child: Transform.scale(
-                            scale: amDetailScale(alpha),
-                            child: ClipRect(
-                              child: Padding(
-                                padding: EdgeInsets.only(
-                                  top: headerTop,
-                                  // 队列内容止于控制区上沿：控制块现在按
-                                  // controlsScale × plan.scale（totalScale）
-                                  // 整体缩放，这里同口径扣掉标题块 + 间距，
-                                  // 两边不会差出十几 dp 的空档或压字。
-                                  bottom:
-                                      h -
-                                      plan.controlsTop -
-                                      (AmLayout.titleBlockHeight +
-                                              AmLayout.infoToProgress) *
-                                          plan.controlsScale *
-                                          plan.scale,
+                      // 退到 0 之后：保 State、保滚动位置、保历史列表，但不画、
+                      // 不接手势、不跑 ticker。q 一抬起来立刻恢复绘制 —— 开头
+                      // 那一下就把 offstage 切回 false，过渡零掉帧。
+                      final hidden = q <= 0.001 || alpha <= 0.001;
+                      return Offstage(
+                        offstage: hidden,
+                        child: IgnorePointer(
+                          ignoring: hidden || alpha < 0.99,
+                          child: Opacity(
+                            // 反向（1 → 0）走同一条 [queuePanelAlpha] 的镜像，
+                            // 与进场完全对称。
+                            opacity: alpha,
+                            child: Transform.scale(
+                              scale: queuePanelScale(q),
+                              child: ClipRect(
+                                child: Padding(
+                                  padding: EdgeInsets.only(
+                                    top: headerTop,
+                                    // 队列内容止于控制区上沿：控制块现在按
+                                    // controlsScale × plan.scale（totalScale）
+                                    // 整体缩放，这里同口径扣掉标题块 + 间距，
+                                    // 两边不会差出十几 dp 的空档或压字。
+                                    bottom:
+                                        h -
+                                        plan.controlsTop -
+                                        (AmLayout.titleBlockHeight +
+                                                AmLayout.infoToProgress) *
+                                            plan.controlsScale *
+                                            plan.scale,
+                                  ),
+                                  child: child,
                                 ),
-                                child: child,
                               ),
                             ),
                           ),
@@ -1315,12 +1427,19 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                         AmLayout.lyricHeaderInset,
                         p,
                       )!;
-                      final baseOpacity =
-                          _queueOpen &&
-                              p >= 0.999 &&
-                              _queueHeader.value >= 0.999
-                          ? 0.0
-                          : queueHeaderOpacity;
+                      // 与队列内 currentHeader 的交接：以前这里是
+                      // `_queueOpen && p >= 0.999 && _queueHeader >= 0.999` 的
+                      // 0/1 硬切 —— 只要有一个值差 0.001，悬浮头部就整块闪掉。
+                      // 现在按 `_queueHeader` 的进度线性把手，两边同时淡进淡出，
+                      // 中途不会出现「两块头部都在」或「两块都不在」。
+                      final handoff = _queueOpen
+                          ? _queueHeader.value.clamp(0.0, 1.0)
+                          : 0.0;
+                      final baseOpacity = lerpDouble(
+                        queueHeaderOpacity,
+                        0.0,
+                        handoff,
+                      )!;
                       return Padding(
                         padding: EdgeInsets.fromLTRB(
                           inset,
@@ -1415,11 +1534,14 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
             duration: NowPlaying.artworkScaleDuration,
             curve: Curves.easeOutCubic,
             builder: (context, _, _) => AnimatedBuilder(
+              // 封面播放/暂停的弹簧也并进这一格：松手后那 300ms 只重跑这层
+              // 封面（位置 / 缩放 / 投影），不再逐帧重建整页树。
               animation: Listenable.merge([
                 _lyric,
                 _queue,
                 _queueHeader,
                 _queueHeaderOffset,
+                _artworkScaleSpring,
                 ?sheetAnim,
               ]),
               child: TrackArtworkSwitcher(
@@ -1435,10 +1557,29 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                 if (fullBleed) {
                   final header = (p * 1.4 - 0.4).clamp(0.0, 1.0);
                   if (header <= 0.001) return const SizedBox.shrink();
+                  // 全出血模式下 68dp 小封面也要跟着队列头部走：队列那页自己
+                  // 有一行吸顶头部（currentHeader），它的滚动位移通过
+                  // `_queueHeaderOffset` 上报 —— 这里用同一个 amQueueArtworkTarget
+                  // 与 `_queueHeader` 进度把封面锚在那一行上，否则进队列时
+                  // 封面会钉死在 (28,42) 与下面那行错开一截。
+                  final queueTarget = amQueueArtworkTarget(
+                    header: headerRect,
+                    scrollOffset: _queueHeaderOffset.value,
+                    viewportTop: headerTop,
+                    viewportBottom: queueViewportBottom,
+                  );
+                  final headerBounds = Rect.lerp(
+                    headerRect,
+                    queueTarget.bounds,
+                    _queueHeader.value,
+                  )!;
+                  final headerOpacity =
+                      1 - (1 - queueTarget.opacity) * _queueHeader.value;
+                  final headerScale = headerBounds.width / side;
                   return IgnorePointer(
                     ignoring: _queueOpen,
                     child: Opacity(
-                      opacity: header,
+                      opacity: header * headerOpacity,
                       child: Stack(
                         children: [
                           Positioned(
@@ -1450,14 +1591,14 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                               alignment: Alignment.topLeft,
                               transform: Matrix4.identity()
                                 ..translateByDouble(
-                                  headerRect.left,
-                                  headerRect.top,
+                                  headerBounds.left,
+                                  headerBounds.top,
                                   0,
                                   1,
                                 )
                                 ..scaleByDouble(
-                                  headerRect.width / side,
-                                  headerRect.height / side,
+                                  headerScale,
+                                  headerBounds.height / side,
                                   1,
                                   1,
                                 ),
@@ -1467,7 +1608,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                                 child: _artworkShell(
                                   cornerRadius:
                                       AmLayout.lyricHeaderCorner /
-                                      (headerRect.width / side),
+                                      (headerScale <= 0 ? 1 : headerScale),
                                   shadowStrength: 0,
                                   child: coverChild!,
                                 ),
@@ -1998,6 +2139,13 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       trackCoverUrl: _cover,
       onShareLyrics: _loadedLyricLines.isNotEmpty ? _openLyricShareSheet : null,
       onOpenArtist: _artistTap,
+      // 歌词自动转简体（默认开）：与设置页「播放页 · 歌词」那一格同一份状态，
+      // 改完播放条与播放页当场一起换字（ActiveLyricController.setSimplified）。
+      lyricSimplified: s.lyricSimplified,
+      onToggleLyricSimplified: (v) {
+        unawaited(s.setLyricSimplified(v));
+        showToast(v ? '歌词已自动转简体' : '歌词按原文显示');
+      },
       onSort: (o) => s.markMoreSort(o.id),
       onCustomOrder: (list) => s.markMoreOrder([for (final a in list) a.id]),
       onPick: _onMoreAction,
@@ -2314,6 +2462,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       // 底表跟应用主题走，不跟这一页的深色舞台走（见 MeiloSkin.sheetDark）：
       // 浅色主题下这块表该是白底，跟设置页、搜索页一套，而不是一块黑。
       dark: MeiloSkin.sheetDark(context),
+      state: _s,
     );
     if (!mounted || pick == null) return;
     switch (pick) {
@@ -2339,6 +2488,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       wanted: MusicQuality.k320, // 不展示音质，仅占位
       showQuality: false,
       dark: MeiloSkin.sheetDark(context),
+      state: _s,
     );
     if (!mounted || pick == null) return;
     if (pick is TuneSourcePick) await _switchToSource(pick.song);
@@ -2498,13 +2648,23 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   }
 
   Widget _buildScrubber(double tracking) {
+    // 进度只喂这一格：播放器 200ms 一次的上报通过 [AppState.positionListenable]
+    // 直达轨道与两端时间标签，播放页整棵树一次都不重建（Issue #9）。
+    return ValueListenableBuilder<Duration>(
+      valueListenable: _s.positionListenable,
+      builder: (context, live, _) => _buildScrubberTrack(tracking, live),
+    );
+  }
+
+  /// [live] 是 `positionListenable` 这一帧的播放位置（含手势拖动与 pendingSeek 锁）。
+  Widget _buildScrubberTrack(double tracking, Duration live) {
     final total = _total;
     // 松手后到播放器真正跟上之前，显示的仍是目标位置（pendingSeek 锁）。
     final pending = _pendingSeek;
     final locked =
         pending != null &&
         total > Duration.zero &&
-        (_position - pending).abs() > AmLayout.pendingSeekSettle;
+        (live - pending).abs() > AmLayout.pendingSeekSettle;
     final drag = _dragValue;
     final shownPos = drag != null
         ? (total > Duration.zero
@@ -2512,8 +2672,8 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                   milliseconds: (total.inMilliseconds * drag.clamp(0.0, 1.0))
                       .round(),
                 )
-              : _position)
-        : (locked ? pending : _position);
+              : live)
+        : (locked ? pending : live);
     final frac = AmLayout.amScrubFraction(total, shownPos);
     return AnimatedBuilder(
       animation: _scrubPress,
@@ -2652,7 +2812,14 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     // 会先拿首页那份列表补一次，仍无目标就原地重播 —— 按下去一定有反馈。
     // 置灰看着「诚实」，用户读到的是「坏了」（2026-10-29 反馈）。
     const canNext = true;
-    final canPrev = q.hasMultiple || _position > const Duration(seconds: 3);
+    // 出错时只要还有别的曲目可切，「上一首」就必须可用 —— 失败态里位置是 0，
+    // 旧判据会把它禁灰，用户连退一首自救都做不到。
+    final canPrev =
+        q.hasMultiple ||
+        _position > const Duration(seconds: 3) ||
+        (widget.player.lastError != null &&
+            _s.bookId.isNotEmpty &&
+            _s.totalOf(_s.bookId) > 1);
     // 三个键的格子等宽（源码是三个 weight(1f) 夹在 0.4f 的 Spacer 之间），
     // 所以中心的播放键天然居中，左右两键的圆心不在「自己那一格的中心」也
     // 无所谓 —— 视觉重量靠图标对齐，不靠盒子对齐。
@@ -2936,6 +3103,15 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     return LyricsPane(
       rid: rid,
       music: isMusicLyrics,
+      // 与播放条同一个控制器、同一份繁简：切行时刻精确到同一个毫秒（Issue #6）。
+      // 控制器挂在 AppState 上，两边都不必自己取词 / 转码 / 套偏移。
+      controller: _s.activeLyrics,
+      simplified: _s.lyricSimplified,
+      // 只有「歌词这一页真的在台前」时才算可见：队列压在上面 / 停在封面态时，
+      // 它自己的展示时钟停表，也不会在淡入途中偷偷滚一下。
+      visible: _lyricOpen && !_queueOpen,
+      // 从队列切回歌词时的静默预定位（见 [_setDetail]）。
+      handle: _lyricsHandle,
       // 控制条自动收起后歌词下半屏恢复清晰，只留极浅底缘渐隐。
       controlsVisible: !_controlsHidden,
       position: _position,
@@ -3005,12 +3181,15 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     currentHeader: AnimatedBuilder(
       animation: Listenable.merge([_lyric, _queueHeader]),
       builder: (context, _) {
-        final visible =
-            _queueOpen && _lyric.value >= 0.999 && _queueHeader.value >= 0.999;
+        // 与舞台上那行悬浮头部**共用**同一个 `_queueHeader` 进度做交叉淡入：
+        // 队列打开到一半时两行各占一半不透明度，越过头就不再有 0/1 的硬切。
+        // 外层队列层本身也在淡入（由 _queue 驱动），所以这里只跟头部进度。
+        final t = (_queueOpen ? _queueHeader.value : 0.0).clamp(0.0, 1.0);
+        final visible = Curves.easeOutCubic.transform(t);
         return IgnorePointer(
-          ignoring: !visible,
+          ignoring: visible < 0.05,
           child: Opacity(
-            opacity: visible ? 1 : 0,
+            opacity: visible,
             child: Stack(
               children: [
                 Center(child: _buildTitleRow(tracking, p: 1)),

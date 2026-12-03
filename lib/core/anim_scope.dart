@@ -15,3 +15,19 @@ import 'package:flutter/foundation.dart';
 ///
 /// 全局单例是安全的：App 只有一棵 Shell，同时最多一个播放页在形变。
 final ValueNotifier<bool> playerSheetAnimating = ValueNotifier<bool>(false);
+
+/// 「App 是否在前台」的全局信号。
+///
+/// 与 [playerSheetAnimating] 同一套路：背景流体、歌词展示时钟这些**原始
+/// Ticker** 埋在三四层组件里，把「前后台」一路传下去要穿透整棵树。这里收成
+/// 一个顶层 [ValueNotifier]，由 `main.dart` 的 `AppLifecycleListener` 写，
+/// 需要它的组件各自监听。
+///
+/// 语义：
+/// * `false` —— 进多任务栏 / 锁屏 / 切到别的 App：立即 `Ticker.stop()`。不停的
+///   话，系统仍会按 60/120Hz 给帧，GPU 白烧；回到前台时还会攒出一个巨大的
+///   `elapsed` 差值，背景「唰」地转过去一大截、歌词整屏跳行。
+/// * `true` —— 回到前台：从「此刻」重新起表（重置 elapsed 基准），不补帧。
+///
+/// 默认 `true`：绝大多数组件在 App 正常运行时挂载，不该先冻一帧。
+final ValueNotifier<bool> appInForeground = ValueNotifier<bool>(true);

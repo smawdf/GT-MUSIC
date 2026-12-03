@@ -72,6 +72,7 @@ final class CrossCandidate {
     required this.title,
     required this.artist,
     this.seconds = 0,
+    this.sameArtist = true,
   });
 
   final MusicPlatform platform;
@@ -79,6 +80,14 @@ final class CrossCandidate {
   final String title;
   final String artist;
   final int seconds;
+
+  /// true = 第一轮（同名同艺术家），false = 第二轮（同名其他艺术家）。
+  final bool sameArtist;
+
+  @override
+  String toString() =>
+      'CrossCandidate(${platform.id}/$rid "$title" / "$artist" '
+      'sameArtist=$sameArtist)';
 }
 
 /// 跨平台搜歌。默认实现是 [MusicSongSearch]；测试注入假实现。
@@ -112,10 +121,11 @@ final class CrossSourceResolver {
   CrossSourceResolver({
     required this.router,
     this.search,
-    this.maxRequests = 8,
-    this.budget = const Duration(seconds: 12),
+    this.maxRequests = 24,
+    this.budget = const Duration(seconds: 20),
     this.searchLimit = 5,
     this.toleranceSeconds = 20,
+    this.searchTimeout = const Duration(seconds: 6),
   });
 
   final SourceRouter router;
@@ -126,8 +136,11 @@ final class CrossSourceResolver {
   /// （见 test/player_service_test.dart 的跨平台那条）。运行期没人改它。
   CrossSearch? search;
 
-  /// 一共允许多少次取链。3 平台 × 4 档最多 12 次，这里只给 8 次：
-  /// 跨平台是兜底路径，用户已经在等一个失败的结果了，不该再等 12 次超时。
+  /// 一共允许多少次取链。
+  ///
+  /// 旧值是 8：5 个平台 × 4 档最多 20 次，8 次还没走到 320K/128K 就先把预算
+  /// 用光，表现就是「母带失败之后连 128K 都放不出来」。现在给足 24 次；
+  /// 智能换源自己还有更细的分配（见 lib/smart_failover.dart 的预留机制）。
   final int maxRequests;
 
   /// 总时长闸。单条链路超时是 6s、探活又一轮，光靠次数挡不住最坏情况。
@@ -139,19 +152,27 @@ final class CrossSourceResolver {
   /// 时长容差（秒）。同名不同版本（Live / 重制）靠它挑，超出就不认。
   final int toleranceSeconds;
 
+  /// 单平台搜索超时：一个平台卡住不该拖住其余四个。
+  final Duration searchTimeout;
+
   MusicSongSearch? _songs;
 
   /// 换个平台找同一首歌，按「档位外层、平台内层」的顺序试。
   ///
-  /// [platforms] 缺省为三个平台全开；调用方应传用户开的那些 —— 关掉的平台
-  /// 不该被悄悄拉起来干活。
+  /// [platforms] 缺省为五个平台全开；调用方应传用户开的那些 —— 关掉的平台
+  /// 不该被悄悄拉起来干活。原平台永远跳过（调用方已经把它撞完了）。
   ///
   /// 失败抛 [SourceException]，消息里带每一档每个平台的失败原因：这条消息会
   /// 原样进「播放失败」那一屏，用户要能看出是平台都没有，还是搜索就挂了。
   Future<CrossSourceHit> resolve(
     CrossSourceRequest request, {
     List<MusicPlatform>? platforms,
+    bool Function()? isCancelled,
   }) async {
+    bool cancelled() => isCancelled?.call() ?? false;
+    if (cancelled()) {
+      throw const SourceException('已取消换源', kind: SourceErrorKind.network);
+    }
     final home = request.homePlatform;
     if (home == null) {
       throw const SourceException(
@@ -170,15 +191,15 @@ final class CrossSourceResolver {
     }
 
     final errors = <String>[];
-    // 预算从搜索阶段就开始算：三个平台各搜一次也可能拖到十几秒，
-    // 只统计取链次数会让「12 秒换源」名不副实。
+    // 预算从搜索阶段就开始算：四个平台并发搜也可能拖到几秒。
     final clock = Stopwatch()..start();
-    // 每个平台只搜一次：同一平台会被问好几档，按档重搜等于把源站打一遍。
-    final candidates = <MusicPlatform, CrossCandidate>{};
-    for (final p in order) {
-      final c = await _candidateFor(p, request, errors);
-      if (c != null) candidates[p] = c;
-    }
+    // 并发搜所有候选平台，单平台超时；结果按平台顺序 + 匹配轮次排好。
+    final candidates = await findCandidates(
+      request,
+      platforms: order,
+      isCancelled: isCancelled,
+      errors: errors,
+    );
 
     if (candidates.isEmpty) {
       throw SourceException(
@@ -188,14 +209,18 @@ final class CrossSourceResolver {
     }
 
     var requests = 0;
-    // 档位外层：先在高档上把所有平台问一遍，全都不给才降一档重走。
+    // 档位外层：先在高档上把所有候选问一遍，全都不给才降一档重走。
     for (final tier in MusicQuality.ladderFor(home, request.wanted)) {
-      for (final p in order) {
-        final c = candidates[p];
-        if (c == null) continue;
-        // 这个平台没有这一档（网易云没有 Hi-Res、酷狗最高 Hi-Res）：
+      for (final c in candidates) {
+        // 这个平台没有这一档（咪咕没有母带、酷我没有 Hi-Res）：
         // 问也是白问，跳过它，等降档那一轮再说。
-        if (!MusicQuality.supports(p, tier)) continue;
+        if (!MusicQuality.supports(c.platform, tier)) continue;
+        if (cancelled()) {
+          throw const SourceException(
+            '已取消换源',
+            kind: SourceErrorKind.network,
+          );
+        }
         if (requests >= maxRequests) {
           throw SourceException(
             '换源预算用完（$maxRequests 次）：${_brief(errors)}',
@@ -214,15 +239,28 @@ final class CrossSourceResolver {
             c.rid,
             quality: tier,
             exactQuality: true,
+            isCancelled: isCancelled,
           );
+          if (cancelled()) {
+            throw const SourceException(
+              '已取消换源',
+              kind: SourceErrorKind.network,
+            );
+          }
           return CrossSourceHit(
             resolved: resolved,
-            platform: p,
+            platform: c.platform,
             rid: c.rid,
             tier: tier,
           );
         } on Object catch (error) {
-          errors.add('${p.label} ${tier.label}: ${_plain(error)}');
+          if (cancelled()) {
+            throw const SourceException(
+              '已取消换源',
+              kind: SourceErrorKind.network,
+            );
+          }
+          errors.add('${c.platform.label} ${tier.label}: ${_plain(error)}');
         }
       }
     }
@@ -233,35 +271,105 @@ final class CrossSourceResolver {
     );
   }
 
-  /// 在这个平台上找同一首。找不到返回 null，原因写进 [errors]。
+  /// 并发搜索所有候选平台，返回排好序的候选（同一平台最多两条：先同艺术家，
+  /// 再其他艺术家）。供 [resolve] 与 `SmartMusicResolver` 共用。
+  ///
+  /// - 单平台 [searchTimeout]：一个平台卡住不拖累其他四个；
+  /// - [isCancelled] 在每个平台发起前与结果回来时各问一次；
+  /// - 两轮匹配：**先同名同艺术家，再同名其他艺术家**；时长差超过
+  ///   [toleranceSeconds] 的不认（宁可换不到，也不拿另一首顶上去）。
+  Future<List<CrossCandidate>> findCandidates(
+    CrossSourceRequest request, {
+    List<MusicPlatform>? platforms,
+    bool Function()? isCancelled,
+    List<String>? errors,
+    Duration? perPlatformTimeout,
+  }) async {
+    bool cancelled() => isCancelled?.call() ?? false;
+    final home = request.homePlatform;
+    if (home == null) return const <CrossCandidate>[];
+    final order = <MusicPlatform>[
+      for (final p in (platforms ?? MusicPlatform.values))
+        if (p != home) p,
+    ];
+    if (order.isEmpty || cancelled()) return const <CrossCandidate>[];
+
+    // 每个平台只搜一次：同一平台会被问好几档，按档重搜等于把源站打一遍。
+    // 并发发起（用户等的是「有没有」，不是「谁先答」），失败/超时各自吞掉。
+    final searchResults = await Future.wait<List<MusicSong>>(
+      <Future<List<MusicSong>>>[
+        for (final p in order) _searchPlatform(p, request, cancelled, errors),
+      ],
+    );
+    if (cancelled()) return const <CrossCandidate>[];
+
+    final out = <CrossCandidate>[];
+    // 第一轮：同名 + 同艺术家；第二轮：同名、其他艺术家。
+    for (final sameArtist in const <bool>[true, false]) {
+      for (var i = 0; i < order.length; i++) {
+        final p = order[i];
+        final c = _bestMatch(
+          p,
+          searchResults[i],
+          request,
+          sameArtist: sameArtist,
+        );
+        if (c != null) out.add(c);
+      }
+    }
+    return List<CrossCandidate>.unmodifiable(out);
+  }
+
+  /// 搜一个平台。任何失败都吞成 [errors] 里的一条，绝不拖垮其他平台。
+  Future<List<MusicSong>> _searchPlatform(
+    MusicPlatform platform,
+    CrossSourceRequest request,
+    bool Function() cancelled,
+    List<String>? errors,
+  ) async {
+    if (cancelled()) return const <MusicSong>[];
+    try {
+      final songs = await _searcher(
+        platform,
+        request.keyword,
+      ).timeout(searchTimeout);
+      if (cancelled()) return const <MusicSong>[];
+      if (songs.isEmpty) {
+        errors?.add('${platform.label} 没搜到');
+      }
+      return songs;
+    } on TimeoutException {
+      errors?.add('${platform.label} 搜索超时（${searchTimeout.inSeconds}s）');
+      return const <MusicSong>[];
+    } on Object catch (error) {
+      errors?.add('${platform.label} 搜索失败：${_plain(error)}');
+      return const <MusicSong>[];
+    }
+  }
+
+  /// 在这个平台的结果里挑「最像这一首」的一条。
   ///
   /// 判定用 [trackKeyOf]：剥掉括号补注、去标点、全角转半角再比，所以
   /// 「七里香 (Live)」与「七里香」算同一首，「七里香」与「七里香2」不算。
-  /// 宁可换不到，也不能拿另一首歌顶上去 —— 用户点的是这一首。
-  Future<CrossCandidate?> _candidateFor(
+  CrossCandidate? _bestMatch(
     MusicPlatform platform,
-    CrossSourceRequest request,
-    List<String> errors,
-  ) async {
-    final List<MusicSong> songs;
-    try {
-      songs = await _searcher(platform, request.keyword);
-    } on Object catch (error) {
-      errors.add('${platform.label} 搜索失败：${_plain(error)}');
-      return null;
-    }
-    if (songs.isEmpty) {
-      errors.add('${platform.label} 没搜到');
-      return null;
-    }
-
-    final wantKey = trackKeyOf(request.title, request.artist);
+    List<MusicSong> songs,
+    CrossSourceRequest request, {
+    required bool sameArtist,
+  }) {
+    if (songs.isEmpty) return null;
+    final wantName = trackKeyOf(request.title, '');
+    final wantArtist = trackKeyOf('', request.artist);
     final known = request.seconds > 0;
     CrossCandidate? best;
     var bestDiff = 1 << 30;
     for (final song in songs) {
       if (song.source != platform) continue;
-      if (trackKeyOf(song.name, song.artist) != wantKey) continue;
+      if (trackKeyOf(song.name, '') != wantName) continue;
+      final artistKey = trackKeyOf('', song.artist);
+      final artistMatches =
+          artistKey.isEmpty || wantArtist.isEmpty || artistKey == wantArtist;
+      if (artistMatches != sameArtist) continue;
       final hasLength = known && song.seconds > 0;
       final diff = hasLength ? (song.seconds - request.seconds).abs() : 0;
       if (hasLength && diff > toleranceSeconds) continue;
@@ -273,11 +381,9 @@ final class CrossSourceResolver {
           title: song.name,
           artist: song.artist,
           seconds: song.seconds,
+          sameArtist: sameArtist,
         );
       }
-    }
-    if (best == null) {
-      errors.add('${platform.label} 搜到的不是同一首');
     }
     return best;
   }

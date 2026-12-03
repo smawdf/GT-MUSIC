@@ -10,11 +10,16 @@ import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../local_music.dart';
 import '../music_feed.dart';
+import '../models.dart';
+import '../queue.dart';
 import '../state.dart';
 import 'common.dart';
 import 'ios/app_icons.dart';
+import 'ios/context_menu.dart';
 import 'ios/kit.dart';
 import 'ios/nav.dart';
+import 'ios/swipe_track_row.dart';
+import 'toast.dart';
 
 /// 从一份曲目列表产出随机播放顺序（Fisher–Yates，原列表不变）。
 /// 传入固定种子的 [Random] 可让测试复现同一顺序。
@@ -148,6 +153,66 @@ class _LocalMusicPageState extends State<LocalMusicPage> {
     FocusScope.of(context).unfocus();
   }
 
+  /// 右滑「下一首播放」：本地曲目自己就能造一份单集 BookAudio。
+  void _queueNext(LocalTrack track, {required bool next}) {
+    HapticFeedback.selectionClick();
+    final book = track.toBookAudio();
+    widget.state.adoptMany(<BookAudio>[book]);
+    final item = QueueItem(book.id, 1);
+    if (next) {
+      widget.state.queue.insertNext(item);
+      showToast('已设为下一首播放');
+    } else {
+      widget.state.queue.append(item);
+      showToast('已添加到待播队列');
+    }
+  }
+
+  /// 行尾 `⋯` 与长按共用的 Apple Music 菜单。
+  Future<void> _showTrackMenu(
+    BuildContext anchor,
+    LocalTrack track,
+    List<LocalTrack> list,
+    bool dark,
+  ) async {
+    final box = anchor.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    await showIosContextMenu(
+      context: context,
+      dark: dark,
+      anchorRect: box.localToGlobal(Offset.zero) & box.size,
+      preview: IosContextPreviewCard(
+        dark: dark,
+        coverUrl: '',
+        title: track.title.isEmpty ? '未命名' : track.title,
+        subtitle: track.artist.isEmpty ? null : track.artist,
+      ),
+      actions: <IosContextAction>[
+        IosContextAction(
+          label: '播放',
+          icon: AppIcons.play,
+          onTap: () => unawaited(_play(track, list)),
+        ),
+        IosContextAction(
+          label: '下一首播放',
+          icon: AppIcons.queue,
+          onTap: () => _queueNext(track, next: true),
+        ),
+        IosContextAction(
+          label: '添加到队列末尾',
+          icon: AppIcons.listBulleted,
+          onTap: () => _queueNext(track, next: false),
+        ),
+        IosContextAction(
+          label: '从曲库移除',
+          icon: AppIcons.delete,
+          destructive: true,
+          onTap: () => unawaited(widget.store.remove(track.id)),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final dark = iosIsDark(context);
@@ -163,334 +228,213 @@ class _LocalMusicPageState extends State<LocalMusicPage> {
       decoration: MeiloSkin.pageDecoration(dark),
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        body: SafeArea(
-          bottom: false,
-          child: AnimatedBuilder(
-            animation: listenable,
-            builder: (context, _) {
-              final tracks = _visible;
-              final hasAny = widget.store.tracks.isNotEmpty;
-              final filterEmpty = hasAny && tracks.isEmpty;
-              return CustomScrollView(
-                controller: _scroll,
-                physics: const BouncingScrollPhysics(
-                  parent: AlwaysScrollableScrollPhysics(),
-                ),
-                slivers: <Widget>[
-                  SliverPersistentHeader(
-                    pinned: true,
-                    delegate: IosTopBarDelegate(
-                      progress: _progress,
-                      title: '本地音乐',
-                      dark: dark,
-                      leading: IconButton(
-                        onPressed: widget.onClose,
-                        tooltip: '返回',
+        // 不要 SafeArea 硬截断：顶栏自己包含状态栏，滚动内容延伸到状态栏
+        // 下方做自然模糊（Apple Music iOS）。
+        body: AnimatedBuilder(
+          animation: listenable,
+          builder: (context, _) {
+            final tracks = _visible;
+            final hasAny = widget.store.tracks.isNotEmpty;
+            final filterEmpty = hasAny && tracks.isEmpty;
+            final topInset = MediaQuery.paddingOf(context).top;
+            return CustomScrollView(
+              controller: _scroll,
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
+              ),
+              slivers: <Widget>[
+                SliverPersistentHeader(
+                  pinned: true,
+                  delegate: IosTopBarDelegate(
+                    progress: _progress,
+                    title: '本地音乐',
+                    dark: dark,
+                    includeStatusBar: true,
+                    statusBarInset: topInset,
+                    leading: IosBackButton(
+                      label: '资料库',
+                      onPressed: widget.onClose,
+                    ),
+                    actions: <Widget>[
+                      IconButton(
+                        key: const ValueKey<String>('local-music-scan-btn'),
+                        onPressed: widget.store.scanning ? null : _scan,
+                        tooltip: '扫描',
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(
                           minWidth: MeiloSkin.iconButton,
                           minHeight: MeiloSkin.iconButton,
                         ),
-                        icon: const Icon(AppIcons.backIos, size: 18),
-                        color: MeiloSkin.text(dark),
+                        // 扫描口用刷新/重扫图标（放大镜是「搜索」，语义不对）。
+                        icon: Icon(
+                          AppIcons.refresh,
+                          size: 20,
+                          color: iosAccent(context),
+                        ),
                       ),
-                      actions: <Widget>[
+                      if (widget.onImport != null)
                         IconButton(
-                          key: const ValueKey<String>('local-music-scan-btn'),
-                          onPressed: widget.store.scanning ? null : _scan,
-                          tooltip: '扫描',
+                          key: const ValueKey<String>('local-music-import-btn'),
+                          onPressed: widget.onImport,
+                          tooltip: '选文件夹/文件',
                           padding: EdgeInsets.zero,
                           constraints: const BoxConstraints(
                             minWidth: MeiloSkin.iconButton,
                             minHeight: MeiloSkin.iconButton,
                           ),
                           icon: Icon(
-                            widget.store.scanning
-                                ? AppIcons.refresh
-                                : AppIcons.search,
+                            AppIcons.folderMusic,
                             size: 20,
+                            color: iosAccent(context),
                           ),
-                          color: MeiloSkin.text(dark),
                         ),
-                        if (widget.onImport != null)
-                          IconButton(
-                            key: const ValueKey<String>(
-                              'local-music-import-btn',
-                            ),
-                            onPressed: widget.onImport,
-                            tooltip: '选文件夹/文件',
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                              minWidth: MeiloSkin.iconButton,
-                              minHeight: MeiloSkin.iconButton,
-                            ),
-                            icon: const Icon(AppIcons.folderMusic, size: 20),
-                            color: MeiloSkin.text(dark),
-                          ),
-                      ],
+                    ],
+                  ),
+                ),
+                // Apple Music 下拉刷新：重读本机曲库。放在固定顶栏**之后**，
+                // 否则刷新指示器会被顶栏盖住，下拉时看不到任何反馈。
+                CupertinoSliverRefreshControl(onRefresh: _refresh),
+                SliverToBoxAdapter(
+                  child: IosFadingLargeTitle('本地音乐', collapse: _progress),
+                ),
+                // 搜索框：只要曲库里有歌就显示，哪怕当前筛选 0 命中；
+                // 这样用户永远能改 / 清掉查询，不再被「未扫描到」空态困死。
+                if (hasAny) ...<Widget>[
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(
+                      IosKit.rowInset,
+                      0,
+                      IosKit.rowInset,
+                      10,
+                    ),
+                    sliver: SliverToBoxAdapter(
+                      child: IosCompactSearchField(
+                        controller: _query,
+                        dark: dark,
+                        placeholder: '搜索歌名 / 歌手 / 专辑',
+                        onChanged: (_) {},
+                        onCancel: _clearFilter,
+                        textFieldKey: const ValueKey<String>(
+                          'local-music-search',
+                        ),
+                        clearKey: const ValueKey<String>(
+                          'local-music-search-clear',
+                        ),
+                      ),
                     ),
                   ),
-                  // Apple Music 下拉刷新：重读本机曲库。放在固定顶栏**之后**，
-                  // 否则刷新指示器会被顶栏盖住，下拉时看不到任何反馈。
-                  CupertinoSliverRefreshControl(onRefresh: _refresh),
-                  SliverToBoxAdapter(
-                    child: IosFadingLargeTitle('本地音乐', collapse: _progress),
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(
+                      IosKit.rowInset,
+                      0,
+                      IosKit.rowInset,
+                      12,
+                    ),
+                    sliver: SliverToBoxAdapter(
+                      child: IosPlayShuffleButtons(
+                        playKey: const ValueKey<String>('local-播放'),
+                        shuffleKey: const ValueKey<String>('local-随机播放'),
+                        onPlay: tracks.isEmpty
+                            ? null
+                            : () => unawaited(_play(tracks.first, tracks)),
+                        onShuffle: tracks.isEmpty
+                            ? null
+                            : () => unawaited(_shuffle(tracks)),
+                      ),
+                    ),
                   ),
-                  // 搜索框：只要曲库里有歌就显示，哪怕当前筛选 0 命中；
-                  // 这样用户永远能改 / 清掉查询，不再被「未扫描到」空态困死。
-                  if (hasAny) ...<Widget>[
-                    SliverPadding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: IosKit.rowInset,
-                      ),
-                      sliver: SliverToBoxAdapter(
-                        child: _PlayActions(
-                          dark: dark,
-                          onPlayAll: tracks.isEmpty
-                              ? null
-                              : () => unawaited(_play(tracks.first, tracks)),
-                          onShuffle: tracks.isEmpty
-                              ? null
-                              : () => unawaited(_shuffle(tracks)),
-                        ),
-                      ),
-                    ),
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(
-                        IosKit.rowInset,
-                        8,
-                        IosKit.rowInset,
-                        8,
-                      ),
-                      sliver: SliverToBoxAdapter(
-                        child: _SearchField(
-                          controller: _query,
-                          dark: dark,
-                          onClear: _clearFilter,
-                        ),
-                      ),
-                    ),
-                  ],
-                  if (!hasAny)
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: _EmptyState(
-                        dark: dark,
-                        scanning: widget.store.scanning,
-                        denied: widget.store.permissionDenied,
-                        error: widget.store.lastError,
-                        onScan: _scan,
-                      ),
-                    )
-                  else if (filterEmpty)
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: _FilterEmpty(
-                        dark: dark,
-                        tracking: tracking,
-                        onClear: _clearFilter,
-                      ),
-                    )
-                  else
-                    SliverPadding(
-                      padding: EdgeInsets.fromLTRB(
-                        IosKit.rowInset,
-                        0,
-                        IosKit.rowInset,
-                        calculateBottomInset(
-                              context,
-                              hasActiveTrack: widget.state.hasActiveTrack,
-                              measured: widget.state.bottomClusterHeight,
-                            ) +
-                            24,
-                      ),
-                      sliver: SliverList.separated(
-                        itemCount: tracks.length,
-                        itemBuilder: (context, i) {
-                          final t = tracks[i];
-                          return _TrackRow(
-                            key: ValueKey<String>('local-${t.id}'),
-                            track: t,
-                            isActive:
-                                isActiveMusicTrack(
-                                  widget.state,
-                                  song: MusicSong(
-                                    id: 0,
-                                    name: t.title,
-                                    artist: t.artist,
-                                    seconds: t.durationSec,
-                                    rid: LocalTrack.localRidFor(t.id),
-                                  ),
-                                ) ||
-                                isActiveMusicTrack(
-                                  widget.state,
-                                  bookId: LocalTrack.localRidFor(t.id),
-                                ),
-                            playing: widget.state.playing,
-                            dark: dark,
-                            tracking: tracking,
-                            onTap: () => unawaited(_play(t, tracks)),
-                            onDelete: () =>
-                                unawaited(widget.store.remove(t.id)),
-                          );
-                        },
-                        separatorBuilder: (_, _) => Padding(
-                          padding: const EdgeInsets.only(left: 52),
-                          child: SizedBox(
-                            height: IosKit.hairline,
-                            child: ColoredBox(color: MeiloSkin.hairline(dark)),
-                          ),
-                        ),
-                      ),
-                    ),
                 ],
-              );
-            },
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PlayActions extends StatelessWidget {
-  const _PlayActions({
-    required this.dark,
-    required this.onPlayAll,
-    required this.onShuffle,
-  });
-
-  final bool dark;
-  final VoidCallback? onPlayAll;
-  final VoidCallback? onShuffle;
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = iosAccent(context);
-    return Row(
-      children: <Widget>[
-        Expanded(
-          child: _PillButton(
-            label: '播放',
-            icon: AppIcons.play,
-            color: accent,
-            onTap: onPlayAll,
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: _PillButton(
-            label: '随机播放',
-            icon: AppIcons.shuffle,
-            color: MeiloSkin.card(dark),
-            onTap: onShuffle,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _PillButton extends StatelessWidget {
-  const _PillButton({
-    required this.label,
-    required this.icon,
-    required this.color,
-    required this.onTap,
-  });
-
-  final String label;
-  final IconData icon;
-  final Color color;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = iosIsDark(context);
-    final onColor = color == MeiloSkin.card(dark)
-        ? MeiloSkin.text(dark)
-        : MeiloAccent.content(color);
-    return SizedBox(
-      height: 42,
-      child: FilledButton.icon(
-        key: ValueKey<String>('local-$label'),
-        onPressed: onTap,
-        style: FilledButton.styleFrom(
-          backgroundColor: color,
-          foregroundColor: onColor,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
-          ),
-          textStyle: MeiloType.subheadline(iosTracking(context)),
-        ),
-        icon: Icon(icon, size: 18),
-        label: Text(label),
-      ),
-    );
-  }
-}
-
-class _SearchField extends StatelessWidget {
-  const _SearchField({
-    required this.controller,
-    required this.dark,
-    required this.onClear,
-  });
-
-  final TextEditingController controller;
-  final bool dark;
-  final VoidCallback onClear;
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<TextEditingValue>(
-      valueListenable: controller,
-      builder: (context, value, _) {
-        return Container(
-          // 不再写死 38dp：1.3× 大字号下 TextField 的最小高度会超过它，
-          // 固定高度会把文字裁掉。只给一个最小高度，让内容自己撑开。
-          constraints: const BoxConstraints(minHeight: 38),
-          decoration: BoxDecoration(
-            color: MeiloSkin.card(dark),
-            borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
-          ),
-          child: TextField(
-            key: const ValueKey<String>('local-music-search'),
-            controller: controller,
-            style: MeiloType.body(iosTracking(context))
-                .copyWith(color: MeiloSkin.text(dark)),
-            decoration: InputDecoration(
-              hintText: '搜索歌名 / 歌手 / 专辑',
-              hintStyle: MeiloType.body(iosTracking(context))
-                  .copyWith(color: MeiloSkin.faint(dark)),
-              prefixIcon: Icon(
-                AppIcons.search,
-                size: 18,
-                color: MeiloSkin.faint(dark),
-              ),
-              suffixIcon: value.text.isEmpty
-                  ? null
-                  : IconButton(
-                      key: const ValueKey<String>('local-music-search-clear'),
-                      onPressed: onClear,
-                      tooltip: '清空搜索',
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 38,
-                      ),
-                      icon: Icon(
-                        AppIcons.close,
-                        size: 18,
-                        color: MeiloSkin.sub(dark),
+                if (!hasAny)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: _EmptyState(
+                      dark: dark,
+                      scanning: widget.store.scanning,
+                      denied: widget.store.permissionDenied,
+                      error: widget.store.lastError,
+                      onScan: _scan,
+                    ),
+                  )
+                else if (filterEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: _FilterEmpty(
+                      dark: dark,
+                      tracking: tracking,
+                      onClear: _clearFilter,
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      IosKit.rowInset,
+                      0,
+                      IosKit.rowInset,
+                      calculateBottomInset(
+                            context,
+                            hasActiveTrack: widget.state.hasActiveTrack,
+                            measured: widget.state.bottomClusterHeight,
+                          ) +
+                          24,
+                    ),
+                    sliver: SliverList.separated(
+                      itemCount: tracks.length,
+                      itemBuilder: (context, i) {
+                        final t = tracks[i];
+                        return Builder(
+                          builder: (rowContext) => AppleSwipeTrackRow(
+                            key: ValueKey<String>('local-swipe-${t.id}'),
+                            // 右滑 = 下一首播放；左滑 = 从曲库移除。
+                            onPlayNext: () => _queueNext(t, next: true),
+                            onPlayLast: () => _queueNext(t, next: false),
+                            onRemove: () =>
+                                unawaited(widget.store.remove(t.id)),
+                            onLongPress: () => unawaited(
+                              _showTrackMenu(rowContext, t, tracks, dark),
+                            ),
+                            child: _TrackRow(
+                              key: ValueKey<String>('local-${t.id}'),
+                              track: t,
+                              isActive:
+                                  isActiveMusicTrack(
+                                    widget.state,
+                                    song: MusicSong(
+                                      id: 0,
+                                      name: t.title,
+                                      artist: t.artist,
+                                      seconds: t.durationSec,
+                                      rid: LocalTrack.localRidFor(t.id),
+                                    ),
+                                  ) ||
+                                  isActiveMusicTrack(
+                                    widget.state,
+                                    bookId: LocalTrack.localRidFor(t.id),
+                                  ),
+                              playing: widget.state.playing,
+                              dark: dark,
+                              tracking: tracking,
+                              onTap: () => unawaited(_play(t, tracks)),
+                              onMore: () => unawaited(
+                                _showTrackMenu(rowContext, t, tracks, dark),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                      separatorBuilder: (_, _) => Padding(
+                        padding: const EdgeInsets.only(left: 52),
+                        child: SizedBox(
+                          height: IosKit.hairline,
+                          child: ColoredBox(color: MeiloSkin.hairline(dark)),
+                        ),
                       ),
                     ),
-              border: InputBorder.none,
-              contentPadding: const EdgeInsets.symmetric(vertical: 8),
-            ),
-          ),
-        );
-      },
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
     );
   }
 }
@@ -504,7 +448,7 @@ class _TrackRow extends StatelessWidget {
     required this.dark,
     required this.tracking,
     required this.onTap,
-    required this.onDelete,
+    required this.onMore,
   });
 
   final LocalTrack track;
@@ -513,7 +457,7 @@ class _TrackRow extends StatelessWidget {
   final bool dark;
   final double tracking;
   final VoidCallback onTap;
-  final VoidCallback onDelete;
+  final VoidCallback onMore;
 
   @override
   Widget build(BuildContext context) {
@@ -581,12 +525,12 @@ class _TrackRow extends StatelessWidget {
           ),
         ),
         IconButton(
-          key: ValueKey<String>('local-delete-${track.id}'),
-          onPressed: onDelete,
-          tooltip: '从曲库移除',
+          key: ValueKey<String>('local-more-${track.id}'),
+          onPressed: onMore,
+          tooltip: '更多',
           padding: EdgeInsets.zero,
           constraints: const BoxConstraints(minWidth: 32, minHeight: 44),
-          icon: Icon(AppIcons.delete, size: 18, color: MeiloSkin.faint(dark)),
+          icon: Icon(AppIcons.more, size: 18, color: MeiloSkin.faint(dark)),
         ),
       ],
     );

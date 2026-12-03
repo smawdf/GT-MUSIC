@@ -159,41 +159,47 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('编辑 → 隐藏「我的书库」→ 完成：主页不再显示且落盘；恢复默认复原', (
-      tester,
-    ) async {
+    testWidgets('编辑 → 隐藏「我的书库」→ 完成：主页不再显示且落盘；恢复默认复原', (tester) async {
       await pumpShelf(tester);
       // 默认：所有枚举入口都在（含我的书库）。
       for (final kind in MusicListKind.values) {
         expect(find.text(kind.title), findsOneWidget);
       }
 
-      await tester.tap(find.byKey(const ValueKey<String>('library-edit-btn')).first);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('library-edit-btn')).first,
+      );
       await tester.pump();
       expect(find.text('完成'), findsWidgets);
 
       // 编辑态每行左侧勾选按钮：隐藏「我的书库」。
       await tester.tap(
-        find.byKey(
-          const ValueKey<String>('library-edit-toggle-favoriteBooks'),
-        ),
+        find.byKey(const ValueKey<String>('library-edit-toggle-favoriteBooks')),
       );
       await tester.pump();
       await tester.pump();
 
-      await tester.tap(find.byKey(const ValueKey<String>('library-edit-btn')).first);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('library-edit-btn')).first,
+      );
       await tester.pump();
       expect(find.text('我的书库'), findsNothing);
       final persisted = await LibraryLayoutStore.load();
       expect(persisted.hidden, contains('favoriteBooks'));
 
       // 再次进编辑 → 恢复默认 → 全部入口回来。
-      await tester.tap(find.byKey(const ValueKey<String>('library-edit-btn')).first);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('library-edit-btn')).first,
+      );
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey<String>('library-edit-reset')));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('library-edit-reset')),
+      );
       await tester.pump();
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey<String>('library-edit-btn')).first);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('library-edit-btn')).first,
+      );
       await tester.pump();
       expect(find.text('我的书库'), findsOneWidget);
       expect((await LibraryLayoutStore.load()).hidden, isEmpty);
@@ -203,13 +209,12 @@ void main() {
       // 先落盘一份「只剩一项可见」的布局，再进编辑态点那一项。
       final allNames = [for (final k in MusicListKind.values) k.name];
       await LibraryLayoutStore.save(
-        LibraryEntriesLayout(
-          order: allNames,
-          hidden: allNames.skip(1).toSet(),
-        ),
+        LibraryEntriesLayout(order: allNames, hidden: allNames.skip(1).toSet()),
       );
       await pumpShelf(tester);
-      await tester.tap(find.byKey(const ValueKey<String>('library-edit-btn')).first);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('library-edit-btn')).first,
+      );
       await tester.pumpAndSettle();
 
       final finder = find.byKey(
@@ -246,7 +251,10 @@ void main() {
           ),
           child: MaterialApp(
             home: MusicListPage(
-              request: const MusicListRequest(MusicListKind.liked, liked: songs),
+              request: const MusicListRequest(
+                MusicListKind.liked,
+                liked: songs,
+              ),
               state: AppState(),
               onOpenBook: (id) async {},
               onOpenPlaylist: (_) {},
@@ -274,8 +282,8 @@ void main() {
       expect(find.text('漠河舞厅'), findsNothing);
       expect(find.text('Apple'), findsNothing);
 
-      // 计数仍是原始 3 首（不随搜索变化）。
-      expect(find.text('3 首'), findsOneWidget);
+      // 计数移到列表底部脚注，仍按原始 3 首（不随搜索变化）。
+      expect(find.text('共 3 首歌曲'), findsOneWidget);
     });
 
     testWidgets('切换「按标题 A–Z」后按拼音首字母排序并出现索引条', (tester) async {

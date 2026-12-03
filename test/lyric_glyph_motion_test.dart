@@ -14,32 +14,6 @@ import 'package:gt_listen/ui/lyrics_view.dart';
 void main() {
   setUp(clearLyricFallbackCache);
 
-  group('lyricGlyphLift', () {
-    test('未唱到不动、唱到一半抬到峰值、唱完柔和回落', () {
-      expect(lyricGlyphLift(0), 0);
-      expect(lyricGlyphLift(-0.3), 0);
-      expect(lyricGlyphLift(0.5), closeTo(-2.0, 1e-9));
-      expect(lyricGlyphLift(1.0), closeTo(-0.8, 1e-9));
-      expect(lyricGlyphLift(2.0), closeTo(-0.8, 1e-9));
-    });
-
-    test('全程连续：相邻取样不跳变，也不会正着往下掉（那是「陷进地里」）', () {
-      var prev = lyricGlyphLift(0);
-      for (var i = 1; i <= 100; i++) {
-        final v = lyricGlyphLift(i / 100);
-        expect(v, lessThanOrEqualTo(0.0));
-        expect((v - prev).abs(), lessThan(0.1), reason: '$i% 处出现跳变，视觉上就是「顿一下」');
-        prev = v;
-      }
-    });
-
-    test('抬升段确实是「抬起来」：四分之一处已过峰值一半', () {
-      expect(lyricGlyphLift(0.25), lessThan(-1.0));
-      expect(lyricGlyphLift(0.75), greaterThan(-2.0));
-      expect(lyricGlyphLift(0.75), lessThan(-0.8));
-    });
-  });
-
   group('lyricGlyphGlow', () {
     const ink = Colors.white;
 
@@ -232,12 +206,12 @@ void main() {
     });
   });
 
-  group('当前行逐字微浮 + 辉光', () {
+  group('当前行逐字渐亮 + 辉光', () {
     final worded = LyricTtml.parse('''<tt><body><div>
 <p begin="1.000" end="5.000" ttm:agent="v1"><span begin="1.000" end="3.000">你</span><span begin="3.000" end="5.000">好</span></p>
 </div></body></tt>''');
 
-    testWidgets('唱到一半：已唱的字带辉光，整行按正在唱的字上浮', (tester) async {
+    testWidgets('唱到一半：已唱的字带辉光，整行位置纹丝不动', (tester) async {
       await tester.pumpWidget(
         host(lrc: worded, position: const Duration(seconds: 2)),
       );
@@ -251,14 +225,20 @@ void main() {
       expect(lit.single.color.a, closeTo(0.175, 1e-6));
       expect(spans.last.style!.shadows, isNull, reason: '还没唱到的字不加影子');
 
-      final transform = tester.widget<Transform>(
-        find.byKey(kLyricGlyphLiftKey),
+      // 逐字渐亮仍在，但整行不再有垂直位移（Issue #2）。
+      final rect = tester.getRect(find.text('你好'));
+      expect(rect.height, greaterThan(0));
+      expect(
+        find.descendant(
+          of: find.byKey(kLyricGlyphLiftKey),
+          matching: find.byType(Transform),
+        ),
+        findsNothing,
+        reason: '整行微浮已删除，只剩零位移的 KeyedSubtree 标记',
       );
-      final dy = transform.transform.storage[13];
-      expect(dy, closeTo(-2.0, 0.01), reason: '半个字的位置就是微浮的峰值');
     });
 
-    testWidgets('还没有字被唱到时不上浮', (tester) async {
+    testWidgets('还没有字被唱到：不挂任何位移层', (tester) async {
       final lrc = LyricTtml.parse('''<tt><body><div>
 <p begin="5.000" end="9.000"><span begin="5.000" end="7.000">还</span><span begin="7.000" end="9.000">没</span></p>
 <p begin="1.000" end="4.000"><span begin="1.000" end="4.000">上一句</span></p>
@@ -267,11 +247,16 @@ void main() {
         host(lrc: lrc, position: const Duration(seconds: 5)),
       );
       await tester.pumpAndSettle();
-      // 行首那一帧 lit == 0：位移为 0，连 Transform 都不该挂。
-      expect(find.byKey(kLyricGlyphLiftKey), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(kLyricGlyphLiftKey),
+          matching: find.byType(Transform),
+        ),
+        findsNothing,
+      );
     });
 
-    testWidgets('减动态：位移归零，渐亮与辉光仍然在', (tester) async {
+    testWidgets('减动态：渐亮与辉光仍然在，且没有任何位移层', (tester) async {
       await tester.pumpWidget(
         host(
           lrc: worded,
@@ -287,7 +272,7 @@ void main() {
       expect(spans.last.style!.color!.a, closeTo(0.42, 0.001));
     });
 
-    testWidgets('只有当前行挂微浮层，其余行还是纯文本', (tester) async {
+    testWidgets('只有当前行挂标记，其余行还是纯文本', (tester) async {
       await tester.pumpWidget(
         host(
           lrc: LyricTtml.parse(duet),
@@ -305,7 +290,7 @@ void main() {
     });
   });
 
-  testWidgets('没唱到第一句时也不挂微浮层', (tester) async {
+  testWidgets('没唱到第一句时没有任何位移层', (tester) async {
     await tester.pumpWidget(
       host(lrc: LyricTtml.parse(duet), position: Duration.zero),
     );

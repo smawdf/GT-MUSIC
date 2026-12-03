@@ -128,6 +128,22 @@ class JustAudioBackground {
   /// 返回 false 时直接拒绝起播，避免已经出声后再靠状态监听暂停。
   /// 可异步等待宿主按当前设置申请音频焦点。
   static FutureOr<bool> Function()? onPlayCommand;
+
+  /// [GT Listen 本地补丁] 收到一条「下一首」命令（通知卡片 / 锁屏 / 蓝牙耳机）。
+  ///
+  /// 上游只在一次 `ConcatenatingAudioSource` 里装载多首时 `hasNext` 才为真；
+  /// 宿主每次只播单首，于是 [skipToNext] 恒为空转、按钮也不出现。挂上这个
+  /// 钩子后由宿主自己决定「下一首是谁」，与队列是否装载进 just_audio 无关。
+  static Future<void> Function()? onSkipToNext;
+
+  /// [GT Listen 本地补丁] 与 [onSkipToNext] 对称的「上一首」。
+  static Future<void> Function()? onSkipToPrevious;
+
+  /// [GT Listen 本地补丁] 当前是否该显示「下一首」按钮（缺省按显示处理）。
+  static bool Function()? canSkipToNext;
+
+  /// [GT Listen 本地补丁] 当前是否该显示「上一首」按钮（缺省按显示处理）。
+  static bool Function()? canSkipToPrevious;
 }
 
 class _JustAudioBackgroundPlugin extends JustAudioPlatform {
@@ -679,6 +695,13 @@ class _PlayerAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> skipToNext() async {
+    // [GT Listen 本地补丁] 宿主只向 just_audio 装载单首，hasNext 恒为 false；
+    // 有钩子就整条交给宿主，否则保留上游的队列内跳转。
+    final hostSkip = JustAudioBackground.onSkipToNext;
+    if (hostSkip != null) {
+      await hostSkip();
+      return;
+    }
     if (hasNext) {
       await skipToQueueItem(nextIndex!);
     }
@@ -686,6 +709,12 @@ class _PlayerAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> skipToPrevious() async {
+    // [GT Listen 本地补丁] 同上，见 [JustAudioBackground.onSkipToPrevious]。
+    final hostSkip = JustAudioBackground.onSkipToPrevious;
+    if (hostSkip != null) {
+      await hostSkip();
+      return;
+    }
     if (hasPrevious) {
       await skipToQueueItem(previousIndex!);
     }
@@ -824,12 +853,20 @@ class _PlayerAudioHandler extends BaseAudioHandler
   /// Broadcasts the current state to all clients.
   void _broadcastState() {
     // [GT Listen 本地补丁] 两侧按钮由宿主注入，stop 默认不再出现。
+    // 上下曲也先问宿主：单首装载时 hasNext/hasPrevious 恒为 false，照老逻辑
+    // 通知与锁屏上根本没有这两颗键（Android 13 以下连按钮都不输出）。
+    final showPrev = JustAudioBackground.onSkipToPrevious != null
+        ? (JustAudioBackground.canSkipToPrevious?.call() ?? true)
+        : hasPrevious;
+    final showNext = JustAudioBackground.onSkipToNext != null
+        ? (JustAudioBackground.canSkipToNext?.call() ?? true)
+        : hasNext;
     final controls = [
       ...?JustAudioBackground.leadingControls?.call(),
-      if (hasPrevious) MediaControl.skipToPrevious,
+      if (showPrev) MediaControl.skipToPrevious,
       if (_playing) MediaControl.pause else MediaControl.play,
       if (JustAudioBackground.showStopControl) MediaControl.stop,
-      if (hasNext) MediaControl.skipToNext,
+      if (showNext) MediaControl.skipToNext,
       ...?JustAudioBackground.trailingControls?.call(),
     ];
     playbackState.add(playbackState.nvalue!.copyWith(

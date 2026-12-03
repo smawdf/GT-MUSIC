@@ -7,6 +7,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/core/meilo_accent.dart';
+import 'package:gt_listen/core/meilo_skin.dart';
 import 'package:gt_listen/core/skin_controller.dart';
 import 'package:gt_listen/downloaded_library.dart';
 import 'package:gt_listen/listening_stats.dart';
@@ -30,11 +31,7 @@ void main() {
   });
 
   // ── 通用壳 ────────────────────────────────────────────────────────────────
-  Widget host(
-    Widget child, {
-    bool dark = false,
-    Color? accentSeed,
-  }) {
+  Widget host(Widget child, {bool dark = false, Color? accentSeed}) {
     final app = MaterialApp(
       theme: ThemeData(
         brightness: dark ? Brightness.dark : Brightness.light,
@@ -58,27 +55,27 @@ void main() {
   // ── 1. DownloadedLibraryPage ──────────────────────────────────────────────
   group('DownloadedLibraryPage 升级', () {
     List<DownloadedEntry> sampleEntries() => <DownloadedEntry>[
-          DownloadedEntry(
-            bookId: 'w:1',
-            rid: 'w:1',
-            title: '晴天',
-            artist: '周杰伦',
-            album: '叶惠美',
-            sizeBytes: 1024 * 1024,
-            downloadedAtMs: 2,
-            isMusic: true,
-          ),
-          DownloadedEntry(
-            bookId: 'a:1',
-            rid: 'a:1',
-            title: '第一回',
-            artist: '主播',
-            album: '有声书',
-            sizeBytes: 1024 * 1024,
-            downloadedAtMs: 1,
-            isMusic: false,
-          ),
-        ];
+      DownloadedEntry(
+        bookId: 'w:1',
+        rid: 'w:1',
+        title: '晴天',
+        artist: '周杰伦',
+        album: '叶惠美',
+        sizeBytes: 1024 * 1024,
+        downloadedAtMs: 2,
+        isMusic: true,
+      ),
+      DownloadedEntry(
+        bookId: 'a:1',
+        rid: 'a:1',
+        title: '第一回',
+        artist: '主播',
+        album: '有声书',
+        sizeBytes: 1024 * 1024,
+        downloadedAtMs: 1,
+        isMusic: false,
+      ),
+    ];
 
     Future<void> pumpDownloaded(
       WidgetTester tester, {
@@ -97,8 +94,8 @@ void main() {
             state: AppState(),
             onClose: () {},
             onPlayTracks: (entries, at) async {},
-            onScan: onScan ??
-                () async => VerifiedDownloads(data, 1024 * 1024 * 2),
+            onScan:
+                onScan ?? () async => VerifiedDownloads(data, 1024 * 1024 * 2),
             shuffleRandom: shuffleRandom,
           ),
           dark: dark,
@@ -113,8 +110,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('搜索 0 命中：搜索框仍在、filter-empty 出现、清空后恢复列表',
-        (tester) async {
+    testWidgets('搜索 0 命中：搜索框仍在、filter-empty 出现、清空后恢复列表', (tester) async {
       await pumpDownloaded(tester);
 
       final search = find.byKey(const ValueKey<String>('downloaded-search'));
@@ -153,16 +149,20 @@ void main() {
 
     testWidgets('搜索框内的 clear 按钮在输入后出现并清空查询', (tester) async {
       await pumpDownloaded(tester);
-      expect(find.byKey(const ValueKey<String>('downloaded-search-clear')),
-          findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('downloaded-search-clear')),
+        findsNothing,
+      );
 
       await tester.enterText(
         find.byKey(const ValueKey<String>('downloaded-search')),
         '晴天',
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey<String>('downloaded-search-clear')),
-          findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('downloaded-search-clear')),
+        findsOneWidget,
+      );
 
       await tester.tap(
         find.byKey(const ValueKey<String>('downloaded-search-clear')),
@@ -171,43 +171,45 @@ void main() {
       expect(find.text('第一回'), findsOneWidget);
     });
 
-    testWidgets('切换分段到 0 命中分类显示 segment-empty 而非真·空态',
-        (tester) async {
-      // 只有音乐，没有有声书。
+    testWidgets('已下载页不再有「有声书」分段，搜索框与双按钮同屏', (tester) async {
       await pumpDownloaded(
         tester,
         entries: sampleEntries()
             .where((e) => e.isMusic)
             .toList(growable: false),
       );
-      await tester.tap(find.text('有声书'));
-      await tester.pumpAndSettle();
 
-      expect(find.text('当前分类暂无已下载内容'), findsOneWidget);
-      expect(find.text('还没有已下载的音频'), findsNothing);
-      // 搜索框依然在。
-      expect(find.byKey(const ValueKey<String>('downloaded-search')),
-          findsOneWidget);
+      // 有声书分段已废弃（Apple Music 的下载页不做内容分类）。
+      expect(find.text('有声书'), findsNothing);
+      // 搜索框与「播放 / 随机播放」双按钮依然在。
+      expect(
+        find.byKey(const ValueKey<String>('downloaded-search')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('downloaded-play-all')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('downloaded-shuffle')),
+        findsOneWidget,
+      );
     });
 
-    testWidgets('深色模式「离线播放全部」字色 = MeiloAccent.content(accent)',
-        (tester) async {
+    testWidgets('深色模式双按钮文字 = 品牌红，不再是白底白字', (tester) async {
       await pumpDownloaded(tester, dark: true);
 
-      // FilledButton 把 foregroundColor 注入 DefaultTextStyle，Text.style 本身为 null。
-      final DefaultTextStyle style = tester.widget<DefaultTextStyle>(
-        find.ancestor(
-          of: find.text('离线播放全部'),
-          matching: find.byType(DefaultTextStyle),
-        ).first,
+      final Text play = tester.widget<Text>(find.text('播放'));
+      final Color expected = MeiloSkin.musicBrandAccent(
+        tester.element(find.byType(DownloadedLibraryPage)),
       );
-      // 对比默认的纯白强调色：content 应该是黑字，而不是白字。
-      expect(style.style.color, MeiloAccent.content(MeiloAccent.darkSeed));
-      expect(style.style.color, isNot(Colors.white));
+      expect(play.style?.color, expected);
+      expect(play.style?.color, isNot(Colors.white));
     });
 
-    testWidgets('使用 BouncingScrollPhysics；加载中是 CupertinoActivityIndicator',
-        (tester) async {
+    testWidgets('使用 BouncingScrollPhysics；加载中是 CupertinoActivityIndicator', (
+      tester,
+    ) async {
       // 故意让 onScan 永远不返回，抓取加载态。
       await tester.pumpWidget(
         host(
@@ -238,8 +240,7 @@ void main() {
       );
     });
 
-    testWidgets('固定种子 shuffle 与 shuffledEntries 一致且从 0 起播',
-        (tester) async {
+    testWidgets('固定种子 shuffle 与 shuffledEntries 一致且从 0 起播', (tester) async {
       // 加第三首确保固定种子产生真正的置换（两首歌有 50% 概率是原序）。
       final entries = <DownloadedEntry>[
         ...sampleEntries(),
@@ -258,8 +259,10 @@ void main() {
       expect(shuffled, isNot(entries));
       expect(shuffled, isA<List<DownloadedEntry>>());
       expect(shuffled.length, entries.length);
-      expect(shuffled.map((e) => e.key).toSet(),
-          entries.map((e) => e.key).toSet());
+      expect(
+        shuffled.map((e) => e.key).toSet(),
+        entries.map((e) => e.key).toSet(),
+      );
 
       DownloadedEntry? played;
       await tester.pumpWidget(
@@ -283,7 +286,9 @@ void main() {
       }
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey<String>('downloaded-shuffle')));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('downloaded-shuffle')),
+      );
       await tester.pumpAndSettle();
       expect(played?.key, shuffled.first.key);
     });
@@ -292,31 +297,31 @@ void main() {
   // ── 2. LocalMusicPage ─────────────────────────────────────────────────────
   group('LocalMusicPage 升级', () {
     List<LocalTrack> sampleTracks() => <LocalTrack>[
-          LocalTrack(
-            id: '1',
-            uri: '/music/晴天.mp3',
-            title: '晴天',
-            artist: '周杰伦',
-            album: '叶惠美',
-            durationSec: 269,
-          ),
-          LocalTrack(
-            id: '2',
-            uri: '/music/漠河舞厅.mp3',
-            title: '漠河舞厅',
-            artist: '柳爽',
-            album: '漠河舞厅',
-            durationSec: 251,
-          ),
-          LocalTrack(
-            id: '3',
-            uri: '/music/稻香.mp3',
-            title: '稻香',
-            artist: '周杰伦',
-            album: '魔杰座',
-            durationSec: 223,
-          ),
-        ];
+      LocalTrack(
+        id: '1',
+        uri: '/music/晴天.mp3',
+        title: '晴天',
+        artist: '周杰伦',
+        album: '叶惠美',
+        durationSec: 269,
+      ),
+      LocalTrack(
+        id: '2',
+        uri: '/music/漠河舞厅.mp3',
+        title: '漠河舞厅',
+        artist: '柳爽',
+        album: '漠河舞厅',
+        durationSec: 251,
+      ),
+      LocalTrack(
+        id: '3',
+        uri: '/music/稻香.mp3',
+        title: '稻香',
+        artist: '周杰伦',
+        album: '魔杰座',
+        durationSec: 223,
+      ),
+    ];
 
     Future<void> pumpLocal(
       WidgetTester tester, {
@@ -352,8 +357,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('搜索 0 命中：搜索框仍在、filter-empty 出现而非空态、清空后恢复',
-        (tester) async {
+    testWidgets('搜索 0 命中：搜索框仍在、filter-empty 出现而非空态、清空后恢复', (tester) async {
       await pumpLocal(tester);
 
       final search = find.byKey(const ValueKey<String>('local-music-search'));
@@ -390,22 +394,28 @@ void main() {
       await pumpLocal(tester, tracks: const <LocalTrack>[]);
       expect(find.text('未扫描到本地歌曲'), findsOneWidget);
       expect(find.text('没有找到匹配的本地歌曲'), findsNothing);
-      expect(find.byKey(const ValueKey<String>('local-music-search')),
-          findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('local-music-search')),
+        findsNothing,
+      );
     });
 
     testWidgets('搜索框内 clear 按钮输入后出现并清空', (tester) async {
       await pumpLocal(tester);
-      expect(find.byKey(const ValueKey<String>('local-music-search-clear')),
-          findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('local-music-search-clear')),
+        findsNothing,
+      );
 
       await tester.enterText(
         find.byKey(const ValueKey<String>('local-music-search')),
         '漠河',
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey<String>('local-music-search-clear')),
-          findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('local-music-search-clear')),
+        findsOneWidget,
+      );
 
       await tester.tap(
         find.byKey(const ValueKey<String>('local-music-search-clear')),
@@ -414,25 +424,20 @@ void main() {
       expect(find.text('晴天'), findsOneWidget);
     });
 
-    testWidgets('深色模式「播放」按钮字色 = MeiloAccent.content(accent)',
-        (tester) async {
+    testWidgets('深色模式「播放」按钮文字 = 品牌红，不再是白底白字', (tester) async {
       await pumpLocal(tester, dark: true);
 
-      final FilledButton button = tester.widget<FilledButton>(
-        find.byKey(const ValueKey<String>('local-播放')),
-      );
-      final Color? fg = button.style?.foregroundColor?.resolve(
-        const <WidgetState>{},
-      );
-      expect(fg, MeiloAccent.content(MeiloAccent.darkSeed));
-      expect(fg, isNot(Colors.white));
-
       final Text label = tester.widget<Text>(find.text('播放'));
+      final Color expected = MeiloSkin.musicBrandAccent(
+        tester.element(find.byType(LocalMusicPage)),
+      );
+      expect(label.style?.color, expected);
       expect(label.style?.color, isNot(Colors.white));
     });
 
-    testWidgets('深色模式空态「扫描本机音乐」字色 = MeiloAccent.content(accent)',
-        (tester) async {
+    testWidgets('深色模式空态「扫描本机音乐」字色 = MeiloAccent.content(accent)', (
+      tester,
+    ) async {
       await pumpLocal(tester, dark: true, tracks: const <LocalTrack>[]);
 
       final FilledButton button = tester.widget<FilledButton>(
@@ -481,8 +486,10 @@ void main() {
       expect(playedAt, 0);
       expect(playedList, isNotNull);
       expect(playedList!.length, tracks.length);
-      expect(playedList!.map((t) => t.id).toSet(),
-          tracks.map((t) => t.id).toSet());
+      expect(
+        playedList!.map((t) => t.id).toSet(),
+        tracks.map((t) => t.id).toSet(),
+      );
     });
 
     testWidgets('使用 BouncingScrollPhysics', (tester) async {
@@ -501,13 +508,13 @@ void main() {
     final now = DateTime.parse('2026-02-15T12:00:00.000');
 
     ListeningEvent event(String id) => ListeningEvent(
-          bookId: id,
-          title: '晴天',
-          artist: '周杰伦',
-          cover: '',
-          seconds: 5400,
-          atMs: now.millisecondsSinceEpoch,
-        );
+      bookId: id,
+      title: '晴天',
+      artist: '周杰伦',
+      cover: '',
+      seconds: 5400,
+      atMs: now.millisecondsSinceEpoch,
+    );
 
     Future<void> pumpReplay(
       WidgetTester tester, {
@@ -520,12 +527,7 @@ void main() {
       final store = _FakeStatsStore(<ListeningEvent>[event('w:1')]);
       await tester.pumpWidget(
         host(
-          ReplayPage(
-            state: AppState(),
-            store: store,
-            now: now,
-            onClose: () {},
-          ),
+          ReplayPage(state: AppState(), store: store, now: now, onClose: () {}),
           dark: dark,
           accentSeed: accentSeed,
         ),
@@ -555,11 +557,7 @@ void main() {
 
     testWidgets('自定义亮色强调色（深/浅）下 Hero 顶梯度仍低亮度', (tester) async {
       // 深色 + 亮黄色种子： folklore 里 accent 可能很亮，必须回落到绯红-梅。
-      await pumpReplay(
-        tester,
-        dark: true,
-        accentSeed: const Color(0xFFFFEB3B),
-      );
+      await pumpReplay(tester, dark: true, accentSeed: const Color(0xFFFFEB3B));
       final Container card = tester.widget<Container>(
         find.byKey(const ValueKey<String>('replay-hero-gradient')),
       );
@@ -568,8 +566,9 @@ void main() {
       expect(gradient.colors.first.computeLuminance(), lessThanOrEqualTo(0.35));
     });
 
-    testWidgets('「复制音乐回忆战报」字色 = MeiloAccent.content(accent)（深色白强调）',
-        (tester) async {
+    testWidgets('「复制音乐回忆战报」字色 = MeiloAccent.content(accent)（深色白强调）', (
+      tester,
+    ) async {
       await pumpReplay(tester, dark: true);
 
       final FilledButton button = tester.widget<FilledButton>(
@@ -582,8 +581,9 @@ void main() {
       expect(fg, isNot(Colors.white));
     });
 
-    testWidgets('浅色亮黄强调色：复制按钮字色严格等于 MeiloAccent.content(accent)',
-        (tester) async {
+    testWidgets('浅色亮黄强调色：复制按钮字色严格等于 MeiloAccent.content(accent)', (
+      tester,
+    ) async {
       const yellow = Color(0xFFFFEB3B);
       await pumpReplay(tester, dark: false, accentSeed: yellow);
 

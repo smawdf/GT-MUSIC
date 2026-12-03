@@ -10,7 +10,7 @@ import '../library_store.dart';
 import '../lx_script_store.dart';
 import '../models.dart';
 import '../music_quality.dart';
-import 'liquid_glass.dart' show NavBarMaterial;
+import '../smart_failover.dart';
 
 /// 「数据与存储 → 备份与恢复」的唯一实现。
 ///
@@ -83,6 +83,8 @@ class SettingsBackup {
     'pref.lyricOffsetByRid',
     'set.lyricTrans',
     'set.lyricRomaji',
+    // 「歌词自动转简体」：纯显示偏好，换设备也该跟着走。
+    'set.lyricSimplified',
     'set.homeRecEnabled',
     'set.homeRecOrder',
     'set.meshStatic',
@@ -93,6 +95,8 @@ class SettingsBackup {
     'set.pauseHistory',
     'set.scriptsFirst',
     'set.lxScripts',
+    // 智能换源：策略顺序 / 平台顺序 / 平台指定脚本 / 三类通知全是纯设置。
+    'set.smartFailover',
     'pref.skipIntro',
     'pref.skipOutro',
     'skin.dynamic_theme',
@@ -107,7 +111,10 @@ class SettingsBackup {
     'skin.liquid_sound_volume',
     'skin.full_bleed_cover',
     'skin.animated_art',
-    'skin.nav_bar_material',
+    // 液态玻璃的两个连续参数（旧备份里的 `skin.nav_bar_material` 不再认领：
+    // 它不在白名单里，恢复时只会记成 unknown，不会报错，也不会覆盖新键）。
+    'skin.glass_refraction',
+    'skin.glass_transparency',
     'skin.dock_auto_collapse',
     'skin.dock_labels',
     'player.background',
@@ -334,15 +341,13 @@ class SettingsBackup {
           if (q.name == value) return value;
         }
         return null;
-      case 'skin.nav_bar_material':
-        // 底栏材质档：只认三档 id（`liquid` / `frosted` / `solid`）。
-        // 认不出的串一律拒收，让本机当前档位留着 —— 写进一个不认识的 id 会让
-        // `NavBarMaterial.fromId` 回落成 liquid，等于把用户的省电档悄悄改掉。
-        if (value is! String) return null;
-        for (final m in NavBarMaterial.values) {
-          if (m.id == value) return value;
-        }
-        return null;
+      case 'skin.glass_refraction':
+      case 'skin.glass_transparency':
+        // 0..1 的连续参数：只认有限数，越界按边界夹住（旧备份可能是 0/1 整数）。
+        if (value is! num) return null;
+        final double v = value.toDouble();
+        if (!v.isFinite) return null;
+        return v.clamp(0.0, 1.0).toDouble();
       case 'set.cacheBudgetMb':
         // 缓存上限只认设置页那五档（0 = 不限）。写着 300MB 的备份不该能写进本机。
         return value is int &&
@@ -370,6 +375,7 @@ class SettingsBackup {
       case 'set.autoResume':
       case 'set.lyricTrans':
       case 'set.lyricRomaji':
+      case 'set.lyricSimplified':
       case 'set.crossFade':
       case 'set.gaplessPlayback':
       case 'set.allowAudioMixing':
@@ -408,6 +414,10 @@ class SettingsBackup {
         return _stringList(value);
       case 'set.lxScripts':
         return value is String && _validScriptsJson(value) ? value : null;
+      case 'set.smartFailover':
+        // 智能换源配置是 JSON 对象字符串：结构坏了整键拒收，绝不让一份畸形
+        // 备份把「平台指定脚本」写成一张乱七八糟的表。
+        return SmartFailoverConfig.isValidEncoding(value) ? value : null;
       default:
         return null;
     }

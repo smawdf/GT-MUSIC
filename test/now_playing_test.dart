@@ -593,6 +593,9 @@ void main() {
     // 冷启动恢复队列时 _ep 可能是 null → LyricsPane 收到 rid=''。
     // 以前「rid 前缀反推」会把这首歌当成有声书，空态写「有声书没有配套歌词」。
     state.db['m1'] = song('m1', '晴天', '周杰伦', '');
+    // 换掉书目之后要重绑一次：共享歌词控制器是跟着 setBook / markProgress
+    // 走的（`AppState.activeLyrics`），光改 db 里的字节它不知道这首换了。
+    state.setBook('m1');
     await pump(tester);
     await tester.tap(find.byIcon(AppIcons.lyrics));
     await tester.pump();

@@ -1,19 +1,20 @@
 /// 底部表共用的底衬与抓手（AM / MeiloX 口径）。
 ///
-/// 从 lib/ui/sheet.dart 的 SheetPlate / SheetGrip 搬过来。抽屉底色按材质档分岔：
+/// 从 lib/ui/sheet.dart 的 SheetPlate / SheetGrip 搬过来。抽屉底色只有两条路：
 ///
-/// - [NavBarMaterial.liquid] / [NavBarMaterial.frosted]（且系统未要求减少动态效果）
-///   走 Apple Music 式的**半透明毛玻璃**：一层 26dp 模糊的 [BackdropFilter] +
-///   半透明竖向渐变 + 顶边 0.5dp 柔光描边，底下的封面流光会自然透上来；
-/// - [NavBarMaterial.solid] 或「减少动态效果」下退回**全不透明纸面**（暗场墨底、
-///   亮场纸底），零模糊、零离屏层。
+/// - 默认（且系统未要求减少动态效果、未开高对比度）走 Apple Music 式的
+///   **半透明毛玻璃**：一层 26dp 模糊的 [BackdropFilter] + 半透明竖向渐变 +
+///   顶边 0.5dp 柔光描边，底下的封面流光会自然透上来；底色不透明度随
+///   `skin.glass_transparency` 在可读区间内小幅联动（越清透越薄）。
+/// - 「减少动态效果」或高对比度下退回**全不透明纸面**（暗场墨底、亮场纸底），
+///   零模糊、零离屏层。
 ///
 /// 抽屉内的卡片通过 [IosSheetPlate.cardColor] / [IosSheetPlate.cardDividerColor]
 /// 自动换成柔和半透明叠层，玻璃态与纯色态各有一份读数，不需要每个调用点自己判断。
 library;
 
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' show ImageFilter, lerpDouble;
 
 import 'package:flutter/material.dart';
 
@@ -54,8 +55,8 @@ class IosSheetPlate extends StatelessWidget {
   /// 指定渐变时用它；null 走 [colorsFor]。
   final List<Color>? colors;
 
-  /// 是否走半透明毛玻璃。null = 按材质档自动判定
-  /// （[NavBarMaterial.solid] 与「减少动态效果」下退回不透明）。
+  /// 是否走半透明毛玻璃。null = 自动判定
+  /// （「减少动态效果」与系统高对比度下退回不透明）。
   final bool? translucent;
 
   /// 当前子树是否位于半透明磨砂抽屉内。
@@ -99,12 +100,25 @@ class IosSheetPlate extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final material =
-        SkinScope.maybeOf(context)?.navBarMaterial ?? kNavBarMaterial;
-    // 纯色省电或系统要求减少动态效果 → 不铺玻璃，走原来那张不透明纸面。
+    // 只有「减少动态效果」与系统高对比度会退回不透明纸面：磨砂/纯色材质档
+    // 已随 Issue #7 移除，不再有第三条暗路。
     final frosted =
         translucent ??
-        (material != NavBarMaterial.solid && !Motion.reduced(context));
+        (!Motion.reduced(context) &&
+            !(MediaQuery.maybeOf(context)?.highContrast ?? false));
+
+    // 抽屉底色不透明度随透明度参数小幅联动：越清透，底衬越薄（但始终留在
+    // 可读区间内 —— 0.68/0.58 是「还能看清卡片文字」的下限）。
+    final double t =
+        (SkinScope.maybeOf(context)?.glassTransparency ?? kGlassTransparency)
+            .clamp(0.0, 1.0)
+            .toDouble();
+    final double firstAlpha = dark
+        ? lerpDouble(0.72, 0.58, t)!
+        : lerpDouble(0.78, 0.68, t)!;
+    final double lastAlpha = dark
+        ? lerpDouble(0.80, 0.62, t)!
+        : lerpDouble(0.88, 0.72, t)!;
 
     final base = colors ?? colorsFor(dark);
     final corner = BorderRadius.vertical(top: Radius.circular(radius));
@@ -118,9 +132,8 @@ class IosSheetPlate extends StatelessWidget {
             end: Alignment.bottomCenter,
             colors: frosted
                 ? <Color>[
-                    // 深色压得更淡：墨底本来就暗，再叠 0.8 的不透明几乎等于纯色。
-                    base.first.withValues(alpha: dark ? 0.72 : 0.78),
-                    base.last.withValues(alpha: dark ? 0.80 : 0.84),
+                    base.first.withValues(alpha: firstAlpha),
+                    base.last.withValues(alpha: lastAlpha),
                   ]
                 : base,
           ),
@@ -198,3 +211,42 @@ double iosSheetHeight(BuildContext context) => math.min(
   MediaQuery.sizeOf(context).height * kIosSheetFraction,
   kIosSheetMaxHeight,
 );
+
+/// 全 App 统一的 iOS 模态抽屉入口。
+///
+/// 直接调 `showModalBottomSheet` 的每一处都得记住同一串「关掉 Material 的
+/// 底色与阴影、换成 iOS 的弹出节奏」，漏一处就会出现一张白底方块从屏幕
+/// 底部升起、圆角与我们的 [IosSheetPlate] 对不上。这里一次性收口：
+///
+/// - `backgroundColor: Colors.transparent` + `elevation: 0`：底衬交给
+///   [IosSheetPlate]（毛玻璃 / 不透明纸面两条路都在它里面），不再叠一层
+///   Material 面；
+/// - `sheetAnimationStyle`：320ms 上、260ms 下（Apple Music 的抽屉节奏，
+///   比 Material 默认的 250ms 更缓，收起更快 —— 收起时用户已经在看下一页）；
+/// - 遮罩默认比 Material 的 `black54` 淡一档：iOS 用暗度表达层级，
+///   不用一整块黑把底下的内容压死。
+Future<T?> showIosModalSheet<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool isScrollControlled = true,
+  bool useSafeArea = false,
+  Color? barrierColor,
+  bool isDismissible = true,
+  bool enableDrag = true,
+}) {
+  return showModalBottomSheet<T>(
+    context: context,
+    builder: builder,
+    isScrollControlled: isScrollControlled,
+    useSafeArea: useSafeArea,
+    isDismissible: isDismissible,
+    enableDrag: enableDrag,
+    backgroundColor: Colors.transparent,
+    elevation: 0,
+    barrierColor: barrierColor ?? Colors.black.withValues(alpha: 0.32),
+    sheetAnimationStyle: const AnimationStyle(
+      duration: Duration(milliseconds: 320),
+      reverseDuration: Duration(milliseconds: 260),
+    ),
+  );
+}

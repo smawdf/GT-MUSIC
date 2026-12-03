@@ -35,7 +35,7 @@ void main() {
       }
       expect(
         notifTrailingControls(mode: 'all', label: '顺序连播全集').single.androidIcon,
-        'drawable/ic_notif_list_play',
+        'drawable/ic_notif_repeat_all',
       );
       expect(
         notifTrailingControls(mode: 'one', label: '单回循环').single.androidIcon,
@@ -47,6 +47,10 @@ void main() {
           label: '随机播放',
         ).single.androidIcon,
         'drawable/ic_notif_shuffle',
+      );
+      expect(
+        notifTrailingControls(mode: 'off', label: '播完即停').single.androidIcon,
+        'drawable/ic_notif_list_play',
       );
       expect(
         notifTrailingControls(mode: 'one', label: '单回循环').single.label,
@@ -66,29 +70,56 @@ void main() {
       'ic_notif_shuffle',
     ];
     const densities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'];
+    const res = 'android/app/src/main/res';
 
-    test('五档密度都在，名字与 Dart 侧一致', () {
-      const res = 'android/app/src/main/res';
+    test('六个图标都是 drawable/ 下的 24dp 统一 VectorDrawable', () {
+      for (final n in names) {
+        final f = File('$res/drawable/$n.xml');
+        expect(f.existsSync(), isTrue, reason: '缺 ${f.path}');
+        final xml = f.readAsStringSync();
+        expect(xml, contains('<vector'), reason: n);
+        expect(xml, contains('android:width="24dp"'), reason: n);
+        expect(xml, contains('android:height="24dp"'), reason: n);
+        expect(xml, contains('android:viewportWidth="24"'), reason: n);
+        expect(xml, contains('android:viewportHeight="24"'), reason: n);
+        // 统一 1.9dp 圆角描边、纯白：六个图标在通知卡片上要一样重。
+        expect(xml, contains('android:strokeWidth="1.9"'), reason: n);
+        expect(xml, contains('android:strokeColor="#FFFFFFFF"'), reason: n);
+        expect(xml, contains('android:strokeLineCap="round"'), reason: n);
+        expect(xml, contains('android:strokeLineJoin="round"'), reason: n);
+      }
+    });
+
+    test('旧的五档光栅 PNG 已删除，不再和 XML 撞资源名', () {
       for (final d in densities) {
         for (final n in names) {
           final f = File('$res/drawable-$d/$n.png');
-          expect(f.existsSync(), isTrue, reason: '缺 ${f.path}');
+          expect(f.existsSync(), isFalse, reason: '应删除 ${f.path}');
         }
       }
     });
 
-    test('Dart 里的图标名都能在资源目录找到', () {
-      const res = 'android/app/src/main/res/drawable-xxxhdpi';
+    test('Dart 里的图标名都能在 drawable/ 找到对应 xml', () {
       for (final icon in [
         notifLeadingControls(hasBook: true, faved: false).single.androidIcon,
         notifLeadingControls(hasBook: true, faved: true).single.androidIcon,
         notifModeIcon('all'),
         notifModeIcon('one'),
         notifModeIcon('shuffle'),
+        notifModeIcon('off'),
       ]) {
         final file = icon.substring('drawable/'.length);
-        expect(File('$res/$file.png').existsSync(), isTrue, reason: icon);
+        expect(
+          File('$res/drawable/$file.xml').existsSync(),
+          isTrue,
+          reason: icon,
+        );
       }
+    });
+
+    test('keep.xml 仍把 ic_notif_* 钉给资源收缩器', () {
+      final keep = File('$res/raw/keep.xml').readAsStringSync();
+      expect(keep, contains('@drawable/ic_notif_*'));
     });
   });
 
@@ -127,7 +158,8 @@ void main() {
       expect(
         shouldAcceptPlayCommand(
           pausedBeforeInterruption: true,
-          sinceInterruptionEnd: kAutoResumeGuard - const Duration(milliseconds: 1),
+          sinceInterruptionEnd:
+              kAutoResumeGuard - const Duration(milliseconds: 1),
         ),
         isFalse,
       );

@@ -1,5 +1,3 @@
-import 'dart:ui' show ImageFilter;
-
 import 'package:flutter/material.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
@@ -9,18 +7,21 @@ import 'skia_glass.dart';
 
 /// 底栏与迷你播放条共用的导航玻璃壳。
 ///
-/// 三个出口按 [kNavBarMaterial] 分岔（外观页「导航栏材质」，见 [NavBarMaterial]）：
-/// * [NavBarMaterial.liquid] —— 下面的 [_NavGlassSurface]：库的 `GlassContainer`
-///   （或 Skia 自采样面），折射 + 边高光 + 色散全开，视觉最通透、代价最高；
-/// * [NavBarMaterial.frosted] —— [FrostedNavSurface]：一次 σ22 模糊 + 半透明雾面，
-///   没有 shader、没有背景纹理采样；
-/// * [NavBarMaterial.solid]（以及 `kGlassHiTrans == false`，即「不要玻璃」）——
-///   [SolidNavSurface]：跟随主题色板的实色胶囊 + 0.5dp 描边，零模糊、零离屏层。
+/// 出口只有两条：
+/// * 默认 —— 下面的 [_NavGlassSurface]：库的 `GlassContainer`
+///   （或 Skia 自采样面），折射 + 边高光 + 色散全开，厚度与通透度由
+///   [navGlass] 的 `refraction` / `transparency` 两个连续参数决定；
+/// * 系统无障碍「高对比度」—— [SolidNavSurface]：跟随主题色板的实色胶囊 +
+///   0.5dp 描边，零模糊、零离屏层（保底可读性，不是用户可选材质）；
+/// * 形变途中（[flat]）—— [FlatNavSurface]：一层 srcOver 渐变，见 [navGlassFlat]。
+///
+/// 磨砂 / 纯色两档已随 Issue #7 移除：它们只是折射强度与透明度的两个端点，
+/// 不再是一条独立的渲染路径。
 ///
 /// 底栏和迷你条本来是同一种材质，但各写一遍就会漂：m21498 用户把两条摆在
 /// 一起比，说迷你条「不像底部那条玻璃」。现在两块都走这里，材质只有一个
 /// 来源：调用方传进来的 [LiquidGlassSettings]（见 `liquid_glass.dart` 的
-/// kNavGlassLight / kNavGlassDark：库 iOS 27 预设，再开四件光学成分）。
+/// [navGlass]），或直接传 [refraction] / [transparency] 让壳现算一份。
 ///
 /// 这层壳自己**不再画任何东西**：容器色、内阴影、边高光、体色压暗、外投影
 /// 全是组件参数。以前为了还原 iOS 的观感，我们在这块面上手绘了 luminosity
@@ -62,7 +63,9 @@ bool navGlassFlat(double progress) => progress > 0.001 && progress < 0.999;
 
 Widget navGlassShell({
   required bool dark,
-  required LiquidGlassSettings settings,
+  LiquidGlassSettings? settings,
+  double? refraction,
+  double? transparency,
   required BorderRadius radius,
   required Widget child,
   double? width,
@@ -70,81 +73,73 @@ Widget navGlassShell({
   GlassQuality quality = GlassQuality.premium,
   bool flat = false,
   double press = 0,
-  NavBarMaterial? material,
 }) {
-  // 材质档：显式传入优先，否则现读全局量。
-  //
-  // 为什么必须能传：全局 [kNavBarMaterial] 只有一个，而同一个页面里可能同时
-  // 挂着两种材质（比如外观页的预览块）。更关键的是「液态玻璃总开关」关掉时
-  // 全局量仍是 liquid，只有调用方（[MeiloDock]）知道此刻该画成 solid；
-  // 光看全局量会让展开态继续走库的 GlassTabBar，与紧凑圆/迷你条的纯色面对不上。
-  final effective = material ?? kNavBarMaterial;
-  // 形变途中：一层 srcOver 渐变顶替整块玻璃材质，**也不挂投影**。
-  //
-  // 那块 15dp 模糊的投影同样是每帧重做的离屏层（尺寸逐帧变），实测它在
-  // 形变期还要多付 10–15ms/帧；α0.02、模糊 15dp 的投影在 320ms 里本来也
-  // 看不见，落地一帧回 premium 时就连投影一起回来。
-  if (flat) {
-    return SizedBox(
-      width: width,
-      height: height,
-      // RepaintBoundary 是这一支的命门：没有它，这块面的每帧重画会把父层
-      // （整条底栏所在的 Stack）一起标脏，连带整页重栅格。
-      child: RepaintBoundary(
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            FlatNavSurface(radius: radius, dark: dark),
-            child,
-          ],
-        ),
-      ),
-    );
-  }
-  // ── 低开销快路径（外观页「导航栏材质」，见 [NavBarMaterial]）────────────
-  //
-  // 这几支完全不进 `GlassContainer` / `SkiaGlassPane`：没有折射 shader、
-  // 没有背景纹理采样，`solid` 连模糊都没有。
-  //
-  // 顺序有讲究：
-  // 1. `frosted` 先判 —— 它是用户明示的材质档，本来就不吃折射管线，所以
-  //    `kGlassHiTrans`（液态玻璃总开关，只管折射与色散）不该把它降级成纯色；
-  // 2. `solid`，以及**液态玻璃总开关关掉**（`!kGlassHiTrans`）—— 后者等于
-  //    「不要玻璃」，那就一条离屏层都不留，直接给纯色面；
-  // 3. `liquid` + 高透开着 —— 原样交给下面的 [_NavGlassSurface]。
-  if (effective == NavBarMaterial.frosted) {
-    return FrostedNavSurface(
-      radius: radius,
-      dark: dark,
-      width: width,
-      height: height,
-      child: child,
-    );
-  }
-  if (effective == NavBarMaterial.solid || !kGlassHiTrans) {
-    return SolidNavSurface(
-      radius: radius,
-      dark: dark,
-      width: width,
-      height: height,
-      child: child,
-    );
-  }
+  // 需要 context 的三件事（现算折射 / 透明度、高对比度兜底）都收在这个
+  // Builder 里：壳本身没有 context 参数，而调用方多数已经把 settings 算好
+  // 了 —— 只在真需要时多包一层，布局与子树完全不变。
+  return Builder(
+    builder: (BuildContext context) {
+      // 形变途中：一层 srcOver 渐变顶替整块玻璃材质，**也不挂投影**。
+      //
+      // 那块 15dp 模糊的投影同样是每帧重做的离屏层（尺寸逐帧变），实测它在
+      // 形变期还要多付 10–15ms/帧；α0.02、模糊 15dp 的投影在 320ms 里本来也
+      // 看不见，落地一帧回 premium 时就连投影一起回来。
+      if (flat) {
+        return SizedBox(
+          width: width,
+          height: height,
+          // RepaintBoundary 是这一支的命门：没有它，这块面的每帧重画会把父层
+          // （整条底栏所在的 Stack）一起标脏，连带整页重栅格。
+          child: RepaintBoundary(
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                FlatNavSurface(radius: radius, dark: dark),
+                child,
+              ],
+            ),
+          ),
+        );
+      }
+      // 系统无障碍「高对比度」：唯一还允许退回实心面的场合。壳不再接受
+      // 用户可选的磨砂 / 纯色档，这里只是保底可读性。
+      if (MediaQuery.maybeOf(context)?.highContrast ?? false) {
+        return SolidNavSurface(
+          radius: radius,
+          dark: dark,
+          width: width,
+          height: height,
+          child: child,
+        );
+      }
+      // 传了折射 / 透明度就现算一份（外观页预览走这条），否则直接用调用方
+      // 算好的 settings（底栏 / 迷你条在同一个 context 里已经算过一次）。
+      final LiquidGlassSettings effective =
+          (refraction == null && transparency == null && settings != null)
+          ? settings
+          : navGlass(
+              context,
+              dark: dark,
+              refraction: refraction,
+              transparency: transparency,
+            );
 
-  // 按住时的「通电」就地发生在这块玻璃上：抬它自己的厚度 / 折射 / 高光 /
-  // 体色，**不往里面塞第二块玻璃**（嵌套会把子层画到父层的 backdrop pass
-  // 之外，见 pressLens 那段注释）。
-  //
-  // 形变期（flat）不接 press：那一支是纯 srcOver 渐变，没有光学可抬，硬改
-  // settings 也不会有任何像素变化。
-  return _NavGlassSurface(
-    dark: dark,
-    settings: navGlassPress(settings, press),
-    radius: radius,
-    width: width,
-    height: height,
-    quality: quality,
-    child: child,
+      // 按住时的「通电」就地发生在这块玻璃上：抬它自己的厚度 / 折射 / 高光 /
+      // 体色，**不往里面塞第二块玻璃**（嵌套会把子层画到父层的 backdrop pass
+      // 之外，见 pressLens 那段注释）。
+      //
+      // 形变期（flat）不接 press：那一支是纯 srcOver 渐变，没有光学可抬，硬改
+      // settings 也不会有任何像素变化。
+      return _NavGlassSurface(
+        dark: dark,
+        settings: navGlassPress(effective, press),
+        radius: radius,
+        width: width,
+        height: height,
+        quality: quality,
+        child: child,
+      );
+    },
   );
 }
 
@@ -203,124 +198,13 @@ class _NavGlassSurface extends StatelessWidget {
   }
 }
 
-/// 轻磨砂面（`NavBarMaterial.frosted`）：**一层 BackdropFilter 模糊** 顶替整块
-/// 折射玻璃。
+/// 实心面：**零模糊、零离屏层**。现在只作为系统无障碍「高对比度」的保底
+/// 材质（不再是用户可选的「纯色省电」档）。
 ///
-/// 与 [_NavGlassSurface] 的差别只有材质，不含任何 shader：
-/// * 没有折射（不需要 thickness / 折射率 / 背景纹理采样）；
-/// * 没有全屏采样（`SkiaGlassPane` 那条路整条跳过）；
-/// * 只有一次 σ22 的高斯模糊 + 一层跟随主题的半透明雾面 + 顶部高光渐层 +
-///   0.5dp 内高光边 + 一圈柔和外投影 —— 对齐 Apple `systemChromeMaterial`
-///   的「轻磨砂」观感：背后的色块仍然透得出来，只是被糊成柔和的色团。
-///
-/// 底色不再写死 74%–80% 的死白 / 蓝灰遮罩（`0xCCFAF9F7` / `0xBD1B1D24`）：
-/// 那层不透明色把模糊结果整片罩住，三档材质看起来只剩一块灰板。现在取
-/// [MeiloSkin.card] 的 60%–68%，主题换色时磨砂面跟着一起变。
-///
-/// 公开类型（不是私有）：测试要 `find.byType(FrostedNavSurface)` 确认这一档
-/// 真的没走 `GlassContainer`。
-class FrostedNavSurface extends StatelessWidget {
-  const FrostedNavSurface({
-    super.key,
-    required this.radius,
-    this.dark = false,
-    this.width,
-    this.height,
-    required this.child,
-  });
-
-  final BorderRadius radius;
-  final bool dark;
-  final double? width;
-  final double? height;
-  final Widget child;
-
-  /// 雾面模糊的半径。22 是 Apple `systemChromeMaterial` 那一档：
-  /// 背后的封面 / 色块被糊成柔光，但明暗结构还在，看得出是磨砂而不是实心。
-  static const double blurSigma = 22;
-
-  @override
-  Widget build(BuildContext context) {
-    final Color base = MeiloSkin.card(dark).withValues(
-      alpha: dark ? 0.60 : 0.68,
-    );
-    // 顶部高光：浅色抬 22% 白，深色只抬 8%，让面有一个「光从上面来」的方向。
-    final Color topSheen = Colors.white.withValues(alpha: dark ? 0.08 : 0.22);
-    // 内高光边：浅色几乎是一道白线，深色只是一圈很淡的提亮。
-    final Color innerEdge = dark
-        ? Colors.white.withValues(alpha: 0.16)
-        : Colors.white.withValues(alpha: 0.75);
-    return SizedBox(
-      width: width,
-      height: height,
-      child: RepaintBoundary(
-        child: DecoratedBox(
-          // 投影画在裁剪之外的那一层：与真玻璃同一档「浮起来」的观感，但只有
-          // 普通 BoxShadow（不模糊背景、不开离屏层）。双层 = 大范围柔光 +
-          // 贴边接触影。
-          decoration: BoxDecoration(
-            borderRadius: radius,
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: Colors.black.withValues(alpha: dark ? 0.30 : 0.10),
-                blurRadius: 22,
-                offset: const Offset(0, 10),
-              ),
-              BoxShadow(
-                color: Colors.black.withValues(alpha: dark ? 0.16 : 0.05),
-                blurRadius: 6,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: radius,
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-              child: DecoratedBox(
-                // 第一层：跟随主题的半透明雾面（BoxDecoration 里 gradient 非空时
-                // color 会被忽略，所以底色与高光必须分成两层画）。
-                decoration: BoxDecoration(
-                  color: base,
-                  borderRadius: radius,
-                ),
-                child: DecoratedBox(
-                  // 第二层：极轻的顶部高光渐层。
-                  decoration: BoxDecoration(
-                    borderRadius: radius,
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: <Color>[topSheen, topSheen.withValues(alpha: 0)],
-                      stops: const <double>[0, 0.55],
-                    ),
-                  ),
-                  child: DecoratedBox(
-                    // 第三层（foreground）：0.5dp 内高光边，压在内容之上才不会被
-                    // 子层盖掉。
-                    position: DecorationPosition.foreground,
-                    decoration: BoxDecoration(
-                      borderRadius: radius,
-                      border: Border.all(color: innerEdge, width: 0.5),
-                    ),
-                    child: child,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 纯色省电面（`NavBarMaterial.solid`）：**零模糊、零离屏层**。
-///
-/// 底色是**不透明**的：这一档的意义是不依赖背后内容，老机型 / 省电模式下
-/// 连一次 backdrop 采样都不做。观感上它是一块干净的实色胶囊 —— 跟主题色板
-/// （[MeiloSkin.elevated] / [MeiloSkin.card]）同源，只加 0.5dp 细描边和
-/// 双层柔和浮起阴影，不再往内部叠一层 `FlatNavSurface` 的脏渐变与 1dp 白边。
+/// 底色是**不透明**的：这一档的意义是不依赖背后内容，只保证文字可读。观感
+/// 上它是一块干净的实色胶囊 —— 跟主题色板（[MeiloSkin.elevated] /
+/// [MeiloSkin.card]）同源，只加 0.5dp 细描边和双层柔和浮起阴影，不再往内部
+/// 叠一层 `FlatNavSurface` 的脏渐变与 1dp 白边。
 class SolidNavSurface extends StatelessWidget {
   const SolidNavSurface({
     super.key,
@@ -409,9 +293,8 @@ class FlatNavSurface extends StatelessWidget {
     //
     // 底色对齐 [MeiloSkin.card]：这是形变途中顶替玻璃 / 纯色面的那一帧，
     // 停在两端时它会立刻让位给真正的材质，但换主题 / 换材质档时不能跳色。
-    final Color base = MeiloSkin.card(dark).withValues(
-      alpha: dark ? 0.90 : 0.94,
-    );
+    final Color base = MeiloSkin.card(dark)
+        .withValues(alpha: dark ? 0.90 : 0.94);
     return IgnorePointer(
       child: Stack(
         fit: StackFit.expand,
