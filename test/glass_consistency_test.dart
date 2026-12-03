@@ -66,7 +66,8 @@ void main() {
       // 背板：库自带 ios27Light / ios27Dark 预设（liquid_glass_widgets 1.16.1
       // engine/liquid_glass_settings.dart:243-291）为底，再开四件光学成分
       // （雾面 / 折射带 / 边高光菲涅尔 / 色散与投影）——见 liquid_glass.dart 配方注释。
-      expect(settings.blur, 0.6);
+      // Issue #2：blur=0 让 shader 跳过每帧 45-tap 额外高斯循环。
+      expect(settings.blur, 0.0);
       expect(settings.blurWeight, dark ? 2.5 : 0.8);
       expect(settings.saturation, dark ? 1.4 : 2.1);
       expect(settings.frost, 14);

@@ -387,7 +387,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           (SkinScope.maybeOf(context)?.animatedArt ?? true)) {
         _drift.repeat(reverse: true);
         _pan.repeat(reverse: true);
-        _breathe.repeat(reverse: true);
+        // `_breathe` 不再 repeat：背景呼吸会每帧改全屏底色、逼底栏玻璃重抓。
       }
       // 加载完成时头图与名字**保持稳定**（问题 #11）：骨架屏里它们已经可见，
       // 再重置到 opacity 0 会先闪一下再淡入。只有首屏没有头像（骨架只能画
@@ -996,35 +996,24 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           tween: ColorTween(end: _tint),
           duration: Motion.of(context, const Duration(milliseconds: 420)),
           curve: Curves.easeOutCubic,
-          builder: (context, animatedTint, child) => AnimatedBuilder(
-            animation: _breathe,
-            builder: (context, innerChild) {
-              final reduced =
-                  Motion.reduced(context) ||
-                  (SkinScope.maybeOf(context)?.animatedArt ?? true) == false;
-              final b = reduced ? 0.0 : math.sin(_breathe.value * math.pi * 2);
-              // ±1.6% 明度，再往白里带 1.5%，观感是色面在极慢地「透光」。
-              final lift = b * 0.016;
-              // 采样到的歌手主色通过 ColorTween 慢慢溶进来，不是一帧跳变。
-              Color breathe(double l) => Color.lerp(
-                TintFace(animatedTint ?? _tint).tone(l + lift),
-                Colors.white,
-                b * 0.015,
-              )!;
-              return DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [breathe(0.48), breathe(0.36), breathe(0.26)],
-                    stops: const [0.0, 0.55, 1.0],
-                  ),
+          builder: (context, animatedTint, child) {
+            // 背景呼吸**停掉**：底栏现在是常驻液态玻璃，每帧改一次全屏底色
+            // 会迫使底下那块玻璃 60/120fps 全速重抓背景（Issue #2）。这里改成
+            // 一张静态色面 —— 采样到的歌手主色仍由外层 ColorTween 慢慢溶入，
+            // 滚动时不再有任何整页重绘。
+            Color breathe(double l) => TintFace(animatedTint ?? _tint).tone(l);
+            return DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [breathe(0.48), breathe(0.36), breathe(0.26)],
+                  stops: const [0.0, 0.55, 1.0],
                 ),
-                child: innerChild,
-              );
-            },
-            child: child,
-          ),
+              ),
+              child: child,
+            );
+          },
           child: Stack(
             children: [
               Positioned.fill(
@@ -1600,25 +1589,24 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           scale: pressed ? 0.92 : 1,
           duration: Motion.fast,
           curve: Curves.easeOut,
+          // 顶栏转实色后这颗圆不再叠自己的 BackdropFilter：一层嵌套模糊
+          // 会在滚动时让每一帧多开一次离屏管线，而底下已经是实色页头。
           child: ClipOval(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-              child: Container(
-                width: MeiloSkin.iconButton,
-                height: MeiloSkin.iconButton,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.black.withValues(alpha: pressed ? 0.34 : 0.24),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.16),
-                  ),
+            child: Container(
+              width: MeiloSkin.iconButton,
+              height: MeiloSkin.iconButton,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.black.withValues(alpha: pressed ? 0.34 : 0.24),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.16),
                 ),
-                child: Icon(
-                  _favorite ? AppIcons.heartFilled : AppIcons.heartOutline,
-                  size: 20,
-                  color: _favorite ? const Color(0xFFFF6B81) : Colors.white,
-                ),
+              ),
+              child: Icon(
+                _favorite ? AppIcons.heartFilled : AppIcons.heartOutline,
+                size: 20,
+                color: _favorite ? const Color(0xFFFF6B81) : Colors.white,
               ),
             ),
           ),
@@ -1647,29 +1635,27 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
             scale: pressed ? 0.92 : 1,
             duration: Motion.fast,
             curve: Curves.easeOut,
+            // 同上：实色顶栏上不再叠嵌套模糊。
             child: ClipOval(
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                child: Container(
-                  width: MeiloSkin.iconButton,
-                  height: MeiloSkin.iconButton,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Colors.black.withValues(
-                      alpha: enabled ? (pressed ? 0.34 : 0.24) : 0.12,
-                    ),
-                    border: Border.all(
-                      color: Colors.white.withValues(
-                        alpha: enabled ? 0.16 : 0.08,
-                      ),
+              child: Container(
+                width: MeiloSkin.iconButton,
+                height: MeiloSkin.iconButton,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.black.withValues(
+                    alpha: enabled ? (pressed ? 0.34 : 0.24) : 0.12,
+                  ),
+                  border: Border.all(
+                    color: Colors.white.withValues(
+                      alpha: enabled ? 0.16 : 0.08,
                     ),
                   ),
-                  child: Icon(
-                    AppIcons.more,
-                    size: 20,
-                    color: Colors.white.withValues(alpha: enabled ? 1 : 0.35),
-                  ),
+                ),
+                child: Icon(
+                  AppIcons.more,
+                  size: 20,
+                  color: Colors.white.withValues(alpha: enabled ? 1 : 0.35),
                 ),
               ),
             ),

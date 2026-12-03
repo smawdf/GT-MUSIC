@@ -75,10 +75,10 @@ void main() {
     test('底层景深缩放与微压暗随展开连续过渡', () {
       expect(playerUnderlayScale(0), 1);
       expect(playerUnderlayDim(0), 0);
-      expect(playerUnderlayScale(1), closeTo(0.968, 0.0001));
+      expect(playerUnderlayScale(1), closeTo(0.94, 0.0001));
       expect(playerUnderlayDim(1), closeTo(0.16, 0.0001));
       // 过冲夹住不继续缩
-      expect(playerUnderlayScale(1.03), closeTo(0.968, 0.0001));
+      expect(playerUnderlayScale(1.03), closeTo(0.94, 0.0001));
     });
 
     test('封面微弹呼吸只在 p > 1 时生效，[0, 1] 区间恒等不破坏对齐路径', () {
@@ -124,6 +124,46 @@ void main() {
       // p=0.6 时内容只有 0.125，遮罩 0.875 ≈ 整块纯色 —— 就是「展开先空白」。
       expect(playerContentAlpha(0.6), greaterThan(0.9));
     });
+
+    test('共享飞行封面全程不透明：p=0.05 也不淡', () {
+      // 封面起飞/落地都必须是 100% 不透明，不能乘 playerSurfaceAlpha。
+      for (final p in <double>[0, 0.01, 0.05, 0.2, 0.5, 0.95, 1.0]) {
+        expect(
+          playerFlightArtworkAlpha(p, 1.0),
+          closeTo(1.0, 1e-9),
+          reason: 'p=$p',
+        );
+      }
+    });
+
+    test('队列页滚动后下拉关闭：最后 5% 平滑恢复为 1.0', () {
+      // 头部小封面在队列滚动后可能只剩 0.2，但一开始下拉就必须往 1.0 收，
+      // 绝不凭空消失。
+      expect(playerFlightArtworkAlpha(1.0, 0.2), closeTo(0.2, 1e-9));
+      expect(playerFlightArtworkAlpha(0.98, 0.2), greaterThan(0.2));
+      expect(playerFlightArtworkAlpha(0.95, 0.2), closeTo(1.0, 1e-9));
+      expect(playerFlightArtworkAlpha(0.0, 0.2), closeTo(1.0, 1e-9));
+      // 单调不减
+      double prev = 0;
+      for (var p = 1.0; p >= 0.0; p -= 0.01) {
+        final a = playerFlightArtworkAlpha(p, 0.2);
+        expect(a, greaterThanOrEqualTo(prev - 1e-9));
+        prev = a;
+      }
+    });
+
+    test('展开起步阶段整条迷你胶囊（含玻璃壳）快速淡净', () {
+      expect(playerMiniShellAlpha(0), 1);
+      expect(playerMiniShellAlpha(0.16), 0);
+      expect(playerMiniShellAlpha(0.4), 0);
+      // 单调递减
+      double prev = 1;
+      for (var p = 0.0; p <= 0.2; p += 0.01) {
+        final a = playerMiniShellAlpha(p);
+        expect(a, lessThanOrEqualTo(prev + 1e-9));
+        prev = a;
+      }
+    });
   });
 
   group('几何', () {
@@ -144,6 +184,23 @@ void main() {
       expect(playerContainerCornerRadius(32, 0, 0.5), 16);
       expect(playerContainerCornerRadius(46, 0, 1), 0);
       expect(playerContainerCornerRadius(46, 0, 1.2), 0);
+    });
+
+    test('交互圆角从胶囊半高单调收平到 0，没有中途反弹', () {
+      const pill = 25.0;
+      expect(playerInteractiveCornerRadius(pill, 0), pill);
+      expect(playerInteractiveCornerRadius(pill, 1), 0);
+      double prev = pill;
+      for (var p = 0.0; p <= 1.0; p += 0.005) {
+        final r = playerInteractiveCornerRadius(pill, p);
+        expect(r, lessThanOrEqualTo(prev + 1e-9), reason: 'p=$p');
+        expect(r, greaterThanOrEqualTo(-1e-9));
+        prev = r;
+      }
+      // 最后 4.5% 不再有 25→36→0 那种断层：p=0.955 与 p=0.995 的差很小。
+      final a = playerInteractiveCornerRadius(pill, 0.955);
+      final b = playerInteractiveCornerRadius(pill, 0.995);
+      expect(a - b, lessThan(2.5));
     });
 
     test('封面：横向先归位、纵向滞后（x 用 easeOutCubic，y 只走 40%）', () {

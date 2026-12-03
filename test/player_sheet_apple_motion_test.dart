@@ -81,6 +81,30 @@ void main() {
         prev = r;
       }
     });
+
+    test('松手无几何瞬跳：相邻进度矩形连续，且落位端点与展开轨迹重合', () {
+      // 松手后弹簧全程沿用跟手轨迹；相邻帧（Δp=0.002）之间不得跳变，
+      // 否则松手那一帧容器/封面会瞬移几像素。
+      Rect? prev;
+      for (var i = 0; i <= 500; i++) {
+        final p = i / 500;
+        final r = playerInteractiveDragRect(source, target, p);
+        if (prev != null) {
+          expect((r.left - prev.left).abs(), lessThan(2.0), reason: 'p=$p');
+          expect((r.top - prev.top).abs(), lessThan(4.0), reason: 'p=$p');
+          expect((r.right - prev.right).abs(), lessThan(2.0), reason: 'p=$p');
+          expect((r.bottom - prev.bottom).abs(), lessThan(4.0), reason: 'p=$p');
+        }
+        prev = r;
+      }
+      // 落位端点两条轨迹逐像素相等 —— 弹簧结束切回展开轨迹时零像素差。
+      for (final p in <double>[0.0, 1.0]) {
+        expect(
+          playerInteractiveDragRect(source, target, p),
+          playerContainerRect(source, target, p),
+        );
+      }
+    });
   });
 
   group('miniCoverFlightOpacity', () {

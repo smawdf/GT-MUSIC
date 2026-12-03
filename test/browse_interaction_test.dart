@@ -540,7 +540,12 @@ void main() {
       // 回到发现页要等 feed 重新落地（缓存命中也是一帧之后）。
       await tester.pump(const Duration(milliseconds: 100));
       expect(seedCategory, isNull);
-      expect(find.text('发现'), findsOneWidget);
+      // 滚动内容已做 Sliver 虚拟化：滑到题材那一带后大标题会被回收，
+      // 所以用滚动区**外**常驻的顶栏认「这是发现页」。
+      expect(
+        find.byKey(const ValueKey<String>('discover-top-bar')),
+        findsOneWidget,
+      );
     });
   });
 }

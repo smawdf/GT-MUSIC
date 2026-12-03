@@ -68,7 +68,7 @@ void main() {
   });
 
   group('MeiloSkin.dockIndicatorTinted', () {
-    test('封面色只染图标文字：选中块恒为中性透镜（α≈0.102）', () {
+    test('封面色只染图标文字：选中块恒为纯净白药丸，不吃封面色', () {
       const accent = Color(0xFF0A84FF);
       for (final dark in <bool>[true, false]) {
         final neutral = MeiloSkin.dockIndicator(dark);
@@ -76,8 +76,10 @@ void main() {
           MeiloSkin.dockIndicatorTinted(accent, dark: dark).toARGB32(),
           neutral.toARGB32(),
         );
-        // 问题 #1 的硬口径：深色白 10% / 浅色黑 10%，不再吃封面色。
-        expect(neutral.a, closeTo(0.102, 0.002));
+        // Issue #6：两档都是纯白 / 清透纯白，不再有 10% 灰。
+        expect(neutral.r, greaterThanOrEqualTo(0.96));
+        expect(neutral.g, greaterThanOrEqualTo(0.96));
+        expect(neutral.b, greaterThanOrEqualTo(0.96));
       }
       expect(
         MeiloSkin.dockIndicatorTinted(const Color(0xFF9E9E9E), dark: true),
@@ -255,14 +257,24 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('深色封面走深色校准档，紧凑圆仍带选中字形', (tester) async {
+    testWidgets('深色模式白胶囊上用浅色底的饱满动态色，高对比清晰可见', (tester) async {
       const cover = Color(0xFF8A5A3B);
-      final expected = MeiloAccent.forGlass(cover, isDark: true);
+      // Issue #6：深色模式选中胶囊也是亮白，所以动态取色统一按 isDark:false
+      // 计算（浅色底部档，tone 38~50 的饱满色），而不是发白的深色档。
+      final expected = MeiloAccent.forGlass(cover, isDark: false);
       await tester.pumpWidget(host(accent: cover, dark: true, index: 2));
       await tester.pumpAndSettle();
 
       final bar = tester.widget<GlassTabBar>(find.byType(GlassTabBar));
       expect(bar.selectedIconColor?.toARGB32(), expected.toARGB32());
+      // 深色档会给出接近纯白的浅色，白底上会隐形；确认没有再走那条。
+      expect(
+        bar.selectedIconColor?.toARGB32(),
+        isNot(MeiloAccent.forGlass(cover, isDark: true).toARGB32()),
+      );
+      // 白底（≈1.0）上的动态色必须明显更暗，才有对比度。
+      final hct = Hct.fromInt(expected.toARGB32());
+      expect(hct.tone, lessThan(60));
       expect(
         bar.indicatorColor?.toARGB32(),
         MeiloSkin.dockIndicator(true).toARGB32(),

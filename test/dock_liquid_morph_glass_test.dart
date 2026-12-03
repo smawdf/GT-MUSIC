@@ -230,8 +230,9 @@ void main() {
       expect(kNavGlassLight.chromaticAberration, 0.008);
       expect(kNavGlassLight.edgeAbsorption, 0.05);
       expect(kNavGlassLight.rimLight, 1.45);
-      // 不变量：库基线成分保持不变。
-      expect(kNavGlassLight.blur, 0.6);
+      // Issue #2：blur 必须为 0 —— shader 在 `blur <= 0.3` 时直接跳过每帧
+      // 45-tap 额外高斯循环，只保留 frost:14 的磨砂折射与高光。
+      expect(kNavGlassLight.blur, 0.0);
       expect(kNavGlassLight.frost, 14);
       expect(kNavGlassLight.lensModel, GlassLensModel.spherical);
       expect(kNavGlassLight.glassColor, kNavGlassLightTint);
@@ -252,8 +253,8 @@ void main() {
       expect(kNavGlassDark.chromaticAberration, 0.008);
       expect(kNavGlassDark.edgeAbsorption, 0.05);
       expect(kNavGlassDark.rimLight, 1.55);
-      // 不变量。
-      expect(kNavGlassDark.blur, 0.6);
+      // Issue #2：同浅色档，blur 归零跳过额外高斯循环。
+      expect(kNavGlassDark.blur, 0.0);
       expect(kNavGlassDark.frost, 14);
       expect(kNavGlassDark.lensModel, GlassLensModel.spherical);
       expect(kNavGlassDark.glassColor, kNavGlassDarkTint);

@@ -19,11 +19,16 @@ library;
 
 import 'dart:ui' show Color, Rect;
 
-/// 浅色主题的选中块：黑 10%。
-const Color kDockIndicatorLight = Color(0x1A000000);
+/// 浅色主题的选中块：纯净高亮白（Issue #6：彻底去掉 10% 灰黑带来的灰色感）。
+///
+/// 两档都是**纯白胶囊**，不再走「浅色黑 10% / 深色白 10%」的中性透镜 —— Apple
+/// Music 的导航栏选中底就是一块干净的白色药丸。深色模式下它同样是亮白，所以
+/// 选中图标 / 文字必须按**浅色底面**取动态色（见 `meilo_dock.dart`），否则
+/// 浅亮粉彩压在白底上会发淡甚至隐形。
+const Color kDockIndicatorLight = Color(0xFFFFFFFF);
 
-/// 深色主题的选中块：白 10%。
-const Color kDockIndicatorDark = Color(0x1AFFFFFF);
+/// 深色主题的选中块：清透纯白胶囊（0xF5 ≈ 96%，无灰色感）。
+const Color kDockIndicatorDark = Color(0xF5FFFFFF);
 
 Color dockIndicatorColor(bool dark) =>
     dark ? kDockIndicatorDark : kDockIndicatorLight;

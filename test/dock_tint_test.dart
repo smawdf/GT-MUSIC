@@ -4,19 +4,21 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/core/dock_tint.dart';
 
 void main() {
-  group('选中块是中性透镜，不吃歌曲色', () {
-    test('浅色 = 黑 10%，深色 = 白 10%', () {
-      expect(kDockIndicatorLight, const Color(0x1A000000));
-      expect(kDockIndicatorDark, const Color(0x1AFFFFFF));
-      // α = 0x1A / 255 ≈ 0.102，即源码的 0.10f（8 位量化后不可能精确等于 0.10）。
-      expect(kDockIndicatorLight.a, closeTo(0.10, 0.005));
-      expect(kDockIndicatorDark.a, closeTo(0.10, 0.005));
+  group('选中块是纯净白色药丸（Issue #6），不吃歌曲色', () {
+    test('浅色 = 纯白，深色 = 清透纯白（无灰色感）', () {
+      // Issue #6：浅色彻底去掉 10% 灰黑，深色同样不再用 10% 暗灰。
+      expect(kDockIndicatorLight, const Color(0xFFFFFFFF));
+      expect(kDockIndicatorDark, const Color(0xF5FFFFFF));
+      expect(kDockIndicatorLight.a, closeTo(1.0, 0.001));
+      expect(kDockIndicatorDark.a, closeTo(0.96, 0.005));
     });
 
-    test('两档都完全中性（R=G=B），不夹任何色相', () {
+    test('两档都是白（R=G=B 且接近满亮），不夹任何灰色 / 色相', () {
       for (final c in <Color>[kDockIndicatorLight, kDockIndicatorDark]) {
         expect(c.r, c.g);
         expect(c.g, c.b);
+        // 纯净高亮白：RGB 三通道都必须接近 1.0，否则又会透出灰色感。
+        expect(c.r, greaterThanOrEqualTo(0.96));
       }
     });
 

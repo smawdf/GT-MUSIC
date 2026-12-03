@@ -128,10 +128,21 @@ class SkiaGlassSampler extends StatefulWidget {
   State<SkiaGlassSampler> createState() => _SkiaGlassSamplerState();
 }
 
-class _SkiaGlassSamplerState extends State<SkiaGlassSampler>
-    with SingleTickerProviderStateMixin {
+class _SkiaGlassSamplerState extends State<SkiaGlassSampler> {
   final GlassBackdropFrame _frame = GlassBackdropFrame();
-  late final Ticker _ticker;
+
+  /// 两次抓图之间的最小间隔（≈30fps）。
+  ///
+  /// 之前是 Ticker 驱动的「每一帧都 `toImageSync`」：静置的页面明明一个像素
+  /// 都没变，60/120Hz 屏上仍然每秒抓 60/120 张 GPU 同步拷贝。现在改成
+  /// **帧末观察者**（自续的 `addPostFrameCallback` 链，自身不请求新帧）：
+  /// 只有当别的东西真的产出了一帧（滚动、动画、内容变更）时才回调，纯静置
+  /// 页面根本不产帧、也就完全不抓图。再叠一层 30fps 节流，滚动时抓图负载
+  /// 立降一半以上。
+  static const Duration _kCaptureInterval = Duration(milliseconds: 33);
+  Duration _lastCaptureAt = Duration.zero;
+  bool _frameObserverScheduled = false;
+  bool _disposed = false;
 
   /// 当前上下文里的 [TickerMode] 是否打开。
   ///
@@ -145,12 +156,6 @@ class _SkiaGlassSamplerState extends State<SkiaGlassSampler>
 
   /// 真正该不该每帧抓图。
   bool get _shouldSample => widget.enabled && _tickerModeEnabled;
-
-  @override
-  void initState() {
-    super.initState();
-    _ticker = createTicker(_onTick);
-  }
 
   @override
   void didChangeDependencies() {
@@ -168,15 +173,38 @@ class _SkiaGlassSamplerState extends State<SkiaGlassSampler>
 
   void _syncTicker() {
     if (_shouldSample) {
-      if (!_ticker.isActive) _ticker.start();
-    } else if (_ticker.isActive) {
-      _ticker.stop(canceled: true);
+      if (!_frameObserverScheduled) _scheduleFrameObserver();
+      // 刚打开（或刚换页）时补一张：那一帧的内容已经画完，直接抓。
+      if (SchedulerBinding.instance.schedulerPhase !=
+          SchedulerPhase.idle) {
+        // 正在帧内：等这一帧画完再抓，避免撞 still-needs-paint。
+        SchedulerBinding.instance.addPostFrameCallback(_capture);
+      }
     }
+    // 关掉时不摘观察者：它自身不驱动帧，静置时不会回调；留着可以
+    // 在重新打开的那一帧立刻恢复采样，省掉一次摘挂。
   }
 
-  void _onTick(Duration _) {
+  /// 自续的帧末观察者：只在**别的组件真的产帧**之后的帧末跑一次。
+  ///
+  /// 用 `addPostFrameCallback` 而不是 Ticker：前者不请求新帧，静置页面
+  /// 不会因为采样而自己转起来（这正是原来每帧 `toImageSync` 的病根）。
+  void _scheduleFrameObserver() {
+    if (_disposed || _frameObserverScheduled) return;
+    _frameObserverScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback(_onFrame);
+  }
+
+  void _onFrame(Duration timestamp) {
+    _frameObserverScheduled = false;
+    if (_disposed) return;
+    // 再续下一帧：这一行不请求新帧，只是等下一次有人产帧。
+    _scheduleFrameObserver();
     if (!_shouldSample) return;
-    SchedulerBinding.instance.addPostFrameCallback(_capture);
+    if (timestamp - _lastCaptureAt < _kCaptureInterval) return;
+    _lastCaptureAt = timestamp;
+    // 已在帧末，内容画完，直接抓。
+    _capture(timestamp);
   }
 
   void _capture(Duration _) {
@@ -205,7 +233,7 @@ class _SkiaGlassSamplerState extends State<SkiaGlassSampler>
 
   @override
   void dispose() {
-    _ticker.dispose();
+    _disposed = true;
     _frame.dispose();
     super.dispose();
   }

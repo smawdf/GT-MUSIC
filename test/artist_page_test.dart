@@ -437,7 +437,7 @@ void main() {
       expect(find.text('范特西'), findsOneWidget);
     });
 
-    testWidgets('顶栏返回键 artist-back 与收藏键都有毛玻璃 BackdropFilter', (
+    testWidgets('顶栏转实色后收藏键卸掉嵌套 BackdropFilter（返回键保留）', (
       tester,
     ) async {
       await tester.pumpWidget(
@@ -454,9 +454,18 @@ void main() {
         find.descendant(of: back, matching: find.byType(BackdropFilter)),
         findsOneWidget,
       );
+      // Issue #2：实色顶栏上的收藏 / 更多圆钮不再各自叠一层嵌套模糊
+      // （滚动时每帧多开一次离屏管线）。
       expect(
         find.descendant(of: favorite, matching: find.byType(BackdropFilter)),
-        findsOneWidget,
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('artist-more')),
+          matching: find.byType(BackdropFilter),
+        ),
+        findsNothing,
       );
     });
 

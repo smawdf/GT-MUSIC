@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -184,12 +185,14 @@ class MeiloDock extends StatelessWidget {
 
     // 封面色上玻璃前先做 HCT 校准：保色相，把彩度/亮度夹进干净区间。
     // 冷启动仍走原来的 Apple Music 绯红兜底。
+    //
+    // Issue #6 起选中胶囊底两档都是**亮白**，所以选中图标 / 文字的动态取色统一
+    // 按浅色底面（`isDark: false`）计算：深色模式下若仍用 `isDark: true` 的浅亮
+    // 粉彩 / 纯白，压在白胶囊上会发淡甚至隐形。未选中图标与文字仍按 `dark`
+    // 走（深色浅白、浅色深墨），对比度不受影响。
     final Color targetAccent = accent != null
-        ? MeiloAccent.forGlass(accent!, isDark: dark)
-        : MeiloSkin.musicBrandAccent(
-            context,
-            override: MeiloSkin.accent(context, null),
-          );
+        ? MeiloAccent.forGlass(accent!, isDark: false)
+        : const Color(0xFF1C1C1E);
     final ink = MeiloSkin.text(dark);
     final label = MeiloType.style(
       size: MeiloSkin.dockLabel,
@@ -257,7 +260,15 @@ class MeiloDock extends StatelessWidget {
               child: Stack(
                 children: <Widget>[
                   // 展开态四格条：重叠交叉淡出 + 水平收缩，朝左侧紧凑圆液态收拢。
-                  Opacity(
+                  //
+                  // 这里**不再**给 `GlassTabBar.minimizable` 传 `trailingButton`
+                  // 的透明假按钮（原 `Opacity(0, Icon(search))`）：那颗药丸本身是
+                  // 一整套完整的液态玻璃圆着色器，正好叠在右侧共享搜索圆的
+                  // `_CompactGlassCircle` 正下方 —— 同一位置双份玻璃。改成用
+                  // `tabWidth` 给四格条留出与原来完全一致的右侧落位（`总宽 −
+                  // 搜索圆直径 − 缝`，与原 trailing 药丸预留的 `barHeight + gap`
+                  // 逐像素相同），却少画一层玻璃。
+                  _MorphFade(
                     opacity: dockBarFadeOpacity(progress),
                     child: Transform.scale(
                       key: const Key('dock-bar-morph-scale'),
@@ -266,71 +277,69 @@ class MeiloDock extends StatelessWidget {
                       scaleY: 1.0,
                       child: IgnorePointer(
                         ignoring: progress > 0.45,
-                        child: GlassTabBar.minimizable(
-                                tabs: tabsSpec,
-                                selectedIndex: index,
-                                onTabSelected: onSelected,
-                                // 永不进入库的收起分支：收起态见下面自己的圆。
-                                minimized: false,
-                                onMinimizedTabTap: onExpand,
-                                trailingButton: GlassTabBarTrailingButton(
-                                  // P1-5：库这颗尾随药丸现在只干两件事——给四格条
-                                  // 占住右侧的落位，以及把 `Icons.search_rounded`
-                                  // 留在 GlassTabBar 里（test/dock_component_test.dart
-                                  // 的「点搜索圆交回宿主」按图标找它，并断言点一下
-                                  // 会交回宿主）。但它是**库内部**画的，位置在整个
-                                  // IgnorePointer 子树里，必然跟着上面那层
-                                  // Transform.scale 一起被横向压扁、左移。
-                                  // 用户真正看见的那一枚是本文件右侧的共享搜索圆
-                                  // （固定在 right: 0），所以把库这颗的字形藏掉：
-                                  // 否则形变途中会有两个搜索图标一起左移。
-                                  icon: Opacity(
-                                    opacity: 0,
-                                    child: Icon(AppIcons.search),
-                                  ),
-                                  onTap: onSearch,
-                                  label: '搜索',
-                                ),
-                                barHeight: dockHeight,
-                                minimizedBarHeight: kDockCompactDiameter,
-                                barBorderRadius: radius,
-                                // 外距（dockSide / dockBottom）与行高都由 Shell 给，组件内不再留。
-                                horizontalPadding: 0,
-                                verticalPadding: 0,
-                                spacing: gap,
-                                tabPadding: const EdgeInsets.symmetric(
-                                  horizontal: 4,
-                                ),
-                                iconLabelSpacing: 4,
-                                iconSize: MeiloSkin.dockIcon,
-                                labelFontSize: showLabels
-                                    ? MeiloSkin.dockLabel
-                                    : 0,
-                                selectedLabelStyle: label.copyWith(
-                                  color: accentColor,
-                                ),
-                                unselectedLabelStyle: label.copyWith(
-                                  color: ink.withValues(alpha: 0.72),
-                                ),
-                                selectedIconColor: accentColor,
-                                unselectedIconColor: ink.withValues(
-                                  alpha: 0.72,
-                                ),
-                                // 指示块是 MeiloX 的「中性 10% 块」，不是库默认的强调色块：
-                                // 图标与文字吃 accent，块本身保持中性（深色白 10% / 浅色黑 10%）。
-                                // 只有 `selectedIconColor` / `selectedLabelStyle` 着强调色，
-                                // 选中的是图标与文字，不是整块指示器。
-                                indicatorColor: dockIndicatorColor(dark),
-                                // 整条底栏不再施加彩色交互光晕：那层色会把玻璃面
-                                // 渲染成一块带色塑料，与「中性透镜」的口径冲突。
-                                interactionGlowColor: null,
-                                showIndicator: true,
-                                quality: navGlassQuality(progress),
-                                settings: settings,
-                                enableBlend: false,
-                                groupBackdrop: true,
-                                pressScale: 1.02,
+                        child: LayoutBuilder(
+                          builder: (context, barConstraints) {
+                            // 右侧留给共享搜索圆：直径 + 一道缝（与原库内
+                            // trailing 药丸的 `targetH + spacing` 一致）。
+                            final double reserved = searchDiameter + gap;
+                            final double inner = math.max(
+                              0.0,
+                              barConstraints.maxWidth - reserved,
+                            );
+                            final double perTab = tabsSpec.isEmpty
+                                ? inner
+                                : inner / tabsSpec.length;
+                            return GlassTabBar.minimizable(
+                              tabs: tabsSpec,
+                              selectedIndex: index,
+                              onTabSelected: onSelected,
+                              // 永不进入库的收起分支：收起态见下面自己的圆。
+                              minimized: false,
+                              onMinimizedTabTap: onExpand,
+                              // 只占落位、不画玻璃：四格条按每格宽度收在左侧，
+                              // 右侧那块由共享搜索圆接管（见上方注释）。
+                              tabWidth: perTab,
+                              barHeight: dockHeight,
+                              minimizedBarHeight: kDockCompactDiameter,
+                              barBorderRadius: radius,
+                              // 外距（dockSide / dockBottom）与行高都由 Shell 给，组件内不再留。
+                              horizontalPadding: 0,
+                              verticalPadding: 0,
+                              spacing: gap,
+                              tabPadding: const EdgeInsets.symmetric(
+                                horizontal: 4,
                               ),
+                              iconLabelSpacing: 4,
+                              iconSize: MeiloSkin.dockIcon,
+                              labelFontSize: showLabels
+                                  ? MeiloSkin.dockLabel
+                                  : 0,
+                              selectedLabelStyle: label.copyWith(
+                                color: accentColor,
+                              ),
+                              unselectedLabelStyle: label.copyWith(
+                                color: ink.withValues(alpha: 0.72),
+                              ),
+                              selectedIconColor: accentColor,
+                              unselectedIconColor: ink.withValues(
+                                alpha: 0.72,
+                              ),
+                              // 选中胶囊是纯净白药丸（Issue #6），图标与文字仍吃
+                              // 封面的动态换色；只有 `selectedIconColor` /
+                              // `selectedLabelStyle` 着色，块本身不吃 accent。
+                              indicatorColor: dockIndicatorColor(dark),
+                              // 整条底栏不再施加彩色交互光晕：那层色会把玻璃面
+                              // 渲染成一块带色塑料，与「中性透镜」的口径冲突。
+                              interactionGlowColor: null,
+                              showIndicator: true,
+                              quality: navGlassQuality(progress),
+                              settings: settings,
+                              enableBlend: false,
+                              groupBackdrop: true,
+                              pressScale: 1.02,
+                            );
+                          },
+                        ),
                       ),
                     ),
                   ),
@@ -392,6 +401,25 @@ class MeiloDock extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// 形变期的交叉淡出层：**两端不挂 `Opacity`**。
+///
+/// `RenderOpacity` 在 0 / 1 时本来就不开 saveLayer，但把它整棵留在树上仍意味着
+/// 每帧一次合成节点维护；`p == 0`（静止展开态，绝大多数时间）与 `p >= 1`
+/// 直接返回裸子树，只在真正交叉淡出的那 200ms 里才建一层。与直接写
+/// `Opacity(opacity: …)` 画面完全一致，省掉静止态的开销。
+class _MorphFade extends StatelessWidget {
+  const _MorphFade({required this.opacity, required this.child});
+
+  final double opacity;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (opacity >= 0.999) return child;
+    return Opacity(opacity: opacity.clamp(0.0, 1.0), child: child);
   }
 }
 

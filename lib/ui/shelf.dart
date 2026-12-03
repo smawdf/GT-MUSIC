@@ -579,7 +579,8 @@ class _ShelfViewState extends State<ShelfView>
       child: SafeArea(
         bottom: false,
         child: ListenableBuilder(
-          listenable: widget.state,
+          // 只听结构性变更：播放进度每 200ms 的 tick 不该把整页书库重排。
+          listenable: widget.state.structuralChanges,
           builder: (context, _) {
             // 书库（听书）的「收藏」只数书：收藏里还混着歌（音乐模式那颗星），
             // 数进来会让「收藏 (N)」和下面网格的卡片数对不上。
@@ -1410,6 +1411,13 @@ class _TopBar extends StatelessWidget {
   final VoidCallback? onEdit;
   final Color accent;
 
+  /// 固定的顶栏毛玻璃滤镜：不再按进度每帧新建 `ImageFilter.blur`（那会让
+  /// 模糊管线随滚动逐像素重建）。渐显交给外层 [Opacity]。
+  static final ui.ImageFilter _blur18 = ui.ImageFilter.blur(
+    sigmaX: 18,
+    sigmaY: 18,
+  );
+
   @override
   Widget build(BuildContext context) {
     // tint 比进度先到位（1.6 倍提前量）：否则半透明阶段正文透上来，
@@ -1423,11 +1431,12 @@ class _TopBar extends StatelessWidget {
     Widget background = ColoredBox(
       color: MeiloSkin.page(dark).withValues(alpha: tint),
     );
-    if (tint > 0.02) {
+    if (tint > 0.005) {
       background = ClipRect(
-        child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: 18 * tint, sigmaY: 18 * tint),
-          child: background,
+        child: Opacity(
+          // 渐显用外层透明度，滤镜本身恒为 18：管线只建一次。
+          opacity: (tint / (_kTopTint)).clamp(0.0, 1.0),
+          child: BackdropFilter(filter: _blur18, child: background),
         ),
       );
     }

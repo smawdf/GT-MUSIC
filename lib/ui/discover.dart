@@ -232,7 +232,8 @@ class _DiscoverViewState extends State<DiscoverView> {
     unawaited(_acctReady);
     // 来源偏好可能在首页被改（右上角「推荐来源」），也可能本页构建完才从
     // 磁盘读回来（Shell 的 _boot 是 fire-and-forget）。变了就重排 + 补拉。
-    widget.state.addListener(_syncSourcesFromState);
+    // 只听结构性变更：每 200ms 的进度 tick 不再把发现页整页重排 + 补拉。
+    widget.state.structuralChanges.addListener(_syncSourcesFromState);
     final Map<MusicPlatform, MusicFeed>? injected = widget.debugMusicFeeds;
     if (injected != null) {
       _musics.addAll(injected);
@@ -248,7 +249,7 @@ class _DiscoverViewState extends State<DiscoverView> {
 
   @override
   void dispose() {
-    widget.state.removeListener(_syncSourcesFromState);
+    widget.state.structuralChanges.removeListener(_syncSourcesFromState);
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     _chipScroll.dispose();
@@ -713,19 +714,15 @@ class _DiscoverViewState extends State<DiscoverView> {
                 24,
           ),
           sliver: SliverList(
-            // 单个 Column 子节点：整棵内容树一次建完，既保留既有测试
-            // 「滚到某板块后仍能 find.text(上一板块标题)」的契约，也让
-            // 大标题的 ValueListenableBuilder 始终留在树上参与淡出。
+            // 每个板块都是 SliverList 的**独立 child**：RenderSliverList 只会
+            // 布局/绘制视口内（含缓存区）的板块，滚出屏幕的区块直接回收。
+            // 之前整页塞在一个 Column 里，等于一次性布局全部内容，长页面滚动
+            // 每帧都要为整棵树算几何（Issue #2 的发现页卡顿）。
             delegate: SliverChildListDelegate(<Widget>[
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  // 大标题留在滚动流里：它跟着内容一起走，滚动时平滑淡出。
-                  _largeTitle(context, dark),
-                  const SizedBox(height: _kTitleToContent),
-                  ..._sections(context, dark, feed, width),
-                ],
-              ),
+              // 大标题留在滚动流里：它跟着内容一起走，滚动时平滑淡出。
+              _largeTitle(context, dark),
+              const SizedBox(height: _kTitleToContent),
+              ..._sections(context, dark, feed, width),
             ]),
           ),
         ),
@@ -1628,17 +1625,12 @@ class _DiscoverViewState extends State<DiscoverView> {
         SliverPadding(
           padding: const EdgeInsets.only(top: _kTitleInset),
           sliver: SliverList(
-            // 与听书分支同一条纪律：整段内容作为一个 Column 子节点一次建完，
-            // 避免 SliverList 卸载屏外板块导致既有 find.text 契约失效。
+            // 与听书分支同一条纪律：每个板块独立成 SliverList 的 child，
+            // 视口外按需回收（竖向虚拟化），不再整页塞进一个 Column。
             delegate: SliverChildListDelegate(<Widget>[
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  _largeTitle(context, dark),
-                  const SizedBox(height: _kTitleToContent),
-                  ..._musicSections(context, dark, width),
-                ],
-              ),
+              _largeTitle(context, dark),
+              const SizedBox(height: _kTitleToContent),
+              ..._musicSections(context, dark, width),
             ]),
           ),
         ),

@@ -1372,7 +1372,9 @@ class _MusicListPageState extends State<MusicListPage>
         backgroundColor: Colors.transparent,
         // 顶栏吃状态栏，滚动内容延伸到状态栏下方做自然模糊（Apple Music iOS）。
         body: ListenableBuilder(
-          listenable: widget.state,
+          // 只听结构性变更：以前绑在原始 state 上，播放时每 200ms 就重跑
+          // 一遍整张列表的拼音排序（Issue #2）。
+          listenable: widget.state.structuralChanges,
           builder: (context, _) {
             final allRows = _rows();
             // 计数与空态只看「原始列表」：搜索过滤后右上角仍报总数，

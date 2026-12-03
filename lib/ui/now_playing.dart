@@ -1556,7 +1556,94 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                 // 交接用共享的 _lyric 进度，避免两块封面在同一态里重叠。
                 if (fullBleed) {
                   final header = (p * 1.4 - 0.4).clamp(0.0, 1.0);
-                  if (header <= 0.001) return const SizedBox.shrink();
+                  if (header <= 0.001) {
+                    // 主态：整幅封面由外层 `_fullBleedLayer` 负责，但它按
+                    // playerContentAlpha 要等到 p≈0.2 才出现。共享飞行封面
+                    // 若这时直接不画，p 0.01→0.20 就是一段「封面凭空消失」
+                    // 的空档。这里让共享封面继续从迷你条封面连续放大到
+                    // **全幅封面矩形**，落地（p→1）后再由外层接住，全程无空洞。
+                    final sheet =
+                        (sheetAnim?.value ?? 1.0).clamp(0.0, 1.0);
+                    final source = widget.sheetArtworkSource;
+                    final container = widget.sheetContainerSource;
+                    final screen = Offset.zero & MediaQuery.sizeOf(context);
+                    if (source == null ||
+                        container == null ||
+                        sheet >= 0.999) {
+                      return const SizedBox.shrink();
+                    }
+                    final activeContainer = widget.sheetInteractiveDrag
+                        ? playerInteractiveDragRect(container, screen, sheet)
+                        : playerContainerRect(container, screen, sheet);
+                    final containerOffset = activeContainer.topLeft;
+                    final bleedTarget = Rect.fromLTWH(
+                      0,
+                      0,
+                      screen.width,
+                      fullBleedArtworkHeight(screen.width, plan),
+                    );
+                    final rawBounds = widget.sheetInteractiveDrag
+                        ? interactiveDragArtworkRect(
+                            source,
+                            bleedTarget,
+                            container,
+                            screen,
+                            activeContainer,
+                            sheet,
+                          )
+                        : playerTopAnchoredArtworkRect(
+                            source,
+                            bleedTarget,
+                            container,
+                            screen,
+                            sheet,
+                          );
+                    final bounds = rawBounds.shift(
+                      -containerOffset - safeOrigin,
+                    );
+                    final flightScale = (bounds.width / side).clamp(
+                      0.001,
+                      double.infinity,
+                    );
+                    return IgnorePointer(
+                      ignoring: _queueOpen,
+                      child: Stack(
+                        children: [
+                          Positioned(
+                            left: 0,
+                            top: 0,
+                            width: side,
+                            height: side,
+                            child: Transform(
+                              alignment: Alignment.topLeft,
+                              transform: Matrix4.identity()
+                                ..translateByDouble(
+                                  bounds.left,
+                                  bounds.top,
+                                  0,
+                                  1,
+                                )
+                                ..scaleByDouble(
+                                  bounds.width / side,
+                                  bounds.height / side,
+                                  1,
+                                  1,
+                                ),
+                              child: _artworkShell(
+                                // 迷你圆角 → 全幅直角，跟着展开进度单调收平。
+                                cornerRadius:
+                                    MeiloSkin.miniCoverRadius *
+                                    (1 - sheet) /
+                                    flightScale,
+                                shadowStrength: sheet,
+                                child: coverChild!,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
                   // 全出血模式下 68dp 小封面也要跟着队列头部走：队列那页自己
                   // 有一行吸顶头部（currentHeader），它的滚动位移通过
                   // `_queueHeaderOffset` 上报 —— 这里用同一个 amQueueArtworkTarget
@@ -1688,7 +1775,13 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                 }
                 final headerOpacity =
                     1 - (1 - queueTarget.opacity) * _queueHeader.value;
-                final artworkOpacity = 1 - (1 - headerOpacity) * p;
+                // 共享飞行封面全程不透明（不乘 sheet 的 surface）：起飞/落地
+                // 都是 100% 连续放大。队列页滚动后 headerOpacity 可能 < 1，
+                // 下拉关闭的最后 5% 平滑恢复到 1.0，绝不凭空消失成黑盒。
+                final artworkOpacity = playerFlightArtworkAlpha(
+                  sheet,
+                  headerOpacity,
+                );
                 final scaleX = (artworkBounds.width / side).clamp(
                   0.001,
                   double.infinity,

@@ -791,6 +791,15 @@ class _ShellState extends State<Shell>
 
   /// 手指正抓着迷你条上拉或抓着播放页下拉。
   bool _draggingPlay = false;
+
+  /// 手势松手后的回弹/收起弹簧仍在跑：这期间**继续走** `interactiveDrag`
+  /// 几何（两阶段厚卡片）。
+  ///
+  /// 之前松手那一帧就把 `interactiveDrag` 关掉，容器立刻从「跟手路径」跳回
+  /// 线性 `playerContainerRect` —— 同一帧两张矩形不同值，容器和封面瞬移几像素。
+  /// 现在让跟手轨迹一直用到落位完成（两端矩形完全相等，换路径零像素差）。
+  /// 只有「点迷你条 / 关闭点击」这种非手势开启才从第一帧就走展开轨迹。
+  bool _playSettleInteractive = false;
   double _playDragLastDy = 0;
   bool _playDragStartedOpen = false;
 
@@ -1711,6 +1720,8 @@ class _ShellState extends State<Shell>
     if (layer == _Layer.nowPlaying && !Motion.reduced(context)) {
       _closingPlay = false;
       _draggingPlay = false;
+      // 点开（非手势）走展开轨迹，不沿用跟手厚卡片。
+      _playSettleInteractive = false;
       final gen = ++_playAnimGen;
       // 从**当前值**出发：收起途中反悔再次点开时直接承接位置与速度。
       final from = _playEnter.value;
@@ -1838,7 +1849,10 @@ class _ShellState extends State<Shell>
   /// 点开/收起播放页，中段会先铺一块近黑色再退场，就是「展开和回缩黑屏」。
   Color _playerBackdropFor(BuildContext context) {
     if (ModeScope.of(context) == AppMode.music) {
-      return const Color(0xFF606060);
+      // Apple Music 的干净深暗遮罩：不再是死板的中灰 0xFF606060（那块灰
+      // 在浅色封面上像一块脏塑料）。具体透明度由过渡层乘
+      // `playerBackgroundAlpha(p)`（≈ p³）得到，等效 `0.36 * p`。
+      return Colors.black.withValues(alpha: 0.36);
     }
     final dark = Theme.of(context).brightness == Brightness.dark;
     final pageDark = ModeScope.of(context) == AppMode.music ? dark : true;
@@ -1878,24 +1892,21 @@ class _ShellState extends State<Shell>
         _playEnter.value > 0.02) {
       _closingPlay = true;
       _draggingPlay = false;
+      _playSettleInteractive = false;
       final gen = ++_playAnimGen;
-      // Settle the dock behind the open page, then measure its laid-out bounds.
-      if (_dockMorph.isAnimating) _dockMorph.value = _dockCompact ? 1 : 0;
+      // 立刻重建一次，让底栏的「回缩微升」动画从第一帧就跟上（不再等 post-frame）。
       setState(() {});
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted ||
-            !_closingPlay ||
-            !_layerStack.any((e) => e.id == entry.id) ||
-            gen != _playAnimGen) {
-          return;
-        }
-        setState(_captureSheetOrigin);
-        _animatePlaySheetTo(
-          target: 0,
-          velocity: _playEnter.velocity.clamp(-6.0, 0.0),
-          gen: gen,
-        );
-      });
+      // 缓存好有效的起点（胶囊此刻仍 laid out），**立刻**起跑收起弹簧。
+      //
+      // 旧写法先 setState 再等一个 post-frame 才量胶囊，那段停顿是 2 帧的
+      // 「点关闭没反应」；现在把量测提前到手势回调里，动画第一帧就走。
+      if (_dockMorph.isAnimating) _dockMorph.value = _dockCompact ? 1 : 0;
+      _captureSheetOrigin();
+      _animatePlaySheetTo(
+        target: 0,
+        velocity: _playEnter.velocity.clamp(-6.0, 0.0),
+        gen: gen,
+      );
       return;
     }
     // 非播放页：先跑一段 320ms 的退场（整页右移滑出），跑完再真正摘层；
@@ -1945,6 +1956,10 @@ class _ShellState extends State<Shell>
         .then((_) {
           if (!mounted || gen != _playAnimGen) return;
           _playEnter.value = target;
+          // 落位完成才切回展开轨迹：两端矩形相等，切换零像素差。
+          if (_playSettleInteractive) {
+            setState(() => _playSettleInteractive = false);
+          }
           if (!opening) {
             _closingPlay = false;
             _dropTopOf(_Layer.nowPlaying);
@@ -1962,6 +1977,7 @@ class _ShellState extends State<Shell>
     _playAnimGen++;
     _closingPlay = false;
     _draggingPlay = true;
+    _playSettleInteractive = false;
     _playDragStartedOpen = false;
     _playDragLastDy = 0;
     _playEnter.stop();
@@ -1980,6 +1996,7 @@ class _ShellState extends State<Shell>
     _playAnimGen++;
     _closingPlay = false;
     _draggingPlay = true;
+    _playSettleInteractive = false;
     _playDragStartedOpen = true;
     _playDragLastDy = 0;
     _playEnter.stop();
@@ -2029,10 +2046,14 @@ class _ShellState extends State<Shell>
     if (!shouldOpen && p <= 0.01) {
       _playEnter.value = 0;
       _closingPlay = false;
+      _playSettleInteractive = false;
       _dropTopOf(_Layer.nowPlaying);
       return;
     }
     HapticFeedback.selectionClick();
+    // 松手后的弹簧全程沿用跟手轨迹：松手那一帧容器与封面零像素跳变。
+    _playSettleInteractive = true;
+    setState(() {});
     _animatePlaySheetTo(target: shouldOpen ? 1 : 0, velocity: vNorm, gen: gen);
   }
 
@@ -2754,7 +2775,9 @@ class _ShellState extends State<Shell>
     final liquidAnimating =
         LiquidThemeRevealScope.maybeOf(context)?.isAnimating ?? false;
     final BoxDecoration tabDeco = MeiloSkin.pageDecoration(isDark);
-    final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 50;
+    // 只取 viewInsets 一个字段：用 `MediaQuery.of(context)` 会把整页挂到
+    // MediaQueryData 的依赖上，键盘每一次像素级动画都重跑整棵 build。
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 50;
     final isCovered = _layerStack.isNotEmpty;
     // 常驻底栏（问题 #7）：只有播放页盖在最上面时才藏起交互，浏览/详情层
     // 一律渲染在底栏 + 迷你条之下。搜索页键盘弹起时同样只断交互，键盘收起
@@ -2776,17 +2799,9 @@ class _ShellState extends State<Shell>
           progress: _playEnter.value,
         );
 
-    // 底栏被播放页**完全**盖住（已落位、无拖拽、无动画）时才可以整块 Offstage：
-    // 半开状态仍要画 —— 形变容器就是从迷你条原位长出来的，底下必须有东西。
-    // 三个液态玻璃着色器（迷你条 / 底栏药丸 / 搜索圆钮）每帧都要两次整屏拷贝
-    // （模糊 + 折射），在播放页底下空转就是纯烧 GPU。
-    final hideDocked =
-        _topLayer == _Layer.nowPlaying &&
-        !_closingPlay &&
-        !_draggingPlay &&
-        !_playEnter.isAnimating &&
-        _edgeSwipeProgress.value <= 0 &&
-        _playEnter.value >= 1.0;
+    // 底栏的「被播放页完全盖住」判定放在下面那个 AnimatedBuilder 里现算
+    // （见 `_buildBottomBars` 附近的 offstage）：主 build 不随弹簧每帧重建，
+    // 写死在这里会一直拿到旧值。
 
     // 播放页归哪一层，只看它在栈里的位置（P0-1）。
     //
@@ -2926,12 +2941,29 @@ class _ShellState extends State<Shell>
                             final width = MediaQuery.sizeOf(context).width;
                             edgeShift = Offset(-width * 0.25 * layerP, 0);
                           }
-                          final Widget shifted = edgeShift == null
+                          Widget shifted = edgeShift == null
                               ? child!
                               : Transform.translate(
                                   offset: edgeShift,
                                   child: child,
                                 );
+                          // 播放页展开时底层页面像 iOS 叠卡一样微微缩小，顶部
+                          // 带一道圆角，露出后面的黑色景深。圆角跟 p 单调长出来，
+                          // 收起时同路收回去。
+                          if (p > 0.001) {
+                            final double underRadius =
+                                18 * Curves.easeOutCubic.transform(
+                                  p.clamp(0.0, 1.0),
+                                );
+                            if (underRadius > 0.5) {
+                              shifted = ClipRRect(
+                                borderRadius: BorderRadius.vertical(
+                                  top: Radius.circular(underRadius),
+                                ),
+                                child: shifted,
+                              );
+                            }
+                          }
                           return Stack(
                             fit: StackFit.expand,
                             children: [
@@ -2958,11 +2990,12 @@ class _ShellState extends State<Shell>
                           child: NotificationListener<ScrollNotification>(
                             onNotification: _onPageScroll,
                             child: _TabTree(
-                              // Shelf rows show the live elapsed time. Other tabs only
-                              // need metadata/settings changes, never every audio tick.
-                              listenable: _tabIndex == 2
-                                  ? _state
-                                  : _state.structuralChanges,
+                              // 四个 Tab 都只听结构性变更（切歌 / 改设置 / 列表
+                              // 变化）。书库那一格过去为了「实时已听时长」绑在原始
+                              // `_state` 上，等于播放时每 200ms 把整页重建一遍 ——
+                              // Issue #2 的卡顿主因之一；行内进度已由各行的
+                              // ValueListenableBuilder 自己订阅。
+                              listenable: _state.structuralChanges,
                               active: !isCovered,
                               builder: () => _buildCurrentView(),
                             ),
@@ -3016,11 +3049,10 @@ class _ShellState extends State<Shell>
           // 折射），三个面就是六次；同一组里模糊与霜层只做一次，只剩折射各算
           // 各的。三者互不重叠（普通态上下两行、紧凑态左右同排），满足
           // 「玻璃看不见玻璃」的前提。Skia（模拟器）下该组是空操作。
-          child: Offstage(
-            // 完全被播放页盖住时停止绘制（见 hideDocked）：State、实测高度、
-            // 玻璃配方全部保留，开始下拉手势或点关闭的瞬间就切回 offstage:
-            // false —— 过渡的第一帧已经是一整条画好的底栏，不会掉帧。
-            offstage: hideDocked,
+          child: AnimatedBuilder(
+            // 底栏的显隐/回弹跟着播放页弹簧逐帧算：主 build 不随 `_playEnter`
+            // 重建，写死在外层会一直拿到旧值。
+            animation: _playEnter,
             child: TickerMode(
               // 被播放页 / 键盘挡住时连 Ticker 一起停：跑马灯、均衡器、
               // 玻璃形变都不该在看不见的地方继续烧帧。
@@ -3071,6 +3103,33 @@ class _ShellState extends State<Shell>
                 ),
               ),
             ),
+            builder: (context, child) {
+              final p = _playEnter.value.clamp(0.0, 1.0);
+              // 完全被播放页盖住（已落位、无拖拽、无动画）时才停止绘制：
+              // State、实测高度、玻璃配方全部保留，不被卸载。
+              final settled =
+                  _topLayer == _Layer.nowPlaying &&
+                  !_closingPlay &&
+                  !_draggingPlay &&
+                  !_playEnter.isAnimating &&
+                  _edgeSwipeProgress.value <= 0 &&
+                  p >= 1.0;
+              // 回缩收尾（p: 0.35 → 0.0）底栏从下方 16dp 平滑微升淡入，
+              // 替代过去在 p = 1.0 那一帧 Offstage 突然蹦出来。
+              final reveal = _closingPlay
+                  ? (1.0 - p / 0.35).clamp(0.0, 1.0)
+                  : 1.0;
+              return Offstage(
+                offstage: settled || reveal <= 0.001,
+                child: Opacity(
+                  opacity: reveal,
+                  child: Transform.translate(
+                    offset: Offset(0, 16 * (1 - reveal)),
+                    child: child!,
+                  ),
+                ),
+              );
+            },
           ),
         ),
 
@@ -3345,7 +3404,8 @@ class _ShellState extends State<Shell>
           progress: _playEnter,
           source: _sheetFrom,
           target: Offset.zero & MediaQuery.sizeOf(context),
-          interactiveDrag: _draggingPlay,
+          // 松手后的弹簧期间也保持跟手轨迹，落位完成才切回展开轨迹。
+          interactiveDrag: _draggingPlay || _playSettleInteractive,
           backdrop: _playerBackdropFor(context),
           background: ModeScope.of(context) == AppMode.music
               ? ListenableBuilder(
@@ -3404,7 +3464,8 @@ class _ShellState extends State<Shell>
                     showBackground: false,
                     sheetContainerSource: _sheetFrom,
                     sheetArtworkSource: _sheetArtworkFrom,
-                    sheetInteractiveDrag: _draggingPlay,
+                    sheetInteractiveDrag:
+                        _draggingPlay || _playSettleInteractive,
                     onSheetDragStart: _onNowPlayingDragStart,
                     onSheetDragUpdate: _onPlayDragUpdate,
                     onSheetDragEnd: (d) => _finishPlayDrag(

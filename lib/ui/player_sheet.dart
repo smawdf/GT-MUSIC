@@ -105,6 +105,33 @@ double playerPressHighlightAlpha(double progress) =>
 double playerMiniContentAlpha(double progress) =>
     1 - easeOutCubic(progress / kPlayerMiniContentFadeEnd);
 
+/// 展开起步阶段**整条迷你胶囊**（白色玻璃壳 + 内部文字）的淡出终点。
+///
+/// 之前只有内部文字淡出（[playerMiniContentAlpha]，到 p=0.8 才归零），白色
+/// 玻璃壳与迷你文字一直留到很后面，与长出来的播放页形成双层重影。Apple Music
+/// 是迷你条整体迅速退场，所以整条壳在 `0 → 0.16` 快速柔和淡净。
+const double kPlayerMiniShellFadeEnd = 0.16;
+
+/// 整条迷你胶囊（含玻璃壳）在展开进度下的不透明度：1 → 0（p ≈ 0.16 归零）。
+double playerMiniShellAlpha(double progress) {
+  final t = (progress.clamp(0.0, 1.0) / kPlayerMiniShellFadeEnd).clamp(
+    0.0,
+    1.0,
+  );
+  return 1 - easeOutCubic(t);
+}
+
+/// 共享飞行封面的不透明度。
+///
+/// 关键：它**不乘** `playerSurfaceAlpha` —— 封面在 `p = 0 → 1` 全程 100%
+/// 不透明地连续放大飞行（起飞、落地都不闪半透）。唯一的例外是队列页滚动后
+/// 头部小封面本身会淡出（[headerOpacity] < 1），这时下拉关闭要在最后 5% 内
+/// 平滑恢复为 1.0，避免封面凭空消失成黑盒。
+double playerFlightArtworkAlpha(double sheet, double headerOpacity) {
+  final reveal = ((1.0 - sheet.clamp(0.0, 1.0)) / 0.05).clamp(0.0, 1.0);
+  return mix(headerOpacity.clamp(0.0, 1.0), 1.0, easeOutCubic(reveal));
+}
+
 /// Hand the last part of the morph back to the original glass capsule.
 double playerSurfaceAlpha(double progress) =>
     easeOutCubic(progress / kPlayerContentAppearStart);
@@ -159,9 +186,9 @@ double playerControlsScale(double progress) =>
 double playerHandleAlpha(double progress) =>
     _intervalEaseOut(progress, 0.42, 0.92);
 
-/// 展开时底层页面（首页/书库）轻微后退缩放：1.0 → 0.968，建立层次景深。
+/// 展开时底层页面（首页/书库）后退缩放：1.0 → 0.94（Apple Music 叠卡景深）。
 double playerUnderlayScale(double progress) =>
-    1.0 - 0.032 * easeOutCubic(progress.clamp(0.0, 1.0));
+    1.0 - 0.06 * easeOutCubic(progress.clamp(0.0, 1.0));
 
 /// 展开时底层页面轻微压暗遮罩：0 → 0.16。
 double playerUnderlayDim(double progress) =>
@@ -249,14 +276,12 @@ double playerContainerCornerRadius(
 
 /// 交互拖动时的容器圆角（Apple Music 收起手感）。
 ///
-/// - `p == 0`：胶囊半高 [pillRadius]，与静止收起态逐像素一致；
-/// - `0 < p <= 0.5`：从胶囊半高平滑张开到 [kPlayerInteractiveScreenRadius]（屏幕圆角）；
-/// - `0.5 < p < 0.95`：维持屏幕圆角，拖动过程中四角始终柔和；
-/// - `0.95 <= p < 0.995`：最后 5% 收平到 0；
-/// - `p >= 0.995`：满屏静止态恒为 0（与 [playerContainerCornerRadius] 在终态一致）。
+/// **单调平滑**：胶囊半高 [pillRadius]（≈25dp）→ 0，全程不再先涨到 36 再在
+/// 最后 4.5% 突兀收平（旧曲线 `25 → 36 → 0` 在 p≈0.95 有一段断层）。
 ///
-/// 这样「拖动收起播放页第一像素」就立刻脱离胶囊直上屏幕圆角，告别生硬硬切；
-/// 同时满屏帧完全兼容既有的 `playerContainerCornerRadius` 断言。
+/// - `p == 0`：精确等于 [pillRadius]，与静止收起态逐像素一致；
+/// - `0 < p < 1`：`pillRadius × (1 − p²)`，二次缓收，四角一路柔和张平；
+/// - `p >= 1`：0，与 [playerContainerCornerRadius] 在终态一致。
 const double kPlayerInteractiveScreenRadius = 36.0;
 const double kPlayerInteractiveFlattenStart = 0.95;
 const double kPlayerInteractiveSettled = 0.995;
@@ -264,23 +289,8 @@ const double kPlayerInteractiveSettled = 0.995;
 double playerInteractiveCornerRadius(double pillRadius, double progress) {
   final p = progress.clamp(0.0, 1.0);
   if (p <= 0) return pillRadius;
-  if (p >= kPlayerInteractiveSettled) return 0;
-  if (p <= 0.5) {
-    return mix(
-      pillRadius,
-      kPlayerInteractiveScreenRadius,
-      easeOutCubic(p / 0.5),
-    );
-  }
-  if (p < kPlayerInteractiveFlattenStart) {
-    return kPlayerInteractiveScreenRadius;
-  }
-  return kPlayerInteractiveScreenRadius *
-      (1 -
-          easeOutCubic(
-            (p - kPlayerInteractiveFlattenStart) /
-                (kPlayerInteractiveSettled - kPlayerInteractiveFlattenStart),
-          ));
+  if (p >= 1) return 0;
+  return pillRadius * (1 - p * p);
 }
 
 /// 封面矩形（PlayerSheetMotion.kt:77-85）。
@@ -500,8 +510,14 @@ class PlayerSheetTransition extends StatelessWidget {
                     Rect.fromLTWH(0, 0, rect.width, rect.height),
                     radius,
                   ),
-                  child: Opacity(
-                    opacity: surface,
+                  child: _maybeFade(
+                    // 音乐模式（`childOwnsContentFade`）的页面**自己**负责内容
+                    // 淡入（歌词 / 标题 / 控制区都挂 playerContentAlpha），
+                    // 外层的 `Opacity(surface)` 只会把共享飞行封面一起做成
+                    // 半透明：p=0.02 时封面才 27% 不透明，起飞/落地明显闪一下。
+                    // 于是这一档**不套**外层 Opacity，让封面从 p=0 起 100%
+                    // 连续飞行；其余模式仍按 surface 淡入。
+                    opacity: childOwnsContentFade ? null : surface,
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
@@ -545,6 +561,15 @@ class PlayerSheetTransition extends StatelessWidget {
       },
     );
   }
+}
+
+/// [opacity] 为 null 时**原样返回** child（不建 RenderOpacity 图层）。
+///
+/// 音乐模式的展开容器靠它跳过整层 saveLayer：页面自己已经按
+/// `playerContentAlpha` 做了内容淡入，外层再叠一层只会把共享封面弄成半透明。
+Widget _maybeFade({required double? opacity, required Widget child}) {
+  if (opacity == null) return child;
+  return Opacity(opacity: opacity.clamp(0.0, 1.0), child: child);
 }
 
 class _PlayerViewportClipper extends CustomClipper<Path> {

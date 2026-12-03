@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FileProvider 的可见路径表。
+
+  只放出 cache 目录，且用 `<cache-path path=".">` 一条兜住全部：
+
+  - 应用内更新把安装包下到 `cacheDir/updates/*.apk`（见 MainActivity 的
+    `com.yg.gt_listen/app_update` 通道 `cacheDir` 分支）；
+  - Android 9 及以下的歌词海报分享把 PNG 直接写在 `cacheDir` 根上。
+
+  没有 files/external 条目：这两个目录里有账号密文与本地曲库索引，安装器
+  不需要、也不该看到。cache 里的东西本来就随时可删。
+-->
+<paths>
+    <cache-path name="cache" path="." />
+</paths>

@@ -14,6 +14,9 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32"/>
+    <!-- 应用内更新：下载完 APK 后拉起系统安装器（Android O+ 还要用户在系统
+         设置里为本应用打开「安装未知应用」，这一条只声明能力）。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
 
     <application
         android:label="GT Music"
@@ -80,6 +83,20 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/music_widget_info" />
         </receiver>
+
+        <!-- 应用内更新与旧版分享兜底共用的 FileProvider：
+             - 更新包落在 cacheDir/updates/*.apk，由它转成 content:// 交给系统安装器；
+             - Android 9 及以下的歌词海报分享也写 cacheDir 再走同一个 authority。
+             路径表见 res/xml/file_paths.xml（只放出 cache 目录，不外泄别的私有文件）。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

@@ -542,6 +542,72 @@ class PlayerService {
   MusicQuality? qualityFor(String rid) =>
       rid.isNotEmpty && currentQualityRid == rid ? currentQuality : null;
 
+  // ── 播放日志里的「人话」取值 ─────────────────────────────────────────────
+  //
+  // 日志是给用户看的（设置页「播放日志」整段复制给开发者之前，他自己先要
+  // 看得懂）。早先这里直接印内部 id：`起播 mekui.signed · 第5回`、
+  // `双轨交叉淡化 6s → b1` —— 用户既不知道 `mekui.signed` 是什么，也不知道
+  // `b1` 是哪本书。三个小函数只负责把内部坐标翻成平台名与曲名，不碰任何
+  // 播放逻辑。
+
+  /// 本轮采纳的链路名（`网易云·社区脚本` / `回声听书·签名口`）。
+  ///
+  /// 本地文件与已缓存的文件没有在线链路（此时 [_currentSourceId] 为 null），
+  /// 直接标明「本地 / 缓存」—— 用户看到这两个词就知道这次没走网络。
+  String _sourceLogLabel(Episode episode) {
+    final id = _currentSourceId;
+    if (id != null && id.isNotEmpty) {
+      for (final spec in sources.specs) {
+        if (spec.id == id) return spec.label;
+      }
+      return id;
+    }
+    if (LocalTrack.isLocalRid(episode.rid)) return '本地';
+    if (_playingCachedFile != null) return '缓存';
+    return '在线音源';
+  }
+
+  /// 日志里的曲目：音乐写「歌名 (档位)」，有声书写「第N回 回目名」。
+  ///
+  /// 例：`晴天 (无损)` / `第5回 大帅府岳飞献艺`。音乐书的书名装的就是歌名
+  /// （见 music_feed.dart 的 `toRemote`），所以取书名不会把歌手当成曲名。
+  String _startLogTitle(BookAudio? book, Episode episode) {
+    final music =
+        MusicPlatform.fromRid(episode.rid) != null ||
+        (isMusic?.call() ?? false);
+    final bookTitle = book?.title ?? '';
+    if (music) {
+      final title = bookTitle.isNotEmpty ? bookTitle : episode.notifyTitle;
+      final quality = currentQualityRid == episode.rid ? currentQuality : null;
+      return quality == null ? title : '$title (${quality.label})';
+    }
+    final head = '第${episode.shownIndex}回';
+    final title = episode.cleanTitle(bookTitle);
+    return title.isEmpty ? head : '$head $title';
+  }
+
+  /// 队列条目的人话名字（交叉淡化的目标曲目）。
+  ///
+  /// 有声书带上书名：只写「第2回」时，用户看不出淡入的是哪一本。
+  String _queueItemLogTitle(QueueItem item) {
+    final book = state.book(item.bookId);
+    final episode = state.episode(item.bookId, item.epIndex);
+    final bookTitle = book?.title ?? '';
+    if (episode == null) {
+      return bookTitle.isNotEmpty ? bookTitle : '未知曲目';
+    }
+    final music =
+        MusicPlatform.fromRid(episode.rid) != null ||
+        (isMusic?.call() ?? false);
+    if (music) {
+      return bookTitle.isNotEmpty ? bookTitle : episode.notifyTitle;
+    }
+    final head = '第${episode.shownIndex}回';
+    final title = episode.cleanTitle(bookTitle);
+    final track = title.isEmpty ? head : '$head $title';
+    return bookTitle.isEmpty ? track : '$bookTitle · $track';
+  }
+
   Duration _loadResumeHint = Duration.zero;
 
   /// 记录异步加载过程中的播放意图；若在加载期间被用户手动暂停，加载完成后不得强制起播。
@@ -2570,7 +2636,9 @@ class PlayerService {
 
       isLoading = false;
       state.markPlaying(true);
-      state.logEvent('起播 ${_currentSourceId ?? '?'} · 第${state.epIndex}回');
+      state.logEvent(
+        '起播 ${_sourceLogLabel(ep)} · ${_startLogTitle(notifyBook, ep)}',
+      );
       _armStartFallback(gen: gen);
       // 装载成功＝这一轮故障告一段落，重试额度还回去。
       _glitchRetries = 0;
@@ -3217,7 +3285,10 @@ class PlayerService {
       },
       onCancel: abort,
     );
-    state.logEvent('双轨交叉淡化 ${seconds}s → ${t.bookId}');
+    // 日志里写目标曲名 / 书名，而不是内部 bookId：`→ b1` 对用户毫无意义。
+    state.logEvent(
+      '双轨交叉淡化 ${seconds}s → ${_queueItemLogTitle(t)}',
+    );
     // 在真正的交接收尾之前就把引用摘掉：[_finishCrossfadeHandoff] 失败回落
     // [_loadInternal] 时会再走一次清理，绝不能让同一个 completer 被 complete 两次。
     final handedOff = await handoff.future;

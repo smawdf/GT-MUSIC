@@ -478,6 +478,26 @@ class MainActivity : AudioServiceActivity() {
                     unregisterAudioDeviceCallback()
                 }
             })
+        // 应用内更新：下载目录、安装未知应用授权、拉起系统安装器、打开浏览器。
+        // 每条都只在用户主动点「检查更新 / 下载并安装」之后发生，失败以字符串
+        // 回给 Dart 侧展示，绝不让 Activity 崩掉。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_UPDATE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    // Dart 侧的下载落地目录：cacheDir/updates（FileProvider 的
+                    // <cache-path> 已经覆盖它的全部内容）。
+                    "cacheDir" -> result.success(updatesDir().absolutePath)
+                    // Android 8.0 起「安装未知应用」是按应用授权的开关。
+                    "canInstallPackages" -> result.success(canInstallPackages())
+                    "openInstallPermissionSettings" ->
+                        result.success(openInstallPermissionSettings())
+                    "installApk" ->
+                        result.success(installApk(call.argument<String>("path") ?: ""))
+                    "openUrl" ->
+                        result.success(openUrl(call.argument<String>("url") ?: ""))
+                    else -> result.notImplemented()
+                }
+            }
         // 歌词海报系统分享：把 PNG 写进 MediaStore.Pictures/GTListen 拿到 content://
         // URI 再起 ACTION_SEND chooser。整条链路吞掉所有异常，失败只返回 false，
         // Dart 侧据此回落到「写临时目录 + toast」，绝不把 App 带崩。
@@ -493,6 +513,97 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    // ── 应用内更新（GitHub Releases → APK → 系统安装器）────────────────────
+
+    /// 更新包的落地目录：`cacheDir/updates`。
+    ///
+    /// 放在 cache 而不是 files 有两个理由：系统在空间紧张时会自己回收，
+    /// 不会把旧安装包永久堆在用户机器上；同时它正好落在 [file_paths.xml]
+    /// 声明的 `<cache-path path=".">` 里，FileProvider 不必额外开目录。
+    private fun updatesDir(): java.io.File =
+        java.io.File(cacheDir, "updates").apply { mkdirs() }
+
+    /// 当前是否允许本应用拉起安装器。Android 8.0 以下没有这道开关。
+    private fun canInstallPackages(): Boolean = try {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            packageManager.canRequestPackageInstalls()
+    } catch (e: Exception) {
+        // 极少数 ROM 不实现这个 API：按「可以装」处理，交给安装器自己判断。
+        true
+    }
+
+    /// 打开「安装未知应用」的系统授权页，并直接定位到本应用。
+    private fun openInstallPermissionSettings(): Boolean = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                    .setData(AndroidUri.parse("package:$packageName"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            true
+        } else {
+            // 老系统没有这条设置页，等于已经授权。
+            true
+        }
+    } catch (e: Exception) {
+        // 个别 ROM 砍掉了这个入口：退回本应用的系统详情页，用户还能自己找。
+        try {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(AndroidUri.parse("package:$packageName"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            true
+        } catch (e2: Exception) {
+            false
+        }
+    }
+
+    /// 拉起系统安装器。返回 `"ok"` / `"need_permission"`，其余是给用户看的失败说明。
+    ///
+    /// 为什么必须先查 [canInstallPackages]：Android 8.0 起直接 startActivity 会
+    /// 抛 ActivityNotFoundException（部分 ROM 报 SecurityException），用户只看到
+    /// 「安装失败」却不知道要去开一开关。提前返回 need_permission，Dart 侧就能
+    /// 弹一句「去授权」并一键跳到系统设置。
+    private fun installApk(path: String): String {
+        if (path.isEmpty()) return "安装包路径为空"
+        val file = java.io.File(path)
+        if (!file.exists() || !file.isFile) return "安装包不存在，请重新下载"
+        if (!canInstallPackages()) return "need_permission"
+        return try {
+            // authority 必须与 AndroidManifest 里的 ${applicationId}.fileprovider 一致。
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                this, "$packageName.fileprovider", file
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_ACTIVITY_NEW_TASK
+                )
+            }
+            startActivity(intent)
+            "ok"
+        } catch (e: Exception) {
+            "打开安装器失败：${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    /// 用系统浏览器打开链接（更新日志 / 浏览器下载兜底）。返回是否真的拉起。
+    private fun openUrl(url: String): Boolean = try {
+        if (url.isEmpty()) {
+            false
+        } else {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, AndroidUri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            true
+        }
+    } catch (e: Exception) {
+        false
     }
 
     /// 把 PNG 字节存进相册并唤起系统分享面板。任何一步失败都返回 false。
@@ -955,6 +1066,7 @@ class MainActivity : AudioServiceActivity() {
         const val AUDIO_OUTPUT_CHANNEL = "com.yg.gt_listen/audio_output"
         const val AUDIO_OUTPUT_EVENTS_CHANNEL = "com.yg.gt_listen/audio_output_events"
         const val SHARE_CHANNEL = "com.yg.gt_listen/share"
+        const val APP_UPDATE_CHANNEL = "com.yg.gt_listen/app_update"
 
         // AudioManager 里没有公开的常量可引用（VOLUME_CHANGED_ACTION 一直是
         // 平台内部字符串），所以照系统源码写死。

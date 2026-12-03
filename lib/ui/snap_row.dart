@@ -153,7 +153,10 @@ class _SnapRowState extends State<SnapRow> {
         physics: SnapScrollPhysics(step: widget.step, parent: widget.physics),
         itemCount: widget.itemCount,
         separatorBuilder: (_, _) => SizedBox(width: widget.spacing),
-        itemBuilder: widget.itemBuilder,
+        // 每张卡独立成一层重绘边界：横向滑动只移动已缓存的图层，
+        // 不会因为相邻卡的封面/倒影变化把整行一起重栅格化。
+        itemBuilder: (BuildContext context, int index) =>
+            RepaintBoundary(child: widget.itemBuilder(context, index)),
       ),
     );
   }

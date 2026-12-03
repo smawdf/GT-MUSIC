@@ -111,6 +111,16 @@ class IosTopBar extends StatelessWidget {
   /// 标题开始淡入的进度；0.35 之前一律透明。
   static const double _titleFrom = 0.35;
 
+  /// 顶栏毛玻璃的**固定**滤镜。
+  ///
+  /// 过去每滚 1px 就新建一条 `ImageFilter.blur(sigmaX: 18 * p, …)`：sigma 每帧
+  /// 都是新值，Impeller 只能每帧重建整条模糊管线，滚动时逐像素重算。改成
+  /// 一条静态滤镜 + 外层 [Opacity] 渐显，管线只建一次、零抖动。
+  static final ui.ImageFilter _blur18 = ui.ImageFilter.blur(
+    sigmaX: 18,
+    sigmaY: 18,
+  );
+
   @override
   Widget build(BuildContext context) {
     final isDark = dark ?? iosIsDark(context);
@@ -126,12 +136,15 @@ class IosTopBar extends StatelessWidget {
         : 0.0;
 
     // 静止态不建 BackdropFilter（零离屏开销）；滚起来才是真毛玻璃。
+    //
+    // 滤镜常量固定为 18，渐显全部交给外层 [Opacity] —— 原来 sigma 跟着 p
+    // 每帧变，等于每滚 1px 重新分配/重建一次模糊管线（Issue #2 的滚动杀手）。
     Widget background = ColoredBox(color: canvas.withValues(alpha: tint));
-    if (p > 0.02) {
+    if (p > 0.005) {
       background = ClipRect(
-        child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: 18 * p, sigmaY: 18 * p),
-          child: background,
+        child: Opacity(
+          opacity: p,
+          child: BackdropFilter(filter: _blur18, child: background),
         ),
       );
     }

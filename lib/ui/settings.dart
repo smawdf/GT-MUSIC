@@ -12,12 +12,14 @@ import 'ios/subpage_stack.dart';
 import '../account/account_store.dart';
 import '../audio_crossfade.dart';
 import '../app_info.dart';
+import '../app_update.dart';
 import '../audio_cache.dart';
 import '../audio_output.dart';
 import '../core/lyric_style.dart';
 import '../core/liquid_theme_reveal.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/player_log_formatter.dart';
 import '../app_mode.dart';
 import '../audio_eq.dart';
 import '../core/settings_backup.dart';
@@ -56,6 +58,7 @@ import 'source_priority_page.dart';
 import 'source_rules_page.dart';
 import 'subsonic_page.dart';
 import 'toast.dart';
+import 'update_sheet.dart';
 
 /// 播放模式四档，顺序与 player.dart 的 mode 字符串一一对应。
 const List<String> _kPlayModes = ['all', 'one', 'shuffle', 'off'];
@@ -132,6 +135,10 @@ class SettingsView extends StatefulWidget {
   /// 下载队列（听书整本 + 音乐「下载全部」）。null 时下载页只显示缓存统计。
   final DownloadManager? downloads;
 
+  /// 检查更新 / 下载安装 / 更新日志的服务入口。默认自己 new 一个（真实网络 +
+  /// 原生通道）；测试可注入假实现，免得在 widget 测试里等真实网络。
+  final AppUpdateService? appUpdateService;
+
   const SettingsView({
     super.key,
     required this.state,
@@ -145,6 +152,7 @@ class SettingsView extends StatefulWidget {
     this.loadLyricUsage,
     this.lxHub,
     this.downloads,
+    this.appUpdateService,
   });
 
   @override
@@ -231,6 +239,17 @@ class SettingsViewState extends State<SettingsView> {
 
   /// 主题模式切换行锚点：液体切换以按钮底部中心作为流出起点。
   final GlobalKey _themeRowKey = GlobalKey();
+
+  /// 检查更新的服务。只在「服务与支持 → 检查更新 / 更新日志」里用到，
+  /// 所以懒建：绝大多数用户从进设置到退出都不会碰它。
+  AppUpdateService? _updateService;
+
+  /// 上一次检查的结果。不为 null 且 [AppUpdateCheck.hasUpdate] 时，
+  /// 「检查更新」那一行右侧亮起「发现新版」。
+  AppUpdateCheck? _updateCheck;
+
+  /// 正在检查：连点两次不该打两遍 GitHub 接口。
+  bool _checkingUpdate = false;
 
   /// 每个平台音质那一行的锚点：档位菜单要贴着它弹。
   ///
@@ -703,6 +722,54 @@ class SettingsViewState extends State<SettingsView> {
     showToast('诊断信息已复制');
   }
 
+  /// 更新服务的懒建入口。
+  ///
+  /// 放在 getter 里而不是 initState：设置页是全 App 最常打开的一页，
+  /// 而「检查更新」可能一整年都没人点 —— 不该为它提前建一份 HttpClient。
+  AppUpdateService get _updates =>
+      _updateService ??= widget.appUpdateService ?? AppUpdateService();
+
+  /// 「检查更新」：拉一次 GitHub Releases，弹出检查结果表。
+  ///
+  /// 一次请求同时服务两件事（需求如此）：检查最新正式版 + 更新日志时间线。
+  /// 结果留一份在 [_updateCheck]，行尾据此亮「发现新版」；下次进来不用重查
+  /// 也能看见上一次的结论。
+  Future<void> _checkForUpdate() async {
+    if (_checkingUpdate) return;
+    HapticFeedback.selectionClick();
+    setState(() => _checkingUpdate = true);
+    AppUpdateCheck? check;
+    Object? failure;
+    try {
+      check = await _updates.checkForUpdate();
+    } catch (e) {
+      failure = e;
+    }
+    if (!mounted) return;
+    setState(() {
+      _checkingUpdate = false;
+      _updateCheck = check;
+    });
+    if (failure != null) {
+      final reason = switch (failure) {
+        AppUpdateException e => e.message,
+        TimeoutException _ => '请求超时',
+        _ => '网络不可用',
+      };
+      showToast('检查更新失败：$reason');
+      return;
+    }
+    // 已是最新时也弹：需求要的是「明确提示当前已是最新版本」，点完没反应
+    // 会让人以为按钮坏了。
+    await showAppUpdateSheet(context, service: _updates, initialCheck: check);
+  }
+
+  /// 「更新日志」：GitHub Releases 时间线。
+  Future<void> _openChangelog() async {
+    HapticFeedback.selectionClick();
+    await showChangelogSheet(context, service: _updates);
+  }
+
   int get _sleepMinutes => widget.state.sleepMinutes;
 
   /// 有没有任何歌词偏移可清：全局偏移，或正在听的那一首的按曲校正。
@@ -821,20 +888,25 @@ class SettingsViewState extends State<SettingsView> {
       // 状态文字会把标题挤成两行，行高一变整段都歪。
       subtitle: subtitle,
       onTap: onTap,
+      // 没有状态可报时只留一枚披露箭头：以前这里固定塞一个空 Text +
+      // 2dp 间隔，行尾就空出一小段「什么都没写」的缝，看着像内容没加载完。
+      // 智能换源那一行正是这种「点进去改，回来不用报值」的入口。
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 150),
-            child: Text(
-              value,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: MeiloType.body(letterSpacing)
-                  .copyWith(color: valueColor ?? MeiloSkin.sub(isDark)),
+          if (value.isNotEmpty) ...[
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 150),
+              child: Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: MeiloType.body(letterSpacing)
+                    .copyWith(color: valueColor ?? MeiloSkin.sub(isDark)),
+              ),
             ),
-          ),
-          const SizedBox(width: 2),
+            const SizedBox(width: 2),
+          ],
           Icon(AppIcons.chevronRight, size: 18, color: MeiloSkin.faint(isDark)),
         ],
       ),
@@ -917,7 +989,11 @@ class SettingsViewState extends State<SettingsView> {
         value: '共 ${log.length} 条',
         onTap: () {
           HapticFeedback.selectionClick();
-          _openPlayerLogSheet(context, log);
+          _openPlayerLogSheet(
+            context,
+            log,
+            onClear: widget.state.clearEventLog,
+          );
         },
       );
     }
@@ -1157,16 +1233,19 @@ class SettingsViewState extends State<SettingsView> {
       onTap: () => _openDeep(_DeepPage.sourcePriority),
     );
 
-    /// 智能换源入口：音源页第一行。行尾直接报当前配置摘要（降级方式 + 策略
-    /// 顺序），不用点进去才知道它现在怎么走。
+    /// 智能换源入口：音源页第一行。
+    ///
+    /// 行尾**不再**报配置摘要（`母带失败自动降级 · 跨脚本 / 跨平台` 这类
+    /// 绿色文字）。理由：那是一句「怎么走」的规则说明，不是当前状态 ——
+    /// 它几乎永远不变，却把行尾挤满、还用强调色假装有东西正在生效。真正要
+    /// 改的人在副标题里已经读到一句同样的概述，点进去就是完整面板；
+    /// 行尾留一枚披露箭头反而更像 iOS 的设置项。
     Widget smartFailoverRow() {
-      final cfg = widget.state.smartFailover;
       return actionTile(
         icon: AppIcons.swapVert,
         title: '智能换源',
         subtitle: '母带失败自动降级 · 跨脚本 / 跨平台',
-        value: cfg.summary(),
-        valueColor: cfg.enabled ? accent : null,
+        value: '',
         onTap: () => showSmartFailoverSheet(
           context: context,
           state: widget.state,
@@ -1759,6 +1838,28 @@ class SettingsViewState extends State<SettingsView> {
     /// 这类静态事实）。
     Widget supportPage() => list([
       infoTile(icon: AppIcons.version, title: '版本', value: kAppVersionLabel),
+      // 检查更新：一次 GitHub Releases 请求同时服务「有没有新版」与下面的
+      // 「更新日志」。检查到新版时行尾亮「发现新版」——不是弹窗消失后就
+      // 没了下文的那种「检查更新」。
+      actionTile(
+        icon: AppIcons.refresh,
+        title: '检查更新',
+        subtitle: '从 GitHub 获取最新正式版',
+        value: _checkingUpdate
+            ? '检查中…'
+            : (_updateCheck?.hasUpdate == true ? '发现新版' : ''),
+        valueColor: _updateCheck?.hasUpdate == true ? accent : null,
+        onTap: _checkForUpdate,
+      ),
+      // 更新日志：与「检查更新」共用同一份缓存（点完检查再点日志不会多打
+      // 一次接口），副标只交代它是什么。
+      actionTile(
+        icon: AppIcons.listArticle,
+        title: '更新日志',
+        subtitle: '查看 GitHub 历史版本记录',
+        value: '',
+        onTap: _openChangelog,
+      ),
       infoTile(
         icon: AppIcons.books,
         title: '曲库',
@@ -2107,9 +2208,29 @@ class _SettingsLayerPageState extends State<_SettingsLayerPage> {
     // 只认 depth 0 的竖直滚动：子页里的多行输入框、横向色板也会冒泡同类
     // 通知，不能让它们劫持顶栏。
     if (notification.depth == 0 && notification.metrics.axis == Axis.vertical) {
-      _offset.value = notification.metrics.pixels;
+      _setOffset(notification.metrics.pixels);
     }
     return false;
+  }
+
+  /// 顶栏只用得到 0–36dp 这一段：大标题在 36dp 处已经完全淡出，吸顶栏在
+  /// 36dp 处已经完全显形。
+  ///
+  /// 早先这里原样写入 `pixels`，滚过 36dp 之后每滚一个像素都会写一次
+  /// ValueNotifier —— 大标题的 _Opacity_ 与吸顶栏的 _BackdropFilter_ 跟着
+  /// 每帧重建（毛玻璃要重新取景、重新模糊），设置页往下翻两屏就开始掉帧。
+  /// 限幅之后 36dp 以下不再产生任何通知；同时用 0.5dp 的阈值把亚像素抖动
+  /// 也挡掉（Bouncing 回弹时 pixels 会连续微动）。
+  void _setOffset(double pixels) {
+    final next = pixels.clamp(0.0, 36.0);
+    final previous = _offset.value;
+    if (next == previous) return;
+    // 到达两端必须写：0 是「完全透明」、36 是「完全显形」，差一点点就会
+    // 停在 0.3% 的余量上，顶栏看着像没关干净。
+    final atEdge = next <= 0.0 || next >= 36.0;
+    if (atEdge || (next - previous).abs() >= 0.5) {
+      _offset.value = next;
+    }
   }
 
   @override
@@ -2133,7 +2254,7 @@ class _SettingsLayerPageState extends State<_SettingsLayerPage> {
           onNotification: (notification) {
             if (notification.depth == 0 &&
                 notification.metrics.axis == Axis.vertical) {
-              _offset.value = notification.metrics.pixels;
+              _setOffset(notification.metrics.pixels);
             }
             return false;
           },
@@ -2434,15 +2555,72 @@ class _GroupHeaderContent extends StatelessWidget {
 /// 走全 App 统一的 [showIosModalSheet] + [IosSheetPlate]：早先这里直接调
 /// `showModalBottomSheet` 并自带一块 `MeiloSkin.elevated` 实底，拉起时是一
 /// 块不透明方块从底部升起（没有毛玻璃、圆角与描边也和别的抽屉对不上）。
-Future<void> _openPlayerLogSheet(BuildContext context, List<String> log) async {
+///
+/// 内容一律先过 [PlayerLogFormatter]：
+/// - 最新一条排在最上面（出问题的人先看最后发生了什么）；
+/// - 每条前面一枚分类胶囊（播放 / 换源 / 音质 / 自愈 / 控制 / 异常）；
+/// - 通俗说明之外还能展开「原文」看技术细节 —— 两种读者各取所需。
+Future<void> _openPlayerLogSheet(
+  BuildContext context,
+  List<String> log, {
+  Future<void> Function()? onClear,
+}) async {
   final dark = Theme.of(context).brightness == Brightness.dark;
-  final tracking =
-      SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking;
   await showIosModalSheet<void>(
     context: context,
-    builder: (context) => ConstrainedBox(
+    builder: (context) => _PlayerLogSheet(
+      log: log,
+      dark: dark,
+      onClear: onClear,
+    ),
+  );
+}
+
+class _PlayerLogSheet extends StatefulWidget {
+  const _PlayerLogSheet({
+    required this.log,
+    required this.dark,
+    this.onClear,
+  });
+
+  final List<String> log;
+  final bool dark;
+  final Future<void> Function()? onClear;
+
+  @override
+  State<_PlayerLogSheet> createState() => _PlayerLogSheetState();
+}
+
+class _PlayerLogSheetState extends State<_PlayerLogSheet> {
+  /// 本地副本：清空之后列表要当场变空，而不是等设置页那一层重建。
+  late List<FormattedPlayerLog> _entries = _format(widget.log);
+
+  static List<FormattedPlayerLog> _format(List<String> log) => log
+      .map(FormattedPlayerLog.parse)
+      .toList(growable: false)
+      .reversed
+      .toList(growable: false);
+
+  Future<void> _clear() async {
+    final onClear = widget.onClear;
+    if (onClear == null) return;
+    HapticFeedback.selectionClick();
+    await onClear();
+    if (!mounted) return;
+    setState(() => _entries = const <FormattedPlayerLog>[]);
+    showToast('播放日志已清空');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = widget.dark;
+    final tracking =
+        SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking;
+    final accent = iosAccent(context);
+
+    return ConstrainedBox(
       constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.62,
+        maxHeight: MediaQuery.sizeOf(context).height * 0.68,
       ),
       child: IosSheetPlate(
         dark: dark,
@@ -2456,19 +2634,43 @@ Future<void> _openPlayerLogSheet(BuildContext context, List<String> log) async {
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     Expanded(
-                      child: Text(
-                        '播放日志',
-                        style: MeiloType.headline(tracking)
-                            .copyWith(color: MeiloSkin.text(dark)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '播放日志',
+                            style: MeiloType.headline(tracking)
+                                .copyWith(color: MeiloSkin.text(dark)),
+                          ),
+                          Text(
+                            _entries.isEmpty
+                                ? '暂无记录'
+                                : '共 ${_entries.length} 条 · 最新在上',
+                            style: MeiloType.caption1(tracking)
+                                .copyWith(color: MeiloSkin.sub(dark)),
+                          ),
+                        ],
                       ),
                     ),
+                    if (_entries.isNotEmpty)
+                      IosRowAction(
+                        label: '清空',
+                        color: MeiloSkin.destructive(dark),
+                        onTap: _clear,
+                      ),
                     IosRowAction(
                       label: '复制',
-                      color: iosAccent(context),
+                      color: accent,
                       onTap: () {
-                        Clipboard.setData(ClipboardData(text: log.join('\n')));
+                        final text = _entries
+                            .map((e) => e.raw)
+                            .toList(growable: false)
+                            .reversed
+                            .join('\n');
+                        Clipboard.setData(ClipboardData(text: text));
                         showToast('播放日志已复制');
                       },
                     ),
@@ -2476,26 +2678,178 @@ Future<void> _openPlayerLogSheet(BuildContext context, List<String> log) async {
                 ),
               ),
               Flexible(
-                child: ListView.builder(
-                  physics: const BouncingScrollPhysics(
-                    parent: AlwaysScrollableScrollPhysics(),
-                  ),
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-                  itemCount: log.length,
-                  itemBuilder: (context, i) => Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Text(
-                      log[i],
-                      style: MeiloType.footnote(tracking)
-                          .copyWith(height: 1.5, color: MeiloSkin.sub(dark)),
-                    ),
-                  ),
-                ),
+                child: _entries.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+                        child: Text(
+                          '播放、换源、音质与自愈事件会记在这里，出问题时可以整段复制给开发者。',
+                          style: MeiloType.footnote(tracking).copyWith(
+                            height: 1.5,
+                            color: MeiloSkin.sub(dark),
+                          ),
+                        ),
+                      )
+                    : ListView.builder(
+                        physics: const BouncingScrollPhysics(
+                          parent: AlwaysScrollableScrollPhysics(),
+                        ),
+                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                        itemCount: _entries.length,
+                        itemBuilder: (context, i) => _PlayerLogRow(
+                          key: ValueKey<String>(
+                            '${_entries[i].time}-${_entries[i].raw.hashCode}-$i',
+                          ),
+                          entry: _entries[i],
+                          dark: dark,
+                          tracking: tracking,
+                        ),
+                      ),
               ),
             ],
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
+}
+
+/// 一条日志：分类胶囊 + 等宽时间 + 通俗说明 + 可折叠「原文」。
+class _PlayerLogRow extends StatefulWidget {
+  const _PlayerLogRow({
+    super.key,
+    required this.entry,
+    required this.dark,
+    required this.tracking,
+  });
+
+  final FormattedPlayerLog entry;
+  final bool dark;
+  final double tracking;
+
+  @override
+  State<_PlayerLogRow> createState() => _PlayerLogRowState();
+}
+
+class _PlayerLogRowState extends State<_PlayerLogRow> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final entry = widget.entry;
+    final dark = widget.dark;
+    final tracking = widget.tracking;
+    final category = entry.category;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          // 分类胶囊：图标 + 两个字，颜色来自 PlayerLogCategory（语义色，
+          // 明暗两套主题共用一份）。
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            decoration: BoxDecoration(
+              color: category.color.withValues(alpha: dark ? 0.22 : 0.12),
+              borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(category.icon, size: 11, color: category.color),
+                const SizedBox(width: 3),
+                Text(
+                  category.label,
+                  style: MeiloType.caption2(tracking).copyWith(
+                    color: category.color,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    if (entry.time.isNotEmpty) ...<Widget>[
+                      Text(
+                        entry.time,
+                        style: MeiloType.withTabular(
+                          MeiloType.caption1(tracking),
+                        ).copyWith(
+                          color: MeiloSkin.faint(dark),
+                          fontFamily: 'monospace',
+                          fontFamilyFallback: const <String>[
+                            'Roboto Mono',
+                            'Menlo',
+                            'Courier New',
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text(
+                        entry.summary,
+                        style: MeiloType.footnote(tracking).copyWith(
+                          height: 1.45,
+                          color: MeiloSkin.text(dark),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (entry.hasDetail)
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _open = !_open);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        _open ? '收起原文' : '原文',
+                        style: MeiloType.caption1(tracking).copyWith(
+                          color: iosAccent(context),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (_open && entry.hasDetail)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                      decoration: BoxDecoration(
+                        color: MeiloSkin.fill(dark),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        entry.rawDetail!,
+                        style: MeiloType.caption1(tracking).copyWith(
+                          height: 1.45,
+                          fontFamily: 'monospace',
+                          fontFamilyFallback: const <String>[
+                            'Roboto Mono',
+                            'Menlo',
+                            'Courier New',
+                          ],
+                          color: MeiloSkin.sub(dark),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

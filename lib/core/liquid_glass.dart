@@ -348,7 +348,7 @@ const Color kNavGlassDarkTint = Color(0x1FFFFFFF);
 const LiquidGlassSettings kNavGlassLight = LiquidGlassSettings(
   glassColor: kNavGlassLightTint,
   saturation: 2.1,
-  blur: 0.6,
+  blur: 0.0,
   blurWeight: 0.8,
   frost: 14,
   frostOpacity: 0.64,
@@ -378,7 +378,7 @@ const LiquidGlassSettings kNavGlassLight = LiquidGlassSettings(
 const LiquidGlassSettings kNavGlassDark = LiquidGlassSettings(
   glassColor: kNavGlassDarkTint,
   saturation: 1.4,
-  blur: 0.6,
+  blur: 0.0,
   blurWeight: 2.5,
   frost: 14,
   frostOpacity: 0.74,

@@ -404,13 +404,15 @@ void main() {
       );
       expect(spacer.height, bottomInset.bottom + 76 + 14 + 24);
 
-      // 顶栏收藏圆背后有一层 14 半径的毛玻璃（Positioned 顶栏一直在树上）。
+      // 顶栏转实色后，收藏圆不再各自叠一层 14 半径的嵌套 BackdropFilter
+      // （Issue #2：滚动时每帧多开一次离屏管线）。顶栏的毛玻璃由外层
+      // IosTopBar 统一提供。
       final favorite = find.byKey(const ValueKey('artist-favorite'));
       final backdrop = find.descendant(
         of: favorite,
         matching: find.byType(BackdropFilter),
       );
-      expect(backdrop, findsOneWidget);
+      expect(backdrop, findsNothing);
     });
   });
 

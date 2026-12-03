@@ -654,7 +654,10 @@ class _CoverArtState extends State<CoverArt> {
       height: widget.expand ? null : widget.size,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(widget.radius),
-        boxShadow: widget.expand
+        // 列表里的小缩略图（≤64dp）**不画投影**：每行一颗高斯阴影就是一份
+        // 离屏模糊，几十行同时滚动时光栅线程直接被拖死，而且 44dp 的小图上
+        // 根本看不出这层阴影。大封面（播放页 / 详情页）保留投影撑层次。
+        boxShadow: widget.expand || widget.size <= 64
             ? const []
             : [
                 BoxShadow(
@@ -1337,7 +1340,7 @@ class MiniPlayerCapsule extends StatelessWidget {
       ],
     );
     final sp = sheetProgress;
-    return _MiniStrip(
+    final strip = _MiniStrip(
       key: const ValueKey<String>('mini-strip'),
       dark: isDark,
       settings: settings,
@@ -1367,6 +1370,19 @@ class MiniPlayerCapsule extends StatelessWidget {
           ),
         ],
       ),
+    );
+    if (sp == null) return strip;
+    // 展开起步阶段把**整条**胶囊（含白色玻璃壳）一起柔和淡出：只淡内部
+    // 文字时，白色玻璃壳与迷你文字会一直留到 p=0.8，与长出来的播放页形成
+    // 双层重影。整条壳在 0 → 0.16 淡净，与 Apple Music 的退场节奏一致。
+    return ValueListenableBuilder<double>(
+      valueListenable: sp,
+      child: strip,
+      builder: (context, p, child) {
+        final alpha = playerMiniShellAlpha(p);
+        if (alpha >= 0.999) return child!;
+        return Opacity(opacity: alpha, child: child);
+      },
     );
   }
 }

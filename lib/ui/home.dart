@@ -271,12 +271,14 @@ class _HomeViewState extends State<HomeView> {
     _feed = HomeFeed.cached;
     // 书单不在这儿拉：默认模式是音乐，一进 App 就去请求书目是白跑一趟网络。
     // 什么时候拉由 didChangeDependencies 按当前模式决定。
-    widget.state.addListener(_syncSourcesFromState);
+    // 只听结构性变更（切歌 / 改设置 / 来源列表变化），不再订阅每 200ms
+    // 滴答一次的原始 state：进度 tick 不该把整页重排 + 补拉一遍。
+    widget.state.structuralChanges.addListener(_syncSourcesFromState);
   }
 
   @override
   void dispose() {
-    widget.state.removeListener(_syncSourcesFromState);
+    widget.state.structuralChanges.removeListener(_syncSourcesFromState);
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     _collapse.dispose();
@@ -2153,15 +2155,18 @@ class _RecommendCard extends StatelessWidget {
       color: Colors.white,
     );
 
-    return Semantics(
-      container: true,
-      excludeSemantics: true,
-      button: true,
-      label: <String>[
-        book.title,
-        desc,
-      ].where((part) => part.isNotEmpty).join(','),
-      child: _HomePressableCard(
+    // 重卡片独立成一层重绘边界：横向行滚动时只移动已缓存的图层，
+    // 不带着封面/倒影/压暗带一起重栅格化。
+    return RepaintBoundary(
+      child: Semantics(
+        container: true,
+        excludeSemantics: true,
+        button: true,
+        label: <String>[
+          book.title,
+          desc,
+        ].where((part) => part.isNotEmpty).join(','),
+        child: _HomePressableCard(
         onTap: onTap,
         onLongPress: onLongPress,
         child: SizedBox(
@@ -2262,6 +2267,7 @@ class _RecommendCard extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -2625,10 +2631,15 @@ class _TopPicksCard extends StatelessWidget {
     // 倒影层直接顶到封面下沿：62 = 286 − 224。若按 60 的反射带铺，封面
     // （224）与倒影（226 起）之间会空出 2dp，底色从那条缝里透出来。
     const double reflectHeight = _kTopPicksHeight - _kTopPicksWidth;
-    return Semantics(
-      button: true,
-      label: <String>[playlist.name, desc].where((s) => s.isNotEmpty).join('，'),
-      child: _HomePressableCard(
+    // 同 _RecommendCard：重卡片独立成一层重绘边界。
+    return RepaintBoundary(
+      child: Semantics(
+        button: true,
+        label: <String>[
+          playlist.name,
+          desc,
+        ].where((s) => s.isNotEmpty).join('，'),
+        child: _HomePressableCard(
         onTap: onTap,
         onLongPress: onLongPress,
         child: SizedBox(
@@ -2769,6 +2780,7 @@ class _TopPicksCard extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }
