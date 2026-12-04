@@ -700,7 +700,9 @@ class _MeshPainter extends CustomPainter {
       ..setFloat(1, size.height)
       ..setFloat(2, time.value)
       ..setFloat(3, brightness)
-      ..setImageSampler(0, image);
+      // 必须显式开双线性：setImageSampler 默认 FilterQuality.none（最近邻），
+      // 32×32 色浆放大到整屏就是一格格马赛克。
+      ..setImageSampler(0, image, filterQuality: ui.FilterQuality.low);
     return shader;
   }
 
