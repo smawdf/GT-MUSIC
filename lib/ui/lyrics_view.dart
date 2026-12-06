@@ -2,6 +2,7 @@ import 'dart:async' show Timer;
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/scheduler.dart';
@@ -195,7 +196,9 @@ class LyricsPane extends StatefulWidget {
     this.controlsTop,
     this.onSeek,
     this.onLine,
+    this.onActiveIndexChanged,
     this.onLinesLoaded,
+    this.positionListenable,
     this.controller,
     this.simplified = true,
     this.visible = true,
@@ -204,6 +207,13 @@ class LyricsPane extends StatefulWidget {
 
   /// 全局共享的歌词控制器。传了它就不再自己取词，见类注释。
   final ActiveLyricController? controller;
+
+  /// 实时播放进度源（如 `AppState.positionListenable`）。
+  ///
+  /// 宿主只在结构变化时重建本组件，[position] 会在 200ms 播放期间保持旧值；
+  /// 传入实时源后，间奏呼吸点进度、前后台恢复重同步与无控制器模式均读真值，
+  /// 既不倒退也无需整页重建。
+  final ValueListenable<Duration>? positionListenable;
 
   /// 繁体歌词自动转简体（只在没有 [controller] 的老链路里生效；
   /// 有控制器时繁简由控制器的 `simplified` 决定）。
@@ -289,6 +299,9 @@ class LyricsPane extends StatefulWidget {
   /// 和点击时刻一减，就得到这一首该平移多少（见 `AppState.alignLyricToCursor`）。
   /// 每换一句才调一次，不是每帧 —— 它不该驱动任何重建。
   final ValueChanged<Duration?>? onLine;
+
+  /// 当前活跃行号变化时回报给宿主（供歌词分享卡等预选当前句）。
+  final ValueChanged<int>? onActiveIndexChanged;
 
   /// 歌词装载完成时回报**当前生效的整条歌词**（已套时间轴校正）与当前行下标。
   ///
@@ -658,6 +671,7 @@ class _LyricsPaneState extends State<LyricsPane>
   // 字体换族会让同一句话排出不同高度（衬线/等宽的度量与 SF Pro 不同），
   // 所以族名必须进缓存键，否则改字体后行高全部错位一格。
   LyricFont? _lastMeasureFont;
+  TextScaler? _lastMeasureTextScaler;
   // 所有行统一度量（字号 / 字重 / 行高一致），所以只需要一份高度表 ——
   // 换行时行高不会变，滚动位置与折行都不会重排（Issue #2 的根因）。
   List<double> _cachedHeights = const [];
@@ -667,7 +681,25 @@ class _LyricsPaneState extends State<LyricsPane>
     _lastMeasureScale = -1;
     _lastMeasureTracking = -1;
     _lastMeasureFont = null;
+    _lastMeasureTextScaler = null;
     _cachedHeights = const [];
+  }
+
+  /// 当前实时播放位置：优先读实时源或共享控制器，回落到 [LyricsPane.position]。
+  Duration get _livePosition {
+    final listenable = widget.positionListenable;
+    if (listenable != null) return listenable.value;
+    final ctrl = _controller;
+    if (ctrl != null) return ctrl.position;
+    return widget.position;
+  }
+
+  void _onPositionListenableChanged() {
+    if (!mounted || _controller != null) return;
+    final listenable = widget.positionListenable;
+    if (listenable == null) return;
+    _resync(listenable.value);
+    _syncClock();
   }
 
   bool _deferredLoad = false;
@@ -718,7 +750,7 @@ class _LyricsPaneState extends State<LyricsPane>
       _stopClock();
       return;
     }
-    _resync(widget.position);
+    _resync(_livePosition);
     _syncClock();
   }
 
@@ -784,6 +816,7 @@ class _LyricsPaneState extends State<LyricsPane>
         _cancelLoadingHint();
       }
       widget.onLine?.call(_index >= 0 ? _lrc.lines[_index].at : null);
+      widget.onActiveIndexChanged?.call(_index);
       _notifyLines();
       if (phase == _Phase.ready) {
         _syncClock();
@@ -803,6 +836,7 @@ class _LyricsPaneState extends State<LyricsPane>
       setState(() => _index = snap.activeIndex);
       _center(snap.activeIndex);
       widget.onLine?.call(_index >= 0 ? _lrc.lines[_index].at : null);
+      widget.onActiveIndexChanged?.call(_index);
     }
     if (_phase == _Phase.ready) {
       _resync(snap.position, force: jumpSynced);
@@ -815,6 +849,7 @@ class _LyricsPaneState extends State<LyricsPane>
     super.initState();
     _ticker = createTicker(_onTick);
     appInForeground.addListener(_onForegroundChanged);
+    widget.positionListenable?.addListener(_onPositionListenableChanged);
     widget.handle?._attach(this);
     _controller = widget.controller;
     _controller?.addListener(_onControllerChanged);
@@ -851,6 +886,10 @@ class _LyricsPaneState extends State<LyricsPane>
     if (!identical(old.handle, widget.handle)) {
       old.handle?._detach(this);
       widget.handle?._attach(this);
+    }
+    if (!identical(old.positionListenable, widget.positionListenable)) {
+      old.positionListenable?.removeListener(_onPositionListenableChanged);
+      widget.positionListenable?.addListener(_onPositionListenableChanged);
     }
     if (!identical(old.controller, widget.controller)) {
       _attachController(widget.controller);
@@ -895,17 +934,22 @@ class _LyricsPaneState extends State<LyricsPane>
     if (old.simplified != widget.simplified && _controller == null) {
       _rebuildLrc();
       _invalidateMeasure();
-      _index = _lrc.isEmpty ? -1 : _lrc.indexAt(widget.position);
+      _index = _lrc.isEmpty ? -1 : _lrc.indexAt(_livePosition);
       _glow.value = _clockBase;
+      _notifyLines();
+      widget.onActiveIndexChanged?.call(_index);
     }
     if (old.lyricOffsetMs != widget.lyricOffsetMs && _controller == null) {
       _rebuildLrc();
       _invalidateMeasure();
-      _index = _lrc.isEmpty ? -1 : _lrc.indexAt(widget.position);
-      _clockBase = widget.position;
+      final pos = _livePosition;
+      _index = _lrc.isEmpty ? -1 : _lrc.indexAt(pos);
+      _clockBase = pos;
       _glow.value = _clockBase;
       // 校正量一变，行首时间跟着变 —— 「一键对齐」的锚点要重报一次。
       widget.onLine?.call(_index >= 0 ? _lrc.lines[_index].at : null);
+      widget.onActiveIndexChanged?.call(_index);
+      _notifyLines();
       if (_phase == _Phase.ready) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (_index >= 0) {
@@ -921,7 +965,7 @@ class _LyricsPaneState extends State<LyricsPane>
     //
     // 共享控制器模式下也要对齐：行号由控制器决定（[_applyIndex] 是空操作），
     // 但「这一句扫到哪个字」仍然按同一份上报走，行内 seek 才不会扫错位置。
-    _resync(widget.position);
+    _resync(_livePosition);
     _syncClock();
   }
 
@@ -932,6 +976,7 @@ class _LyricsPaneState extends State<LyricsPane>
       playerSheetAnimating.removeListener(_onSheetAnimDone);
     }
     widget.handle?._detach(this);
+    widget.positionListenable?.removeListener(_onPositionListenableChanged);
     _controller?.removeListener(_onControllerChanged);
     _controller = null;
     appInForeground.removeListener(_onForegroundChanged);
@@ -1075,6 +1120,7 @@ class _LyricsPaneState extends State<LyricsPane>
     _center(i);
     // 「一键对齐」的锚点：换到新的一句报一次，-1 表示还没唱到第一句。
     widget.onLine?.call(i >= 0 ? _lrc.lines[i].at : null);
+    widget.onActiveIndexChanged?.call(i);
   }
 
   /// 停表：时钟冻在当下，边界定时器一并撤掉。
@@ -1334,6 +1380,7 @@ class _LyricsPaneState extends State<LyricsPane>
     // 「歌名 - 歌手」抬头和 TME 的版权译文，这里统一再过一遍。
     final lrc = stripLyricMeta(found.lrc, query);
     _invalidateMeasure();
+    final pos = _livePosition;
     setState(() {
       _rawLrc = lrc;
       _rebuildLrc();
@@ -1341,11 +1388,13 @@ class _LyricsPaneState extends State<LyricsPane>
       _phase = lrc.isEmpty
           ? (found.failed ? _Phase.failed : _Phase.empty)
           : _Phase.ready;
-      _index = lrc.isEmpty ? -1 : lrc.indexAt(widget.position);
+      // 必须用套过时间轴校正后的 `_lrc` 算初始行号，不能用未偏移的 `lrc`。
+      _index = _lrc.isEmpty ? -1 : _lrc.indexAt(pos);
     });
     _cancelLoadingHint();
     _notifyLines();
-    _clockBase = widget.position;
+    widget.onActiveIndexChanged?.call(_index);
+    _clockBase = pos;
     _lastElapsed = Duration.zero;
     _tickBase = Duration.zero;
     _glow.value = _clockBase;
@@ -1471,7 +1520,7 @@ class _LyricsPaneState extends State<LyricsPane>
     return '${p.open}$body${p.close}';
   }
 
-  void _ensureMeasured(double contentWidth) {
+  void _ensureMeasured(double contentWidth, TextScaler textScaler) {
     if (_lrc.isEmpty) {
       _cachedHeights = const [];
       return;
@@ -1482,6 +1531,7 @@ class _LyricsPaneState extends State<LyricsPane>
         _lastMeasureScale == scale &&
         _lastMeasureTracking == tracking &&
         _lastMeasureFont == widget.lyricFont &&
+        _lastMeasureTextScaler == textScaler &&
         _cachedHeights.length == _lrc.lines.length) {
       return;
     }
@@ -1489,11 +1539,17 @@ class _LyricsPaneState extends State<LyricsPane>
     _lastMeasureScale = scale;
     _lastMeasureTracking = tracking;
     _lastMeasureFont = widget.lyricFont;
+    _lastMeasureTextScaler = textScaler;
 
     final n = _lrc.lines.length;
     final heights = List<double>.filled(n, 0.0);
     for (var i = 0; i < n; i++) {
-      heights[i] = _computeLineHeight(_lrc.lines[i], i == _index, contentWidth);
+      heights[i] = _computeLineHeight(
+        _lrc.lines[i],
+        i == _index,
+        contentWidth,
+        textScaler,
+      );
     }
     _cachedHeights = heights;
   }
@@ -1502,7 +1558,12 @@ class _LyricsPaneState extends State<LyricsPane>
   ///
   /// [cur] 只为兼容旧调用点保留，不参与任何度量 —— 这是「换行不重排」的
   /// 根本保证：同一句话在「当前行」与「非当前行」两种状态下量出来必须一模一样。
-  double _computeLineHeight(LyricLine line, bool cur, double contentWidth) {
+  double _computeLineHeight(
+    LyricLine line,
+    bool cur,
+    double contentWidth,
+    TextScaler textScaler,
+  ) {
     // 量高度必须用**这一行真正会用的对齐**：对唱时次声部靠右，折行后的行数与
     // 居中/靠左不同，用错对齐量出来的高度会让列表逐行偏一点。
     final align = _alignFor(line);
@@ -1512,10 +1573,11 @@ class _LyricsPaneState extends State<LyricsPane>
         text: TextSpan(text: line.text, style: _mainStyle(cur)),
         textDirection: TextDirection.ltr,
         textAlign: align,
+        textScaler: textScaler,
       )..layout(maxWidth: contentWidth);
       textHeight = painter.height;
     } else {
-      textHeight = _mainSize * 1.34;
+      textHeight = textScaler.scale(_mainSize) * 1.34;
     }
 
     // 背景和声：主行正文下方的小字，每一句都要算进去 —— 漏算的话和声会被
@@ -1529,10 +1591,11 @@ class _LyricsPaneState extends State<LyricsPane>
           text: TextSpan(text: text, style: _bgStyle(cur, 0.44)),
           textDirection: TextDirection.ltr,
           textAlign: align,
+          textScaler: textScaler,
         )..layout(maxWidth: contentWidth);
         bgHeight += bgPainter.height + 2.0;
       } else {
-        bgHeight += _bgSize(cur) * 1.35 + 2.0;
+        bgHeight += textScaler.scale(_bgSize(cur)) * 1.35 + 2.0;
       }
     }
 
@@ -1548,10 +1611,11 @@ class _LyricsPaneState extends State<LyricsPane>
           ),
           textDirection: TextDirection.ltr,
           textAlign: align,
+          textScaler: textScaler,
         )..layout(maxWidth: contentWidth);
         transHeight = transPainter.height + 4.0;
       } else {
-        transHeight = _transSize * 1.25 + 4.0;
+        transHeight = textScaler.scale(_transSize) * 1.25 + 4.0;
       }
     }
 
@@ -1562,10 +1626,11 @@ class _LyricsPaneState extends State<LyricsPane>
           text: TextSpan(text: line.romaji!, style: _romaStyle(cur, 0.44)),
           textDirection: TextDirection.ltr,
           textAlign: align,
+          textScaler: textScaler,
         )..layout(maxWidth: contentWidth);
         romaHeight = romaPainter.height + 2.0;
       } else {
-        romaHeight = _romaSize * 1.2 + 2.0;
+        romaHeight = textScaler.scale(_romaSize) * 1.2 + 2.0;
       }
     }
 
@@ -1576,7 +1641,10 @@ class _LyricsPaneState extends State<LyricsPane>
   double _heightFor(int i) {
     if (i < 0 || i >= _lrc.lines.length) return 0.0;
     if (i < _cachedHeights.length) return _cachedHeights[i];
-    return _computeLineHeight(_lrc.lines[i], i == _index, 0);
+    final textScaler =
+        _lastMeasureTextScaler ??
+        (mounted ? MediaQuery.textScalerOf(context) : TextScaler.noScaling);
+    return _computeLineHeight(_lrc.lines[i], i == _index, 0, textScaler);
   }
 
   /// 首尾各垫的半屏高度：第一行和最后一行也能滚到正中。
@@ -1965,10 +2033,10 @@ class _LyricsPaneState extends State<LyricsPane>
     return line.at + (est < min ? min : est);
   }
 
-  ({Duration start, Duration end})? _interludeSpan() {
+  ({Duration start, Duration end})? _interludeSpan([Duration? position]) {
     if (_lrc.isEmpty) return null;
     const minGap = Duration(seconds: 10);
-    final p = widget.position;
+    final p = position ?? _livePosition;
     if (_index < 0) {
       final first = _lrc.lines.first.at;
       if (first >= minGap && p < first) {
@@ -1988,7 +2056,7 @@ class _LyricsPaneState extends State<LyricsPane>
     return LayoutBuilder(
       builder: (ctx, c) {
         final contentWidth = c.maxWidth - MeiloSkin.pagePad * 2;
-        _ensureMeasured(contentWidth);
+        _ensureMeasured(contentWidth, MediaQuery.textScalerOf(ctx));
         // 窄屏（< 400dp）整体降 20% 模糊：行距本来就小，22px 会把邻行糊成一条灰带。
         final narrow = c.maxWidth < AmLayout.lyricNarrowWidth;
 
@@ -2296,16 +2364,11 @@ class _LyricsPaneState extends State<LyricsPane>
 
         // 间奏 / 前奏呼吸点：只有空档够长才画，位置在「当前行正下方 8dp」——
         // 也就是下一句要顶上来的那一格，视觉上不会跟任何文字打架。
-        final gap = _interludeSpan();
-        if (_followSuspended || gap == null) return content;
+        // 订阅实时进度源（positionListenable 优先，否则 _glow），避免宿主不重建时
+        // widget.position 冻结导致呼吸点卡死或不出现。
+        final ValueListenable<Duration> interludeSource =
+            widget.positionListenable ?? _glow;
         final idx = _index >= 0 ? _index : 0;
-        // 用真实播放位置算空档进度，传给 InterludeDots 做「三点依次充能 →
-        // 句前 pop-out」；分母为 0 的极端情况按 0 处理，绝不抛。
-        final spanMicros = (gap.end - gap.start).inMicroseconds;
-        final posMicros = (widget.position - gap.start).inMicroseconds;
-        final gapProgress = spanMicros <= 0
-            ? 0.0
-            : (posMicros / spanMicros).clamp(0.0, 1.0).toDouble();
         final focus = AmLayout.lyricFocusY(
           height: c.maxHeight,
           topFade: widget.topFade,
@@ -2318,18 +2381,33 @@ class _LyricsPaneState extends State<LyricsPane>
         return Stack(
           children: [
             content,
-            Positioned(
-              left: 0,
-              right: 0,
-              top: dotsTop,
-              child: IgnorePointer(
-                child: InterludeDots(
-                  em: _mainSize,
-                  color: _ink,
-                  progress: gapProgress,
+            if (!_followSuspended)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: dotsTop,
+                child: IgnorePointer(
+                  child: ValueListenableBuilder<Duration>(
+                    valueListenable: interludeSource,
+                    builder: (context, livePos, _) {
+                      final gap = _interludeSpan(livePos);
+                      if (gap == null) return const SizedBox.shrink();
+                      // 用真实播放位置算空档进度，传给 InterludeDots 做「三点依次充能 →
+                      // 句前 pop-out」；分母为 0 的极端情况按 0 处理，绝不抛。
+                      final spanMicros = (gap.end - gap.start).inMicroseconds;
+                      final posMicros = (livePos - gap.start).inMicroseconds;
+                      final gapProgress = spanMicros <= 0
+                          ? 0.0
+                          : (posMicros / spanMicros).clamp(0.0, 1.0).toDouble();
+                      return InterludeDots(
+                        em: _mainSize,
+                        color: _ink,
+                        progress: gapProgress,
+                      );
+                    },
+                  ),
                 ),
               ),
-            ),
           ],
         );
       },

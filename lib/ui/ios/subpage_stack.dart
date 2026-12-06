@@ -204,6 +204,34 @@ class _IosSubpageStackState extends State<IosSubpageStack>
       _mounted[i] = desired[i];
     }
 
+    // 退出动画还没播完，宿主又把「正在退的那一页」重新打开了（可能还顺带
+    // 压了更深一层）。若照常等 _onStatus 收尾，_finishPop 会 removeLast 把
+    // 刚打开的同 id 页一起清掉，随后 _reconcile 再 push 一个全新实例 ——
+    // 页面状态（滚动位置 / 表单 / 折叠头）全丢，视觉上还闪一下。
+    // 改成就地反向：阶段先切 pushing，旧退场回调就走不到 _finishPop；
+    // 用 push 曲线平滑滑回 1.0，实例与 State 全程保留，收尾仍由 _onStatus
+    // 的 pushing 分支统一做 idle + reconcile，状态机不残留额外监听。
+    final int poppingIndex = _mounted.length - 1;
+    if (_phase == _Phase.popping &&
+        poppingIndex >= 0 &&
+        desired.length > poppingIndex &&
+        desired[poppingIndex].id == _mounted[poppingIndex].id) {
+      if (Motion.reduced(context)) {
+        _phase = _Phase.idle;
+        _controller.value = 1.0;
+      } else {
+        _phase = _Phase.pushing;
+        _controller.animateTo(
+          1.0,
+          duration: widget.pushDuration,
+          curve: widget.pushCurve,
+        );
+        // 非 idle 时 _requestPush 会先返回，等反向收尾后由 _onStatus
+        // 触发的 _reconcile 把更深的页补推上。
+        return;
+      }
+    }
+
     if (desired.length > _mounted.length) {
       // 一次只推一层：动画播完（_onStatus）会再对齐一次，于是「要求跳两层」
       // 得到的是两段连贯的推入，而不是一帧之内两个人同时从右边冒出来。
@@ -271,7 +299,14 @@ class _IosSubpageStackState extends State<IosSubpageStack>
 
   void _finishPop() {
     _phase = _Phase.idle;
-    if (_mounted.length > 1) {
+    // 兜底：收尾这一刻宿主可能已经把正在退的页重新打开了。此时不能再
+    // removeLast，否则旧退场回调依旧会把新页清掉；保留实例，直接对齐。
+    final int poppingIndex = _mounted.length - 1;
+    final bool stillDesired =
+        poppingIndex >= 0 &&
+        widget.pages.length > poppingIndex &&
+        widget.pages[poppingIndex].id == _mounted[poppingIndex].id;
+    if (_mounted.length > 1 && !stillDesired) {
       setState(() => _mounted.removeLast());
     }
     _controller.value = 1.0;

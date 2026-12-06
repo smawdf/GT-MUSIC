@@ -90,6 +90,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
   int _shown = 30;
   bool _loading = false;
   String? _error;
+  bool _networkFailed = false;
   int _seq = 0;
   Timer? _debounce;
   String? _openingId;
@@ -159,19 +160,27 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
     super.dispose();
   }
 
+  /// 宿主下拉刷新或失败态重试入口。
+  Future<void> refresh() async {
+    final kw = widget.keyword.trim();
+    if (kw.length < 2) return;
+    await _run(kw);
+  }
+
   /// 宿主每敲一个字都会把新词传下来，这里自己压 350ms —— 与听书页一致。
   void _schedule(String kw) {
     _debounce?.cancel();
     _seq++;
+    final trimmed = kw.trim();
+    if (trimmed.length >= 2) {
+      _debounce = Timer(const Duration(milliseconds: 350), () => _run(trimmed));
+    }
     setState(() {
       _hits = const <RemoteBook>[];
       _loading = false;
       _error = null;
+      _networkFailed = false;
     });
-    if (kw.trim().length < 2) {
-      return;
-    }
-    _debounce = Timer(const Duration(milliseconds: 350), () => _run(kw));
   }
 
   Future<void> _run(String kw) async {
@@ -180,6 +189,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
     setState(() {
       _loading = true;
       _error = null;
+      _networkFailed = false;
     });
     try {
       final hits = await _svc.search(kw, dictionary: _dictionary);
@@ -188,6 +198,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
         _hits = hits.books;
         _shown = 30;
         _loading = false;
+        _networkFailed = false;
         _error = hits.books.isEmpty ? '源站没找到「$kw」' : null;
       });
     } catch (_) {
@@ -195,6 +206,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
       setState(() {
         _hits = const <RemoteBook>[];
         _loading = false;
+        _networkFailed = true;
         _error = '源站没有响应，稍后再试';
       });
     }
@@ -257,7 +269,8 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
         ),
       );
     }
-    if (_loading && _hits.isEmpty) {
+    final bool debouncing = _debounce?.isActive ?? false;
+    if ((_loading || debouncing) && _hits.isEmpty) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(
           IosKit.rowInset,
@@ -290,10 +303,32 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
           IosKit.rowInset,
           0,
         ),
-        child: Text(
-          _error ?? '源站没找到「$kw」',
-          style: MeiloType.caption1(tracking)
-              .copyWith(color: MeiloSkin.sub(dark)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              _error ?? '源站没找到「$kw」',
+              style: MeiloType.caption1(tracking)
+                  .copyWith(color: MeiloSkin.sub(dark)),
+            ),
+            if (_networkFailed) ...<Widget>[
+              const SizedBox(height: 12),
+              SurfaceChip(
+                key: const ValueKey<String>('book-search-retry'),
+                label: '重试',
+                dark: dark,
+                onTap: () => unawaited(_run(kw)),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 8,
+                ),
+                labelStyle: MeiloType.footnote(tracking).copyWith(
+                  color: MeiloSkin.text(dark),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
         ),
       );
     }

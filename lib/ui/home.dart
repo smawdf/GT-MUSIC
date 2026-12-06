@@ -223,14 +223,72 @@ class HomeView extends StatefulWidget {
 
 class _HomeViewState extends State<HomeView> {
   /// 折叠进度只驱动顶栏这一小块；滚动本身绝不 setState 整页。
-  final ScrollController _scroll = ScrollController();
-  final ValueNotifier<double> _collapse = ValueNotifier<double>(0);
+  /// 听书与音乐各用一套控制器，切模式不再互相污染滚动位置/折叠进度。
+  final ScrollController _bookScroll = ScrollController();
+  final ScrollController _musicScroll = ScrollController();
+  final ValueNotifier<double> _bookCollapse = ValueNotifier<double>(0);
+  final ValueNotifier<double> _musicCollapse = ValueNotifier<double>(0);
 
-  void _onScroll() {
-    if (!_scroll.hasClients) return;
-    final p = (_scroll.offset / IosKit.collapseDistance).clamp(0.0, 1.0);
-    if ((p - _collapse.value).abs() <= 0.004) return;
-    _collapse.value = p;
+  /// _resetCollapse 可能在 build() 中被调用；复位必须推迟到帧后，同一帧内
+  /// 每种模式只排一次 postFrameCallback，避免重复 jumpTo / 通知监听器。
+  bool _resetBookCollapseScheduled = false;
+  bool _resetMusicCollapseScheduled = false;
+
+  ScrollController get _scroll => _musicMode(context) ? _musicScroll : _bookScroll;
+  ValueNotifier<double> get _collapse =>
+      _musicMode(context) ? _musicCollapse : _bookCollapse;
+
+  void _bindScroll() {
+    _bookScroll.addListener(_onBookScroll);
+    _musicScroll.addListener(_onMusicScroll);
+  }
+
+  void _unbindScroll() {
+    _bookScroll.removeListener(_onBookScroll);
+    _musicScroll.removeListener(_onMusicScroll);
+  }
+
+  void _onBookScroll() => _syncCollapse(_bookScroll, _bookCollapse);
+  void _onMusicScroll() => _syncCollapse(_musicScroll, _musicCollapse);
+
+  void _syncCollapse(ScrollController controller, ValueNotifier<double> progress) {
+    if (!controller.hasClients) return;
+    final p = (controller.offset / IosKit.collapseDistance).clamp(0.0, 1.0);
+    if ((p - progress.value).abs() <= 0.004) return;
+    progress.value = p;
+  }
+
+  /// 骨架 / 错误态没有可滚内容：进态前把对应模式的折叠进度与滚动偏移归零，
+  /// 防止顶栏停在上一屏的折叠态永久下不来。
+  void _resetCollapse(bool music) {
+    final ScrollController controller = music ? _musicScroll : _bookScroll;
+    final ValueNotifier<double> progress = music ? _musicCollapse : _bookCollapse;
+    if (!((controller.hasClients && controller.offset != 0) || progress.value != 0)) {
+      return;
+    }
+    // build() 中不能同步 jumpTo / 改 ValueNotifier（会触发
+    // setState() or markNeedsBuild() called during build）；推迟到帧后并防重入。
+    final bool scheduled = music
+        ? _resetMusicCollapseScheduled
+        : _resetBookCollapseScheduled;
+    if (scheduled) return;
+    if (music) {
+      _resetMusicCollapseScheduled = true;
+    } else {
+      _resetBookCollapseScheduled = true;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (music) {
+        _resetMusicCollapseScheduled = false;
+      } else {
+        _resetBookCollapseScheduled = false;
+      }
+      if (!mounted) return;
+      if (controller.hasClients && controller.offset != 0) {
+        controller.jumpTo(0);
+      }
+      if (progress.value != 0) progress.value = 0;
+    });
   }
 
   /// 首页数据来自源站现拉；HomeFeed 自带进程内缓存，发现页拉过就直接复用。
@@ -258,6 +316,14 @@ class _HomeViewState extends State<HomeView> {
   /// 是否已发起过取数：骨架与错误页靠它区分「还没开始」与「取完了」。
   bool _musicStarted = false;
 
+  /// 单调递增的音乐推荐请求代号：源配置切换、重试或刷新时递增，
+  /// 异步返回后校验代号与平台开关，避免旧请求晚回写脏数据。
+  int _musicGen = 0;
+
+  /// 登录态是否已至少读取过一次，避免冷启动时 _syncSourcesFromState
+  /// 抢在 _ensureMusic 读完 cookie 之前以游客态触发并发拉取。
+  bool _cookiesLoaded = false;
+
   /// 各平台的登录 cookie（键是 MusicPlatform.id）。首页要它，「每日推荐」
   /// 才是这个账号的每日推荐，而不是游客热榜。
   Map<String, String?> _cookies = const <String, String?>{};
@@ -267,7 +333,7 @@ class _HomeViewState extends State<HomeView> {
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(_onScroll);
+    _bindScroll();
     _feed = HomeFeed.cached;
     // 书单不在这儿拉：默认模式是音乐，一进 App 就去请求书目是白跑一趟网络。
     // 什么时候拉由 didChangeDependencies 按当前模式决定。
@@ -279,9 +345,11 @@ class _HomeViewState extends State<HomeView> {
   @override
   void dispose() {
     widget.state.structuralChanges.removeListener(_syncSourcesFromState);
-    _scroll.removeListener(_onScroll);
-    _scroll.dispose();
-    _collapse.dispose();
+    _unbindScroll();
+    _bookScroll.dispose();
+    _musicScroll.dispose();
+    _bookCollapse.dispose();
+    _musicCollapse.dispose();
     super.dispose();
   }
 
@@ -296,8 +364,13 @@ class _HomeViewState extends State<HomeView> {
     if (_sameSources(next, _sources)) return;
     _sources = next;
     if (!mounted) return;
-    setState(() {});
-    unawaited(_loadMissing());
+    setState(() {
+      _feeds.removeWhere((platform, _) => !next.isOn(platform));
+      _failedOf.removeWhere((platform) => !next.isOn(platform));
+    });
+    if (_musicStarted && _cookiesLoaded) {
+      unawaited(_loadMissing());
+    }
   }
 
   static bool _sameSources(MusicSources a, MusicSources b) {
@@ -333,10 +406,13 @@ class _HomeViewState extends State<HomeView> {
     );
     if (_musicStarted) return;
     _musicStarted = true;
+    final gen = ++_musicGen;
     // 先把登录态读出来再取数：cookie 决定「每日推荐」是个性化还是游客口径，
     // 顺序反了就会先上屏一份游客歌单、再被账号那份顶掉，闪一次。
-    _cookies = await _readCookies();
-    if (!mounted) return;
+    final cookies = await _readCookies();
+    if (!mounted || gen != _musicGen) return;
+    _cookies = cookies;
+    _cookiesLoaded = true;
     var cacheHit = false;
     for (final platform in _sources.enabled) {
       final cached = MusicFeed.cachedOf(
@@ -390,14 +466,25 @@ class _HomeViewState extends State<HomeView> {
           platform,
     ];
     if (missing.isEmpty) {
-      if (mounted && _musicLoading) setState(() => _musicLoading = false);
+      if (mounted && (_musicLoading || _musicFailed != _feeds.isEmpty)) {
+        setState(() {
+          _musicLoading = false;
+          _musicFailed = _feeds.isEmpty;
+        });
+      }
       return;
     }
-    if (mounted) setState(() => _musicLoading = true);
+    final gen = ++_musicGen;
+    if (mounted) {
+      setState(() {
+        _musicLoading = true;
+        _musicFailed = false;
+      });
+    }
     await Future.wait(<Future<void>>[
-      for (final platform in missing) _loadOneMusic(platform),
+      for (final platform in missing) _loadOneMusic(gen, platform),
     ]);
-    if (!mounted) return;
+    if (!mounted || gen != _musicGen) return;
     _syncMusicSeed();
     setState(() {
       _musicLoading = false;
@@ -405,20 +492,21 @@ class _HomeViewState extends State<HomeView> {
     });
   }
 
-  Future<void> _loadOneMusic(MusicPlatform platform) async {
+  Future<void> _loadOneMusic(int gen, MusicPlatform platform) async {
     try {
       final feed = await MusicFeed.load(
         platform: platform,
         cookie: _cookies[platform.id],
       );
-      if (!mounted) return;
+      if (!mounted || gen != _musicGen || !_sources.isOn(platform)) return;
       if (feed.isEmpty) {
         setState(() => _failedOf.add(platform));
         return;
       }
       setState(() => _feeds[platform] = feed);
     } catch (_) {
-      if (mounted) setState(() => _failedOf.add(platform));
+      if (!mounted || gen != _musicGen || !_sources.isOn(platform)) return;
+      setState(() => _failedOf.add(platform));
     }
   }
 
@@ -447,6 +535,7 @@ class _HomeViewState extends State<HomeView> {
   /// 重试要清缓存：上一轮可能只成功了一半，不清就会一直拿到同一份残缺结果。
   void _retryMusic() {
     MusicFeed.clearCache();
+    final gen = ++_musicGen;
     setState(() {
       _feeds.clear();
       _failedOf.clear();
@@ -456,9 +545,10 @@ class _HomeViewState extends State<HomeView> {
     // 重试也要重读账号：用户可能刚才在设置里登录了，重试是重新认得他的机会。
     unawaited(
       _readCookies().then((c) {
-        if (!mounted) return;
+        if (!mounted || gen != _musicGen) return;
         _cookies = c;
-        _loadMissing();
+        _cookiesLoaded = true;
+        unawaited(_loadMissing());
       }),
     );
   }
@@ -470,13 +560,15 @@ class _HomeViewState extends State<HomeView> {
   /// 屏上，谁先回来谁替换（[_reloadMusic]），清缓存保证拿到的不是上一轮那份。
   Future<void> _refreshMusic() async {
     MusicFeed.clearCache();
+    final gen = ++_musicGen;
     final c = await _readCookies();
-    if (!mounted) return;
+    if (!mounted || gen != _musicGen) return;
     _cookies = c;
+    _cookiesLoaded = true;
     await Future.wait(<Future<void>>[
-      for (final platform in _sources.enabled) _reloadMusic(platform),
+      for (final platform in _sources.enabled) _reloadMusic(gen, platform),
     ]);
-    if (!mounted) return;
+    if (!mounted || gen != _musicGen) return;
     _syncMusicSeed();
     // 全程都失败且原先也没有内容时才落到错误页；有旧数据就继续显示旧的。
     setState(() => _musicFailed = _feeds.isEmpty);
@@ -486,13 +578,18 @@ class _HomeViewState extends State<HomeView> {
   /// 缓存直接 load」，缓存已在上面统一清掉）。
   ///
   /// 失败/空结果直接返回：刷新失败不该把已经上屏的内容换成错误页。
-  Future<void> _reloadMusic(MusicPlatform platform) async {
+  Future<void> _reloadMusic(int gen, MusicPlatform platform) async {
     try {
       final feed = await MusicFeed.load(
         platform: platform,
         cookie: _cookies[platform.id],
       );
-      if (!mounted || feed.isEmpty) return;
+      if (!mounted ||
+          gen != _musicGen ||
+          !_sources.isOn(platform) ||
+          feed.isEmpty) {
+        return;
+      }
       setState(() {
         _feeds[platform] = feed;
         _failedOf.remove(platform);
@@ -562,9 +659,8 @@ class _HomeViewState extends State<HomeView> {
       // 关掉的平台把内容丢掉：再打开时重新取，别让用户看到两小时前的旧推荐。
       _feeds.removeWhere((platform, _) => !next.isOn(platform));
       _failedOf.removeWhere((platform) => !next.isOn(platform));
-      _musicFailed = _feeds.isEmpty;
     });
-    _loadMissing();
+    unawaited(_loadMissing());
   }
 
   /// 在顺序表里把第 [from] 个挪到第 [to] 个位置。
@@ -810,63 +906,84 @@ class _HomeViewState extends State<HomeView> {
               ),
               if (widget.onOpenAccount != null) ...<Widget>[
                 const SizedBox(width: 8),
-                Pressable(
-                  key: const ValueKey<String>('home-account-btn'),
-                  onTap: widget.onOpenAccount,
-                  builder: (context, pressed) => Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: isDark
-                          ? const Color(0x33FFFFFF)
-                          : const Color(0x14000000),
-                      border: Border.all(
-                        color: isDark
-                            ? const Color(0x33FFFFFF)
-                            : const Color(0x1A000000),
-                        width: 0.5,
+                Semantics(
+                  button: true,
+                  label: '账号',
+                  child: Pressable(
+                    key: const ValueKey<String>('home-account-btn'),
+                    onTap: widget.onOpenAccount,
+                    // 视觉圆盘仍为 32dp；命中区补到 44×44dp，不改变标题行排版。
+                    builder: (context, pressed) => SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Center(
+                        child: Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: isDark
+                                ? const Color(0x33FFFFFF)
+                                : const Color(0x14000000),
+                            border: Border.all(
+                              color: isDark
+                                  ? const Color(0x33FFFFFF)
+                                  : const Color(0x1A000000),
+                              width: 0.5,
+                            ),
+                          ),
+                          child: Icon(
+                            AppIcons.account,
+                            size: 18,
+                            color: pressed
+                                ? accent
+                                : MeiloSkin.text(isDark).withValues(alpha: 0.85),
+                          ),
+                        ),
                       ),
-                    ),
-                    child: Icon(
-                      AppIcons.account,
-                      size: 18,
-                      color: pressed
-                          ? accent
-                          : MeiloSkin.text(isDark).withValues(alpha: 0.85),
                     ),
                   ),
                 ),
               ],
               if (music && widget.onOpenReplay != null) ...<Widget>[
                 const SizedBox(width: 8),
-                Pressable(
-                  key: const ValueKey<String>('home-replay-btn'),
-                  onTap: widget.onOpenReplay,
-                  builder: (context, pressed) => Container(
-                    height: 28,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: accent.withValues(alpha: pressed ? 0.28 : 0.14),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: accent.withValues(alpha: 0.35),
-                        width: 0.5,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Icon(AppIcons.sparkle, size: 14, color: accent),
-                        const SizedBox(width: 4),
-                        Text(
-                          '回忆',
-                          style: MeiloType.footnote(_track(context, 0)).copyWith(
-                            color: accent,
-                            fontWeight: FontWeight.w600,
+                Semantics(
+                  button: true,
+                  label: '音乐回忆',
+                  child: Pressable(
+                    key: const ValueKey<String>('home-replay-btn'),
+                    onTap: widget.onOpenReplay,
+                    // 胶囊视觉高度维持 28dp；外层把命中区扩到 >=44dp。
+                    builder: (context, pressed) => ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      child: Center(
+                        child: Container(
+                          height: 28,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: pressed ? 0.28 : 0.14),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.35),
+                              width: 0.5,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(AppIcons.sparkle, size: 14, color: accent),
+                              const SizedBox(width: 4),
+                              Text(
+                                '回忆',
+                                style: MeiloType.footnote(_track(context, 0)).copyWith(
+                                  color: accent,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -910,11 +1027,13 @@ class _HomeViewState extends State<HomeView> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     final Widget rawBody;
-    if (_musicMode(context)) {
+    final bool music = _musicMode(context);
+    if (music) {
       rawBody = _musicPage(context, isDark);
     } else {
       final feed = _feed;
       if (feed == null) {
+        _resetCollapse(false);
         rawBody = _failed
             ? _errorState(
                 context,
@@ -925,6 +1044,7 @@ class _HomeViewState extends State<HomeView> {
               )
             : _skeleton(context, isDark);
       } else if (_blank(feed)) {
+        _resetCollapse(false);
         rawBody = _errorState(
           context,
           isDark,
@@ -1428,6 +1548,9 @@ class _HomeViewState extends State<HomeView> {
 
   Widget _musicPage(BuildContext context, bool isDark) {
     if (_feeds.isEmpty) {
+      // 无内容的骨架/错误态没有滚动视图挂着 _musicScroll：先复位折叠状态，
+      // 否则从滚到底的列表切进来，顶栏会永久卡在折叠态。
+      _resetCollapse(true);
       return _musicFailed
           ? _musicError(context, isDark)
           : _musicSkeleton(context, isDark);

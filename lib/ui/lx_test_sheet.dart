@@ -1,6 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../bili.dart';
+import '../bili_catalog.dart';
 import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
@@ -11,6 +15,7 @@ import '../music_platform.dart';
 import '../music_quality.dart';
 import '../music_search.dart';
 import 'ios/kit.dart';
+import 'ios/sheet.dart';
 import 'pressable.dart';
 import 'toast.dart';
 
@@ -19,6 +24,10 @@ typedef LxSampleFinder = Future<MusicSong?> Function(
   MusicPlatform platform,
   String keyword,
 );
+
+/// 找 B 站测试样本的出口（单测可注入）。
+typedef LxBiliSampleFinder = Future<({String rid, String name, String artist, int seconds})?>
+    Function(String keyword);
 
 Future<MusicSong?> _searchSample(MusicPlatform platform, String keyword) async {
   final search = MusicSongSearch();
@@ -29,6 +38,43 @@ Future<MusicSong?> _searchSample(MusicPlatform platform, String keyword) async {
     return null;
   } finally {
     search.dispose();
+  }
+}
+
+Future<({String rid, String name, String artist, int seconds})?>
+_searchBiliSample(String keyword) async {
+  final trimmed = keyword.trim();
+  final parsedFull = BiliEndpoints.parseRid(trimmed);
+  if (parsedFull != null) {
+    return (rid: trimmed, name: parsedFull.bvid, artist: 'B站', seconds: 0);
+  }
+  final bvidMatch = RegExp(
+    r'(?:^bili:)?(BV[0-9A-Za-z]{8,12})$',
+  ).firstMatch(trimmed);
+  if (bvidMatch != null) {
+    final bvid = bvidMatch.group(1)!;
+    return (rid: '${BiliEndpoints.ridTag}$bvid', name: bvid, artist: 'B站', seconds: 0);
+  }
+  final catalog = BiliCatalog(HttpClient());
+  try {
+    final videos = await catalog.searchVideos(
+      trimmed,
+      limit: 1,
+      maxPages: 1,
+      budget: const Duration(seconds: 5),
+    );
+    if (videos.isEmpty) return null;
+    final first = videos.first;
+    return (
+      rid: '${BiliEndpoints.ridTag}${first.id}',
+      name: first.title,
+      artist: first.artist.isEmpty ? 'B站' : first.artist,
+      seconds: first.trackSeconds,
+    );
+  } on Object {
+    return null;
+  } finally {
+    catalog.dispose();
   }
 }
 
@@ -48,17 +94,24 @@ Future<void> showLxTestSheet(
   required LxSourceHub hub,
   required List<LxScript> scripts,
   LxSampleFinder? findSample,
+  LxBiliSampleFinder? findBiliSample,
 }) {
   return showModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,
-    barrierColor: Colors.black.withValues(alpha: 0.35),
+    elevation: 0,
+    barrierColor: Colors.black.withValues(alpha: 0.32),
     useRootNavigator: false,
     isScrollControlled: true,
+    sheetAnimationStyle: const AnimationStyle(
+      duration: Duration(milliseconds: 320),
+      reverseDuration: Duration(milliseconds: 260),
+    ),
     builder: (ctx) => _LxTestSheet(
       hub: hub,
       scripts: scripts,
       findSample: findSample ?? _searchSample,
+      findBiliSample: findBiliSample ?? _searchBiliSample,
     ),
   );
 }
@@ -68,11 +121,13 @@ class _LxTestSheet extends StatefulWidget {
     required this.hub,
     required this.scripts,
     required this.findSample,
+    required this.findBiliSample,
   });
 
   final LxSourceHub hub;
   final List<LxScript> scripts;
   final LxSampleFinder findSample;
+  final LxBiliSampleFinder findBiliSample;
 
   @override
   State<_LxTestSheet> createState() => _LxTestSheetState();
@@ -81,46 +136,57 @@ class _LxTestSheet extends StatefulWidget {
 class _LxTestSheetState extends State<_LxTestSheet> {
   final TextEditingController _keyword = TextEditingController();
 
-  /// 平台下拉的键（wy / tx / kg），顺序即控件里的顺序。
-  static final List<String> _sources = kLxPlatforms.keys.toList(
+  /// 平台下拉的键（wy / tx / kg / kw / mg / bili），顺序即控件里的顺序。
+  static final List<String> _sources = kLxSourceLabels.keys.toList(
     growable: false,
   );
 
   int _source = 0;
   bool _running = false;
+  int _runSeq = 0;
 
   /// 一句话状态：正在找样本 / 没搜到 / 空。
   String? _note;
 
-  MusicSong? _sample;
+  ({String rid, String name, String artist, int seconds})? _sample;
 
   /// 脚本 id → 结果。跑完一条冒一条，别让人对着空白等六次初始化。
   final Map<String, LxScriptTest> _results = <String, LxScriptTest>{};
 
   late MusicQuality _quality = _defaultQuality();
 
-  MusicPlatform get _platform => kLxPlatforms[_sources[_source]]!;
+  MusicPlatform? get _platform => kLxPlatforms[_lx];
 
   String get _lx => _sources[_source];
+
+  bool get _isBili => _lx == kLxBiliSource;
 
   /// 启用的脚本合起来能给的档位；还没试跑过（能力表空）时退回平台全档，
   /// 免得弹出一个空菜单。
   List<MusicQuality> get _tiers {
     final tiers = widget.hub.tiersFor(_lx);
-    return tiers.isEmpty
-        ? MusicQuality.tiersOf(_platform).reversed.toList()
-        : tiers;
+    if (tiers.isNotEmpty) return tiers;
+    final p = _platform;
+    return p == null
+        ? kLxBiliTiers.reversed.toList()
+        : MusicQuality.tiersOf(p).reversed.toList();
   }
 
   /// 默认档取「启用的脚本合起来真能给的最高一档」：脚本多半不声明母带，
   /// 一开口就母带只会把每条都撞成「脚本不支持这一档」。能力表还空的时候
-  /// 用平台默认档（网易云无损 / QQ、酷狗 320k）——那是脚本最常报的档，
+  /// 用平台默认档（网易云无损 / QQ、酷狗、B站 320k）——那是脚本最常报的档，
   /// 总比一上来就母带强。
   MusicQuality _defaultQuality() {
+    if (_isBili) {
+      final declared = widget.hub.declaredTiersFor(_lx);
+      if (declared.contains(MusicQuality.k320)) return MusicQuality.k320;
+      if (declared.isNotEmpty) return declared.first;
+      return MusicQuality.k320;
+    }
     final declared = widget.hub.declaredTiersFor(_lx);
     if (declared.isNotEmpty) return declared.first;
-    return MusicQualityPrefs.defaults[_platform] ??
-        MusicQuality.highestOf(_platform);
+    final p = _platform!;
+    return MusicQualityPrefs.defaults[p] ?? MusicQuality.highestOf(p);
   }
 
   List<LxScript> get _enabled => <LxScript>[
@@ -135,7 +201,7 @@ class _LxTestSheetState extends State<_LxTestSheet> {
   }
 
   void _pickSource(int index) {
-    if (index == _source) return;
+    if (_running || index == _source) return;
     HapticFeedback.selectionClick();
     setState(() {
       _source = index;
@@ -148,11 +214,22 @@ class _LxTestSheetState extends State<_LxTestSheet> {
   }
 
   Future<void> _run() async {
-    final keyword = _keyword.text.trim();
-    if (keyword.isEmpty) {
-      showToast('先写个歌名或歌手');
+    if (_running) return;
+    final enabled = _enabled;
+    if (enabled.isEmpty) {
+      showToast('没有启用的脚本');
       return;
     }
+    final keyword = _keyword.text.trim();
+    if (keyword.isEmpty) {
+      showToast(_isBili ? '先写个歌名、UP主或 BV 号' : '先写个歌名或歌手');
+      return;
+    }
+    final seq = ++_runSeq;
+    final source = _lx;
+    final isBili = _isBili;
+    final platform = _platform;
+    final quality = _quality;
     HapticFeedback.selectionClick();
     FocusScope.of(context).unfocus();
     setState(() {
@@ -161,9 +238,22 @@ class _LxTestSheetState extends State<_LxTestSheet> {
       _sample = null;
       _note = '正在找样本…';
     });
-    final song = await widget.findSample(_platform, keyword);
-    if (!mounted) return;
-    if (song == null) {
+    final ({String rid, String name, String artist, int seconds})? sample;
+    if (isBili) {
+      sample = await widget.findBiliSample(keyword);
+    } else {
+      final song = await widget.findSample(platform!, keyword);
+      sample = song == null
+          ? null
+          : (
+              rid: song.rid,
+              name: song.name,
+              artist: song.artist,
+              seconds: song.seconds,
+            );
+    }
+    if (!mounted || seq != _runSeq) return;
+    if (sample == null) {
       setState(() {
         _running = false;
         _note = '没搜到样本，换个关键词再试';
@@ -171,24 +261,24 @@ class _LxTestSheetState extends State<_LxTestSheet> {
       return;
     }
     setState(() {
-      _sample = song;
+      _sample = sample;
       _note = null;
     });
-    for (final script in _enabled) {
-      if (!mounted) return;
+    for (final script in enabled) {
+      if (!mounted || seq != _runSeq) return;
       final got = await widget.hub.testScript(
         script,
-        lxSource: _lx,
-        rid: song.rid,
-        quality: _quality,
-        name: song.name,
-        singer: song.artist,
-        seconds: song.seconds,
+        lxSource: source,
+        rid: sample.rid,
+        quality: quality,
+        name: sample.name,
+        singer: sample.artist,
+        seconds: sample.seconds,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _runSeq) return;
       setState(() => _results[script.id] = got);
     }
-    if (!mounted) return;
+    if (!mounted || seq != _runSeq) return;
     setState(() => _running = false);
   }
 
@@ -239,212 +329,308 @@ class _LxTestSheetState extends State<_LxTestSheet> {
     return '失败 · ${got.mismatch ?? got.error ?? '没给链'}';
   }
 
+  Widget _platformChips(
+    BuildContext context, {
+    required bool dark,
+    required double tracking,
+    required Color accent,
+  }) {
+    return Opacity(
+      opacity: _running ? 0.5 : 1,
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: <Widget>[
+          for (var i = 0; i < _sources.length; i++)
+            Pressable(
+              onTap: _running ? null : () => _pickSource(i),
+              builder: (context, pressed) {
+                final selected = i == _source;
+                return Container(
+                  height: 30,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? accent.withValues(alpha: dark ? 0.24 : 0.14)
+                        : MeiloSkin.segmentTrack(dark).withValues(
+                            alpha: pressed ? 0.72 : 1,
+                          ),
+                    borderRadius: BorderRadius.circular(15),
+                    border: selected
+                        ? Border.all(
+                            color: accent.withValues(alpha: 0.45),
+                            width: 0.5,
+                          )
+                        : null,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        kLxSourceLabels[_sources[i]]!,
+                        maxLines: 1,
+                        style: MeiloType.footnote(tracking).copyWith(
+                          fontWeight: selected
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                          color: selected ? accent : MeiloSkin.text(dark),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final dark = iosIsDark(context);
     final tracking = iosTracking(context);
     final accent = iosAccent(context);
-    final maxHeight = MediaQuery.sizeOf(context).height * 0.78;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final availableHeight = (screenHeight - keyboard) * 0.85;
+    final maxHeight = availableHeight < 260 ? 260.0 : availableHeight;
 
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(
-          MeiloSkin.pagePad,
-          0,
-          MeiloSkin.pagePad,
-          10,
-        ),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: maxHeight),
-          child: ListView(
-            shrinkWrap: true,
-            // 键盘弹起时整条列表多让出底部这一段：否则输入框贴在键盘上沿，
-            // 下面「开始测试」被挡住，用户以为按钮没了。
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.viewInsetsOf(context).bottom,
-            ),
-            physics: const BouncingScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(),
-            ),
-            children: <Widget>[
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 5,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  decoration: BoxDecoration(
-                    color: MeiloSkin.hairline(dark),
-                    borderRadius: BorderRadius.circular(3),
-                  ),
-                ),
-              ),
-              IosGroupedCard(
-                dark: dark,
-                children: <Widget>[
-                  Padding(
+    return AnimatedPadding(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      padding: EdgeInsets.only(bottom: keyboard),
+      child: IosSheetPlate(
+        dark: dark,
+        child: SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                IosSheetGrip(dark: dark),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
                     padding: const EdgeInsets.fromLTRB(
-                      IosKit.rowInset,
-                      16,
-                      IosKit.rowInset,
-                      14,
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text('测试音源', style: MeiloType.headline(tracking)),
-                        const SizedBox(height: 6),
-                        Text(
-                          '挑一首歌，逐条脚本试一次直链。只测不播，不改任何设置。',
-                          textAlign: TextAlign.center,
-                          style: MeiloType.footnote(tracking)
-                              .copyWith(color: MeiloSkin.sub(dark)),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              IosGroupedCard(
-                dark: dark,
-                children: <Widget>[
-                  _kvRow(
-                    context,
-                    '平台',
-                    IosSegmented(
-                      labels: <String>[
-                        for (final key in _sources) kLxPlatforms[key]!.label,
-                      ],
-                      selected: _source,
-                      onChanged: _pickSource,
-                    ),
-                  ),
-                  _kvRow(
-                    context,
-                    '音质',
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: IosPopUpButton<MusicQuality>(
-                        options: _tiers,
-                        selected: _quality,
-                        labelOf: (q) => q.label,
-                        onChanged: (q) => setState(() => _quality = q),
-                      ),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                      IosKit.rowInset,
-                      0,
-                      IosKit.rowInset,
+                      MeiloSkin.pagePad,
+                      4,
+                      MeiloSkin.pagePad,
                       12,
                     ),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        // `elevated` 在浅色抽屉里几乎和卡片同色，输入框看不出
-                        // 边界 —— 换成 segmentTrack 轨道底 + 0.5dp 描边，
-                        // 深浅两档都有清晰的输入区轮廓。
-                        color: MeiloSkin.segmentTrack(dark),
-                        borderRadius: BorderRadius.circular(
-                          MeiloSkin.radiusHero,
-                        ),
-                        border: Border.all(
-                          color: MeiloSkin.hairline(dark),
-                          width: 0.5,
-                        ),
-                      ),
-                      child: TextField(
-                        controller: _keyword,
-                        textInputAction: TextInputAction.search,
-                        onSubmitted: (_) => _run(),
-                        style: MeiloType.footnote(tracking)
-                            .copyWith(color: MeiloSkin.text(dark)),
-                        cursorColor: accent,
-                        decoration: InputDecoration(
-                          border: InputBorder.none,
-                          isDense: true,
-                          hintText: '歌名或歌手，例如 晴天 周杰伦',
-                          hintStyle: MeiloType.footnote(tracking)
-                              .copyWith(color: MeiloSkin.faint(dark)),
-                        ),
-                      ),
+                    physics: const BouncingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
                     ),
+                    children: <Widget>[
+                      IosGroupedCard(
+                        dark: dark,
+                        children: <Widget>[
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(
+                              IosKit.rowInset,
+                              14,
+                              IosKit.rowInset,
+                              12,
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Text('测试音源', style: MeiloType.headline(tracking)),
+                                const SizedBox(height: 6),
+                                Text(
+                                  '挑一首歌或 B 站视频，逐条脚本试一次直链。只测不播，不改任何设置。',
+                                  textAlign: TextAlign.center,
+                                  style: MeiloType.footnote(tracking)
+                                      .copyWith(color: MeiloSkin.sub(dark)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      IosGroupedCard(
+                        dark: dark,
+                        children: <Widget>[
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(
+                              IosKit.rowInset,
+                              12,
+                              IosKit.rowInset,
+                              10,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  '平台',
+                                  style: MeiloType.footnote(tracking)
+                                      .copyWith(color: MeiloSkin.sub(dark)),
+                                ),
+                                const SizedBox(height: 8),
+                                _platformChips(
+                                  context,
+                                  dark: dark,
+                                  tracking: tracking,
+                                  accent: accent,
+                                ),
+                              ],
+                            ),
+                          ),
+                          _kvRow(
+                            context,
+                            '音质',
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: Opacity(
+                                opacity: _running ? 0.45 : 1,
+                                child: IosPopUpButton<MusicQuality>(
+                                  options: _tiers,
+                                  selected: _quality,
+                                  enabled: !_running,
+                                  labelOf: (q) => q.label,
+                                  onChanged: (q) => setState(() => _quality = q),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(
+                              IosKit.rowInset,
+                              0,
+                              IosKit.rowInset,
+                              12,
+                            ),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                // `elevated` 在浅色抽屉里几乎和卡片同色，输入框看不出
+                                // 边界 —— 换成 segmentTrack 轨道底 + 0.5dp 描边，
+                                // 深浅两档都有清晰的输入区轮廓。
+                                color: MeiloSkin.segmentTrack(dark),
+                                borderRadius: BorderRadius.circular(
+                                  MeiloSkin.radiusHero,
+                                ),
+                                border: Border.all(
+                                  color: MeiloSkin.hairline(dark),
+                                  width: 0.5,
+                                ),
+                              ),
+                              child: TextField(
+                                controller: _keyword,
+                                enabled: !_running,
+                                textInputAction: TextInputAction.search,
+                                onSubmitted: (_) => _run(),
+                                style: MeiloType.footnote(tracking)
+                                    .copyWith(color: MeiloSkin.text(dark)),
+                                cursorColor: accent,
+                                decoration: InputDecoration(
+                                  border: InputBorder.none,
+                                  isDense: true,
+                                  hintText: _isBili
+                                      ? '歌名、UP主或 BV 号，例如 BV1GJ411x7h7'
+                                      : '歌名或歌手，例如 晴天 周杰伦',
+                                  hintStyle: MeiloType.footnote(tracking)
+                                      .copyWith(color: MeiloSkin.faint(dark)),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Pressable(
+                        onTap: _running ? null : _run,
+                        builder: (context, pressed) => Container(
+                          height: 50,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: _running
+                                ? MeiloSkin.elevated(dark)
+                                : accent.withValues(alpha: pressed ? 0.72 : 1),
+                            borderRadius: BorderRadius.circular(
+                              MeiloSkin.radiusHero,
+                            ),
+                          ),
+                          child: Text(
+                            _running ? '正在测…' : '开始测试',
+                            style: MeiloType.body(tracking).copyWith(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w600,
+                              color: _running
+                                  ? MeiloSkin.sub(dark)
+                                  : MeiloAccent.content(accent),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_enabled.isEmpty) ...<Widget>[
+                        const SizedBox(height: 8),
+                        IosGroupedCard(
+                          dark: dark,
+                          children: const <Widget>[
+                            IosListRow(
+                              title: '没有启用的脚本',
+                              subtitle: '请先在列表里打开至少一条脚本后再测试。',
+                              titleMaxLines: 1,
+                            ),
+                          ],
+                        ),
+                      ],
+                      if (_note != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        IosGroupedCard(
+                          dark: dark,
+                          children: <Widget>[
+                            IosListRow(title: _note!, titleMaxLines: 2),
+                          ],
+                        ),
+                      ],
+                      if (_sample != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        IosGroupedCard(
+                          dark: dark,
+                          children: <Widget>[
+                            IosListRow(
+                              title: '${_sample!.name} · ${_sample!.artist}',
+                              subtitle: '拿它测 ${_enabled.length} 条启用的脚本',
+                              titleMaxLines: 1,
+                            ),
+                          ],
+                        ),
+                      ],
+                      if (_sample != null && _enabled.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 8),
+                        IosGroupedCard(
+                          dark: dark,
+                          children: <Widget>[
+                            for (final script in _enabled)
+                              IosListRow(
+                                title: script.name,
+                                subtitle: _statusOf(script),
+                                titleMaxLines: 1,
+                                trailing: _results[script.id]?.ok == true
+                                    ? IosRowAction(
+                                        label: '复制',
+                                        color: accent,
+                                        onTap: () =>
+                                            _copy(_results[script.id]!.url!),
+                                      )
+                                    : null,
+                              ),
+                          ],
+                        ),
+                      ],
+                    ],
                   ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Pressable(
-                onTap: _running ? null : _run,
-                builder: (context, pressed) => Container(
-                  height: 50,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: _running
-                        ? MeiloSkin.elevated(dark)
-                        : accent.withValues(alpha: pressed ? 0.72 : 1),
-                    borderRadius: BorderRadius.circular(MeiloSkin.radiusHero),
-                  ),
-                  child: Text(
-                    _running ? '正在测…' : '开始测试',
-                    style: MeiloType.body(tracking).copyWith(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                      color: _running
-                          ? MeiloSkin.sub(dark)
-                          : MeiloAccent.content(accent),
-                    ),
-                  ),
-                ),
-              ),
-              if (_note != null) ...<Widget>[
-                const SizedBox(height: 8),
-                IosGroupedCard(
-                  dark: dark,
-                  children: <Widget>[
-                    IosListRow(title: _note!, titleMaxLines: 2),
-                  ],
                 ),
               ],
-              if (_sample != null) ...<Widget>[
-                const SizedBox(height: 8),
-                IosGroupedCard(
-                  dark: dark,
-                  children: <Widget>[
-                    IosListRow(
-                      title: '${_sample!.name} · ${_sample!.artist}',
-                      subtitle: '拿它测 ${_enabled.length} 条启用的脚本',
-                      titleMaxLines: 1,
-                    ),
-                  ],
-                ),
-              ],
-              if (_sample != null) ...<Widget>[
-                const SizedBox(height: 8),
-                IosGroupedCard(
-                  dark: dark,
-                  children: <Widget>[
-                    for (final script in _enabled)
-                      IosListRow(
-                        title: script.name,
-                        subtitle: _statusOf(script),
-                        titleMaxLines: 1,
-                        trailing: _results[script.id]?.ok == true
-                            ? IosRowAction(
-                                label: '复制',
-                                color: accent,
-                                onTap: () => _copy(_results[script.id]!.url!),
-                              )
-                            : null,
-                      ),
-                  ],
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       ),

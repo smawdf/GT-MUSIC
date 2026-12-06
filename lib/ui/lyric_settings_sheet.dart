@@ -29,18 +29,15 @@ Future<void> showLyricSettingsSheet({
   /// 点「制作歌词分享卡」时先关掉本表再回调（宿主负责打开分享面板）。
   VoidCallback? onShareLyrics,
 }) {
-  return showModalBottomSheet<void>(
+  return showIosModalSheet<void>(
     context: context,
-    backgroundColor: Colors.transparent,
     barrierColor: Colors.black.withValues(alpha: 0.35),
-    isScrollControlled: true,
-    useRootNavigator: false,
-    builder: (ctx) => SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
-        child: IosSheetPlate(
-          dark: dark,
+    builder: (ctx) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
+      child: IosSheetPlate(
+        dark: dark,
+        child: SafeArea(
+          top: false,
           child: Theme(
             data: sheetTheme(dark),
             child: _LyricSettingsSheet(

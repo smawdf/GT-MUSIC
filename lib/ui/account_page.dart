@@ -69,8 +69,12 @@ class AccountPageState extends State<AccountPage> {
   /// 用户已经登录 / 退出，旧快照绝不能写回来把新状态盖掉。
   int _bookEpoch = 0;
 
-  /// 当前正在走登录流程的平台 id：那一行换成转圈，同时挡住连点。
+  /// 当前正在走登录或退出流程的平台 id：挡住连点与并发。
   String? _busy;
+
+  /// 只有真正走登录页时才在行尾显示转圈与「正在打开登录页…」，
+  /// 退出确认期间仅互斥挡连点，不改文案、不挂无限转圈动画。
+  bool _busyIsLogin = false;
 
   @override
   void initState() {
@@ -159,7 +163,10 @@ class AccountPageState extends State<AccountPage> {
   Future<void> _login(AccountPlatform p) async {
     if (_busy != null) return;
     HapticFeedback.selectionClick();
-    setState(() => _busy = p.id);
+    setState(() {
+      _busy = p.id;
+      _busyIsLogin = true;
+    });
     try {
       // 酷狗网页登录被站方 WAF 全封，只有扫码通道能用（qrLogin = true）：
       // 弹自己的二维码页，登录成功后它回一段 token=…; userid=… 的 cookie 串，
@@ -168,6 +175,8 @@ class AccountPageState extends State<AccountPage> {
           ? await openKugouLogin(context)
           : await openAccountLogin(context, p);
       if (cookie == null || !mounted) return;
+      // 落盘前即递增代次：防止后台 _verifySessions 竞态把刚写入的新 cookie 错标失效。
+      _bookEpoch++;
       final book = await const AccountStore().put(p, cookie);
       if (p == AccountPlatform.bili) BiliAuth.cookie = cookie;
       // 换账号 / 重新登录：把缓存里那张「我喜欢」清掉，别让库页显示上一个
@@ -181,31 +190,45 @@ class AccountPageState extends State<AccountPage> {
       widget.onChanged?.call(book);
       showToast('已登录 ${p.short}');
     } finally {
-      if (mounted) setState(() => _busy = null);
+      if (mounted) {
+        setState(() {
+          _busy = null;
+          _busyIsLogin = false;
+        });
+      }
     }
   }
 
   Future<void> _logout(AccountPlatform p) async {
-    // 退出是回不来的动作：cookie 一删，「我喜欢」「我的歌单」立刻从库里消失，
-    // 想再看到得重新走一遍网页登录。所以先问一句，别让行尾那个小叉一点就掉线。
-    final ok = await confirmDestructive(
-      context,
-      title: '退出${p.short}？',
-      message: '退出后「我喜欢」「我的歌单」这些要登录才有的内容会从库里消失，重新登录才能拿回来。',
-      action: '退出登录',
-    );
-    if (!ok || !mounted) return;
-    HapticFeedback.mediumImpact();
-    final book = await const AccountStore().remove(p);
-    if (p == AccountPlatform.bili) BiliAuth.cookie = null;
-    clearMyMusicCache();
-    if (!mounted) return;
-    setState(() {
-      _book = book;
+    if (_busy != null) return;
+    _busy = p.id;
+    _busyIsLogin = false;
+    try {
+      // 退出是回不来的动作：cookie 一删，「我喜欢」「我的歌单」立刻从库里消失，
+      // 想再看到得重新走一遍网页登录。所以先问一句，别让行尾那个小叉一点就掉线。
+      final ok = await confirmDestructive(
+        context,
+        title: '退出${p.short}？',
+        message: '退出后「我喜欢」「我的歌单」这些要登录才有的内容会从库里消失，重新登录才能拿回来。',
+        action: '退出登录',
+      );
+      if (!ok || !mounted) return;
+      HapticFeedback.mediumImpact();
       _bookEpoch++;
-    });
-    widget.onChanged?.call(book);
-    showToast('已退出 ${p.short}');
+      final book = await const AccountStore().remove(p);
+      if (p == AccountPlatform.bili) BiliAuth.cookie = null;
+      clearMyMusicCache();
+      if (!mounted) return;
+      setState(() {
+        _book = book;
+        _bookEpoch++;
+      });
+      widget.onChanged?.call(book);
+      showToast('已退出 ${p.short}');
+    } finally {
+      _busy = null;
+      _busyIsLogin = false;
+    }
   }
 
   @override
@@ -233,7 +256,7 @@ class AccountPageState extends State<AccountPage> {
 
     Widget platformRow(AccountPlatform p) {
       final ok = _book.isLoggedIn(p);
-      final busy = _busy == p.id;
+      final busy = _busy == p.id && _busyIsLogin;
       // 「可能已失效」= cookie 还在，但某个要登录的接口回过 400/-460。
       // 这时行内的主动作从「退出」换成「重新登录」：用户真正要的是把登录态
       // 修好，退出只是副作用。退出仍留在行尾那枚小叉上。
@@ -283,15 +306,22 @@ class AccountPageState extends State<AccountPage> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 2),
                   Semantics(
                     button: true,
                     label: '退出 ${p.short}',
                     child: Pressable(
                       onTap: () => _logout(p),
-                      builder: (context, pressed) => Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Icon(AppIcons.close, size: 16, color: faint),
+                      builder: (context, pressed) => SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: Icon(
+                            AppIcons.close,
+                            size: 16,
+                            color: pressed ? MeiloSkin.text(dark) : faint,
+                          ),
+                        ),
                       ),
                     ),
                   ),

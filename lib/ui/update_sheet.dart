@@ -18,6 +18,7 @@ import 'package:flutter/material.dart';
 
 import '../app_info.dart';
 import '../app_update.dart';
+import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/skin_controller.dart';
@@ -67,7 +68,9 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
   Object? _error;
   bool _loading = false;
 
+  bool _preparingDownload = false;
   bool _downloading = false;
+  bool _cancelling = false;
   AppDownloadCancelToken? _cancelToken;
   AppDownloadProgress? _progress;
   File? _file;
@@ -126,30 +129,46 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
 
   /// 主按钮：没有安装包先下载，已有安装包就拉起安装器。
   Future<void> _downloadAndInstall() async {
+    if (_preparingDownload || _downloading || _cancelling) return;
     final apk = _apk;
     if (apk == null) {
       showToast('这个版本没有可用的 APK 附件');
       return;
     }
-    final existing = _file;
-    if (existing != null && await existing.exists()) {
-      await _install(existing.path);
-      return;
+    _preparingDownload = true;
+    try {
+      final existing = _file;
+      if (existing != null && await existing.exists()) {
+        if (!mounted) return;
+        await _install(existing.path);
+        return;
+      }
+      // 先问一次权限：没开就当场引导，别让用户白下几十兆再被系统拦下。
+      final canInstall = await widget.service.canInstallPackages();
+      if (!mounted) return;
+      if (!canInstall) {
+        setState(() => _needPermission = true);
+        return;
+      }
+      await _startDownload(apk);
+    } finally {
+      _preparingDownload = false;
     }
-    // 先问一次权限：没开就当场引导，别让用户白下几十兆再被系统拦下。
-    final canInstall = await widget.service.canInstallPackages();
-    if (!mounted) return;
-    if (!canInstall) {
-      setState(() => _needPermission = true);
-      return;
-    }
-    await _startDownload(apk);
+  }
+
+  void _cancelDownload() {
+    final token = _cancelToken;
+    if (token == null || _cancelling) return;
+    token.cancel();
+    setState(() => _cancelling = true);
   }
 
   Future<void> _startDownload(AppAsset apk) async {
+    if (_downloading || _cancelling) return;
     final token = AppDownloadCancelToken();
     setState(() {
       _downloading = true;
+      _cancelling = false;
       _needPermission = false;
       _progress = const AppDownloadProgress(
         receivedBytes: 0,
@@ -163,31 +182,48 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
         apk,
         cancelToken: token,
         onProgress: (progress) {
-          if (!mounted) return;
+          if (!mounted ||
+              !identical(_cancelToken, token) ||
+              token.isCancelled) {
+            return;
+          }
           setState(() => _progress = progress);
         },
       );
-      if (!mounted) return;
+      if (!mounted || !identical(_cancelToken, token)) return;
+      if (token.isCancelled) {
+        setState(() {
+          _downloading = false;
+          _cancelling = false;
+          _cancelToken = null;
+          _progress = null;
+        });
+        showToast('已取消下载');
+        return;
+      }
       setState(() {
         _file = file;
         _downloading = false;
+        _cancelling = false;
         _cancelToken = null;
       });
       // 下载完成自动拉起系统安装器 —— 用户点的是「下载并安装」，不是
       // 「下载完再研究一次怎么装」。
       await _install(file.path);
     } on AppDownloadCancelled {
-      if (!mounted) return;
+      if (!mounted || !identical(_cancelToken, token)) return;
       setState(() {
         _downloading = false;
+        _cancelling = false;
         _cancelToken = null;
         _progress = null;
       });
       showToast('已取消下载');
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !identical(_cancelToken, token)) return;
       setState(() {
         _downloading = false;
+        _cancelling = false;
         _cancelToken = null;
         _progress = null;
       });
@@ -383,15 +419,12 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
           ),
           const SizedBox(height: 10),
           _SheetButton(
-            label: '取消下载',
+            label: _cancelling ? '正在取消…' : '取消下载',
             icon: AppIcons.close,
             accent: accent,
             dark: dark,
             filled: false,
-            onTap: () {
-              _cancelToken?.cancel();
-              setState(() => _downloading = false);
-            },
+            onTap: _cancelDownload,
           ),
         ] else ...<Widget>[
           _SheetButton(
@@ -1056,46 +1089,52 @@ class _TimelineEntry extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Row(
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
             children: <Widget>[
-              _Pill(
-                text: release.version.badge,
-                color: accent,
-                dark: dark,
-                tracking: tracking,
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  _Pill(
+                    text: release.version.badge,
+                    color: accent,
+                    dark: dark,
+                    tracking: tracking,
+                  ),
+                  if (isCurrent)
+                    _Pill(
+                      text: '当前版本',
+                      color: const Color(0xFF2F9E6E),
+                      dark: dark,
+                      tracking: tracking,
+                    ),
+                  if (isLatest)
+                    _Pill(
+                      text: '最新版',
+                      color: accent,
+                      dark: dark,
+                      tracking: tracking,
+                    ),
+                  if (release.prerelease)
+                    _Pill(
+                      text: '预发布',
+                      color: MeiloSkin.sub(dark),
+                      dark: dark,
+                      tracking: tracking,
+                    ),
+                ],
               ),
-              const SizedBox(width: 6),
-              if (isCurrent)
-                _Pill(
-                  text: '当前版本',
-                  color: const Color(0xFF2F9E6E),
-                  dark: dark,
-                  tracking: tracking,
+              if (release.publishedLabel.isNotEmpty)
+                Text(
+                  release.publishedLabel,
+                  style: MeiloType.caption1(tracking)
+                      .copyWith(color: MeiloSkin.faint(dark)),
                 ),
-              if (isLatest) ...<Widget>[
-                const SizedBox(width: 6),
-                _Pill(
-                  text: '最新版',
-                  color: accent,
-                  dark: dark,
-                  tracking: tracking,
-                ),
-              ],
-              if (release.prerelease) ...<Widget>[
-                const SizedBox(width: 6),
-                _Pill(
-                  text: '预发布',
-                  color: MeiloSkin.sub(dark),
-                  dark: dark,
-                  tracking: tracking,
-                ),
-              ],
-              const Spacer(),
-              Text(
-                release.publishedLabel,
-                style: MeiloType.caption1(tracking)
-                    .copyWith(color: MeiloSkin.faint(dark)),
-              ),
             ],
           ),
           const SizedBox(height: 6),
@@ -1106,7 +1145,7 @@ class _TimelineEntry extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           _NotesBlock(notes: release.noteLines, dark: dark, tracking: tracking),
-          if (isLatest && apk != null) ...<Widget>[
+          if (isLatest && !isCurrent && apk != null) ...<Widget>[
             const SizedBox(height: 4),
             Align(
               alignment: Alignment.centerLeft,
@@ -1149,7 +1188,7 @@ class _SheetButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final tracking =
         SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking;
-    final ink = filled ? Colors.white : MeiloSkin.text(dark);
+    final ink = filled ? MeiloAccent.content(accent) : MeiloSkin.text(dark);
     return Semantics(
       button: true,
       label: label,

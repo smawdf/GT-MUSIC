@@ -26,13 +26,19 @@ Future<int?> showSleepSheet({
     barrierColor: Colors.black.withValues(alpha: 0.35),
     isScrollControlled: true,
     useRootNavigator: false,
-    builder: (ctx) => SizedBox(
-      height: playerSheetHeight(ctx),
-      child: SheetPlate(
-        dark: iosIsDark(ctx),
-        child: Theme(
-          data: sheetTheme(iosIsDark(ctx)),
-          child: SleepSheet(minutes: minutes),
+    builder: (ctx) => AnimatedPadding(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      // 键盘弹起时把整张表顶上去，避免在固定高度 SizedBox 内被压扁塌陷。
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+      child: SizedBox(
+        height: playerSheetHeight(ctx),
+        child: SheetPlate(
+          dark: iosIsDark(ctx),
+          child: Theme(
+            data: sheetTheme(iosIsDark(ctx)),
+            child: SleepSheet(minutes: minutes),
+          ),
         ),
       ),
     ),
@@ -117,12 +123,7 @@ class _SleepSheetState extends State<SleepSheet> {
     return SafeArea(
       top: false,
       // 小屏/大字号下八档列表会超出弹层高度 —— 让它自己滚，别压出溢出条。
-      child: Padding(
-        // 键盘弹起时把内容顶上去，否则输入框正好被盖住。
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: SingleChildScrollView(
+      child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -151,7 +152,9 @@ class _SleepSheetState extends State<SleepSheet> {
                           : null,
                       onTap: () {
                         setState(() => _custom = true);
-                        _focus.requestFocus();
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) _focus.requestFocus();
+                        });
                       },
                       // 输入区挂在行脚：开着才出现，收起来时列表高度不跳。
                       footer: _custom ? _customEditor(isDark, tracking) : null,
@@ -193,7 +196,6 @@ class _SleepSheetState extends State<SleepSheet> {
             ],
           ),
         ),
-      ),
     );
   }
 

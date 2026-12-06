@@ -54,8 +54,8 @@ class AddToPlaylistSheet extends StatefulWidget {
 }
 
 class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
-  final TextEditingController _nameController = TextEditingController();
   bool _creating = false;
+  bool _submitting = false;
   List<CustomPlaylist> _playlists = const <CustomPlaylist>[];
 
   @override
@@ -68,7 +68,6 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
   @override
   void dispose() {
     CustomPlaylistStore.revision.removeListener(_refresh);
-    _nameController.dispose();
     super.dispose();
   }
 
@@ -82,32 +81,38 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
     setState(() => _playlists = list);
   }
 
-  Future<void> _create() async {
-    final name = _nameController.text.trim();
-    if (name.isEmpty || _creating) {
+  Future<void> _create(String rawName) async {
+    final name = rawName.trim();
+    if (name.isEmpty || _creating || _submitting) {
       if (name.isEmpty) showToast('先给歌单起个名字');
       return;
     }
     setState(() => _creating = true);
+    var popped = false;
     try {
       final pl = await CustomPlaylistStore.create(
         name,
         initialSongs: <MusicSong>[widget.song],
       );
       if (!mounted) return;
+      popped = true;
       Navigator.of(context).pop();
       showToast('已添加到「${pl.name}」');
     } catch (_) {
       if (mounted) showToast('歌单没建成，稍后再试');
     } finally {
-      if (mounted) setState(() => _creating = false);
+      if (!popped && mounted) setState(() => _creating = false);
     }
   }
 
   Future<void> _addTo(CustomPlaylist playlist) async {
+    if (_submitting || _creating) return;
+    setState(() => _submitting = true);
+    var popped = false;
     try {
       final added = await CustomPlaylistStore.addSong(playlist.id, widget.song);
       if (!mounted) return;
+      popped = true;
       Navigator.of(context).pop();
       showToast(
         added
@@ -116,6 +121,8 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
       );
     } catch (_) {
       if (mounted) showToast('没写进去，稍后再试');
+    } finally {
+      if (!popped && mounted) setState(() => _submitting = false);
     }
   }
 
@@ -244,55 +251,86 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
 
   /// 输入名称的 iOS 风格对话框。取消/返回键都不写盘。
   Future<void> _showCreateDialog(bool dark) async {
-    _nameController.clear();
+    if (_creating || _submitting) return;
     final name = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: MeiloSkin.card(dark),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(MeiloSkin.radiusHero),
-        ),
-        title: Text(
-          '新建歌单',
-          style: MeiloType.title3(iosTracking(ctx))
-              .copyWith(color: MeiloSkin.text(dark)),
-        ),
-        content: TextField(
-          controller: _nameController,
-          autofocus: true,
-          maxLines: 1,
-          textInputAction: TextInputAction.done,
-          onSubmitted: (value) => Navigator.of(ctx).pop(value.trim()),
-          cursorColor: MeiloSkin.text(dark),
-          style: MeiloType.body(iosTracking(ctx))
-              .copyWith(color: MeiloSkin.text(dark)),
-          decoration: InputDecoration(
-            hintText: '歌单名称',
-            hintStyle: MeiloType.body(iosTracking(ctx))
-                .copyWith(color: MeiloSkin.faint(dark)),
-            border: UnderlineInputBorder(
-              borderSide: BorderSide(color: MeiloSkin.hairline(dark)),
-            ),
-            focusedBorder: UnderlineInputBorder(
-              borderSide: BorderSide(color: MeiloSkin.accent(ctx, null)),
-            ),
-          ),
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('取消', style: TextStyle(color: MeiloSkin.sub(dark))),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(_nameController.text.trim()),
-            child: Text('创建', style: TextStyle(color: MeiloSkin.accent(ctx, null))),
-          ),
-        ],
-      ),
+      builder: (_) => _CreatePlaylistNameDialog(dark: dark),
     );
     if (name != null && name.isNotEmpty && mounted) {
-      _nameController.text = name;
-      await _create();
+      await _create(name);
     }
+  }
+}
+
+/// 独立持有 [TextEditingController] 生命周期的新建歌单对话框：
+/// 外层弹窗在创建成功后会立刻 `pop()` 并 dispose，若共用外层 controller，
+/// 对话框退场动画期间会触发 `used after being disposed`。
+class _CreatePlaylistNameDialog extends StatefulWidget {
+  const _CreatePlaylistNameDialog({required this.dark});
+
+  final bool dark;
+
+  @override
+  State<_CreatePlaylistNameDialog> createState() =>
+      _CreatePlaylistNameDialogState();
+}
+
+class _CreatePlaylistNameDialogState extends State<_CreatePlaylistNameDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = widget.dark;
+    return AlertDialog(
+      backgroundColor: MeiloSkin.card(dark),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(MeiloSkin.radiusHero),
+      ),
+      title: Text(
+        '新建歌单',
+        style: MeiloType.title3(iosTracking(context))
+            .copyWith(color: MeiloSkin.text(dark)),
+      ),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        maxLines: 1,
+        textInputAction: TextInputAction.done,
+        onSubmitted: (value) => Navigator.of(context).pop(value.trim()),
+        cursorColor: MeiloSkin.text(dark),
+        style: MeiloType.body(iosTracking(context))
+            .copyWith(color: MeiloSkin.text(dark)),
+        decoration: InputDecoration(
+          hintText: '歌单名称',
+          hintStyle: MeiloType.body(iosTracking(context))
+              .copyWith(color: MeiloSkin.faint(dark)),
+          border: UnderlineInputBorder(
+            borderSide: BorderSide(color: MeiloSkin.hairline(dark)),
+          ),
+          focusedBorder: UnderlineInputBorder(
+            borderSide: BorderSide(color: MeiloSkin.accent(context, null)),
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text('取消', style: TextStyle(color: MeiloSkin.sub(dark))),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          child: Text(
+            '创建',
+            style: TextStyle(color: MeiloSkin.accent(context, null)),
+          ),
+        ),
+      ],
+    );
   }
 }

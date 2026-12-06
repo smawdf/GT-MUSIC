@@ -737,13 +737,14 @@ globalThis.lx_setup = function (key, id, name, description, version, author, hom
   // ---------------------------------------------------------------------------
   // 事件
   // ---------------------------------------------------------------------------
-  var ALL_SOURCES = ['kw', 'kg', 'tx', 'wy', 'mg', 'git', 'local']
+  var ALL_SOURCES = ['kw', 'kg', 'tx', 'wy', 'mg', 'bili', 'git', 'local']
   var SUPPORT_QUALITYS = {
     kw: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
     kg: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'master'],
     tx: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
     wy: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'master'],
     mg: ['128k', '320k', 'flac', 'flac24bit', 'hires'],
+    bili: ['128k', '320k', 'flac', 'flac24bit', 'hires'],
     git: ['128k', '320k', 'flac'],
     local: [],
   }
@@ -753,6 +754,7 @@ globalThis.lx_setup = function (key, id, name, description, version, author, hom
     tx: ['musicUrl'],
     wy: ['musicUrl'],
     mg: ['musicUrl'],
+    bili: ['musicUrl'],
     git: ['musicUrl'],
     local: ['musicUrl', 'lyric', 'pic'],
   }

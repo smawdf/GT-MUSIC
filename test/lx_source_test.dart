@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gt_listen/bili.dart';
 import 'package:gt_listen/lx_script.dart';
 import 'package:gt_listen/lx_source.dart';
 import 'package:gt_listen/music_quality.dart';
+import 'package:gt_listen/source.dart';
 
 import 'lx_fake_engine.dart';
 
@@ -22,7 +24,7 @@ void main() {
   // 沙箱要读 assets/lx/lx-preload.js，得先把 binding 立起来。
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('五条链路各认自己的前缀，没启用脚本时一条都不接', () {
+  test('六条链路各认自己的前缀，没启用脚本时一条都不接', () {
     final hub = hubOf(
       FakeEngine(),
       scripts: <LxScript>[scriptOf(enabled: false)],
@@ -33,6 +35,7 @@ void main() {
       expect(spec.handles('kg:hash'), isFalse);
       expect(spec.handles('kw:51685512'), isFalse);
       expect(spec.handles('mg:600123456'), isFalse);
+      expect(spec.handles('bili:BV1GJ411x7h7:137649199'), isFalse);
       expect(spec.handles('b1'), isFalse);
     }
     expect(hub.specs.map((s) => s.id), <String>[
@@ -41,11 +44,12 @@ void main() {
       'lx-kg',
       'lx-kw',
       'lx-mg',
+      'lx-bili',
     ]);
     expect(hub.specs.every((s) => s.priority > 0), isTrue);
   });
 
-  test('启用了脚本，三个前缀都接；听书 rid 不接', () {
+  test('启用了脚本，音乐与 B 站前缀都接；听书 rid 不接', () {
     final hub = hubOf(FakeEngine());
     final byId = <String, dynamic>{for (final s in hub.specs) s.id: s};
     expect(byId['lx-wy'].handles('wy:1'), isTrue);
@@ -56,6 +60,9 @@ void main() {
     expect(byId['lx-kw'].handles('kw:51685512'), isTrue);
     expect(byId['lx-kw'].handles('51685512'), isFalse);
     expect(byId['lx-mg'].handles('mg:600123456'), isTrue);
+    expect(byId['lx-bili'].handles('bili:BV1GJ411x7h7:137649199'), isTrue);
+    expect(byId['lx-bili'].handles('bili:BV1GJ411x7h7'), isTrue);
+    expect(byId['lx-bili'].handles('bili:not_a_bv:1'), isFalse);
   });
 
   test('kw 的 rid 翻成数字 songmid，脚本只认这一个值', () async {
@@ -287,5 +294,124 @@ void main() {
     final long = LxScriptProbe.broken('x' * 200);
     expect(long.summary.length, lessThanOrEqualTo('跑不起来：'.length + 81));
     expect(long.summary, endsWith('…'));
+  });
+
+  group('B 站作为 LX 音源（默认优先，缺失或失败回落原生兜底）', () {
+    const biliRid = 'bili:BV1GJ411x7h7:137649199';
+
+    SourceSpec fakeNativeBili(List<String> calls) => SourceSpec(
+      id: 'bili.playurl',
+      platform: '哔哩哔哩',
+      name: 'DASH 音轨',
+      desc: 'native fallback',
+      seed: 90,
+      accepts: BiliEndpoints.accepts,
+      headers: BiliEndpoints.playHeaders,
+      trustedMaster: true,
+      fetch: (rid) async {
+        calls.add(rid);
+        return 'https://native.bili.test/$rid.m4s';
+      },
+    );
+
+    test('bili rid 传给脚本的是 BV 号，不把 cid 塞进 hash，试跑摘要包含 bili', () async {
+      final engine = FakeEngine(
+        sources: const <String, Object?>{
+          'bili': {
+            'actions': ['musicUrl'],
+            'qualitys': ['128k', '320k', 'flac', 'hires'],
+          },
+        },
+      );
+      final hub = hubOf(engine);
+      final probe = await hub.probe(hub.scripts.single);
+      expect(probe.isReady, isTrue);
+      expect(probe.summary, 'bili 最高 Hi-Res');
+
+      final link = await hub.musicUrl(
+        lxSource: kLxBiliSource,
+        rid: biliRid,
+        quality: MusicQuality.k320,
+      );
+      expect(link.url, 'http://cdn.test/bili/320k');
+      final info = engine.requests.single['info']! as Map;
+      final musicInfo = info['musicInfo']! as Map;
+      expect(musicInfo['songmid'], 'BV1GJ411x7h7');
+      expect(musicInfo['musicId'], 'BV1GJ411x7h7');
+      expect(musicInfo['id'], 'BV1GJ411x7h7');
+      expect(musicInfo['bvid'], 'BV1GJ411x7h7');
+      expect(musicInfo['cid'], '137649199');
+      expect(musicInfo.containsKey('hash'), isFalse);
+      hub.dispose();
+    });
+
+    test('调度器默认先走 lx-bili 并带 B 站播放头；脚本失败时自动回落 bili.playurl', () async {
+      final nativeCalls = <String>[];
+      final okHub = hubOf(
+        FakeEngine(
+          sources: const <String, Object?>{
+            'bili': {
+              'actions': ['musicUrl'],
+              'qualitys': ['128k', '320k', 'flac', 'hires'],
+            },
+          },
+        ),
+      );
+      final routerOk = SourceRouter(
+        customSpecs: <SourceSpec>[fakeNativeBili(nativeCalls), ...okHub.specs],
+        byteProbe: (_) async => 4000000,
+      );
+      final got = await routerOk.resolve(biliRid);
+      expect(got.source.id, 'lx-bili');
+      expect(got.url, 'http://cdn.test/bili/hires');
+      expect(got.headers, BiliEndpoints.playHeaders);
+      expect(nativeCalls, isEmpty);
+      routerOk.dispose();
+      okHub.dispose();
+
+      // 脚本取链全部失败 → 自动回落原生 bili.playurl 兜底。
+      final failHub = hubOf(
+        FakeEngine(
+          sources: const <String, Object?>{
+            'bili': {
+              'actions': ['musicUrl'],
+              'qualitys': ['128k', '320k'],
+            },
+          },
+          failOn: const <String>{'128k', '320k'},
+        ),
+      );
+      final routerFail = SourceRouter(
+        customSpecs: <SourceSpec>[
+          fakeNativeBili(nativeCalls),
+          ...failHub.specs,
+        ],
+        byteProbe: (_) async => 4000000,
+      );
+      final fallback = await routerFail.resolve(biliRid);
+      expect(fallback.source.id, 'bili.playurl');
+      expect(fallback.url, 'https://native.bili.test/$biliRid.m4s');
+      expect(nativeCalls, <String>[biliRid]);
+      routerFail.dispose();
+      failHub.dispose();
+    });
+
+    test('无支持 bili 的脚本时跳过 lx-bili，直接走原生 bili.playurl 兜底', () async {
+      final nativeCalls = <String>[];
+      // 脚本只声明了 wy，没有声明 bili。
+      final hub = hubOf(FakeEngine());
+      await hub.probe(hub.scripts.single);
+      expect(hub.declares(kLxBiliSource), isFalse);
+
+      final router = SourceRouter(
+        customSpecs: <SourceSpec>[fakeNativeBili(nativeCalls), ...hub.specs],
+        byteProbe: (_) async => 4000000,
+      );
+      final resolved = await router.resolve(biliRid);
+      expect(resolved.source.id, 'bili.playurl');
+      expect(nativeCalls, <String>[biliRid]);
+      router.dispose();
+      hub.dispose();
+    });
   });
 }

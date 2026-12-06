@@ -296,10 +296,12 @@ void main() {
       await tester.pump();
       expect(played?.title, '下载歌曲');
 
-      // 行尾不在裸放垃圾桶：⋯ 菜单里才有「从下载移除」。
+      // 行尾不在裸放垃圾桶：⋯ 菜单里才有「从下载移除」，并经过二次确认。
       await tester.tap(find.byKey(const ValueKey('downloaded-more-song1-s1')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('从下载移除'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('移除下载'));
       await tester.pumpAndSettle();
       for (var i = 0; i < 20 && find.text('下载歌曲').evaluate().isNotEmpty; i++) {
         await tester.runAsync(

@@ -815,13 +815,14 @@ class _MusicListPageState extends State<MusicListPage>
     }
     if (entry == null) return;
     final box = anchor.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize) return;
+    if (box == null || !box.attached || !box.hasSize) return;
+    final anchorRect = box.localToGlobal(Offset.zero) & box.size;
     final pinned = await LibraryPinsStore.isPinned(entry.key);
     if (!mounted) return;
     await showIosContextMenu(
       context: context,
       dark: dark,
-      anchorRect: box.localToGlobal(Offset.zero) & box.size,
+      anchorRect: anchorRect,
       preview: IosContextPreviewCard(
         dark: dark,
         coverUrl: row.cover,
@@ -875,54 +876,56 @@ class _MusicListPageState extends State<MusicListPage>
 
   /// Apple Music 专辑 2 列网格单元：1:1 封面 + 下方专辑名 / 艺人双行左对齐。
   Widget _albumGridCell(_ListRow row, bool dark) {
-    return AppleCardPressable(
-      pressedScale: 0.96,
-      borderRadius: MeiloSkin.radiusCard,
-      onTap: row.onTap,
-      onLongPress: () => _openAlbumContextMenu(context, row, dark),
-      child: Semantics(
-        button: true,
-        label: <String>[
-          row.title,
-          row.subtitle,
-        ].where((s) => s.isNotEmpty).join('，'),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            AspectRatio(
-              aspectRatio: 1,
-              child: CoverArt(
-                url: row.cover,
-                size: 160,
-                radius: MeiloSkin.radiusCard,
-                expand: true,
-                showBorder: true,
+    return Builder(
+      builder: (cardContext) => AppleCardPressable(
+        pressedScale: 0.96,
+        borderRadius: MeiloSkin.radiusCard,
+        onTap: row.onTap,
+        onLongPress: () => _openAlbumContextMenu(cardContext, row, dark),
+        child: Semantics(
+          button: true,
+          label: <String>[
+            row.title,
+            row.subtitle,
+          ].where((s) => s.isNotEmpty).join('，'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              AspectRatio(
+                aspectRatio: 1,
+                child: CoverArt(
+                  url: row.cover,
+                  size: 160,
+                  radius: MeiloSkin.radiusCard,
+                  expand: true,
+                  showBorder: true,
+                ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              row.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: MeiloType.style(
-                size: 14,
-                lineHeight: 18,
-                weight: FontWeight.w600,
-                color: MeiloSkin.text(dark),
+              const SizedBox(height: 6),
+              Text(
+                row.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: MeiloType.style(
+                  size: 14,
+                  lineHeight: 18,
+                  weight: FontWeight.w600,
+                  color: MeiloSkin.text(dark),
+                ),
               ),
-            ),
-            Text(
-              row.subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: MeiloType.style(
-                size: 12,
-                lineHeight: 16,
-                color: MeiloSkin.sub(dark),
+              Text(
+                row.subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: MeiloType.style(
+                  size: 12,
+                  lineHeight: 16,
+                  color: MeiloSkin.sub(dark),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -935,7 +938,8 @@ class _MusicListPageState extends State<MusicListPage>
   ) async {
     if (!mounted) return;
     final box = anchor.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize) return;
+    if (box == null || !box.attached || !box.hasSize) return;
+    final anchorRect = box.localToGlobal(Offset.zero) & box.size;
     LibraryEntry? entry;
     for (final e in _library) {
       if (e.key == row.key) {
@@ -950,7 +954,7 @@ class _MusicListPageState extends State<MusicListPage>
     await showIosContextMenu(
       context: context,
       dark: dark,
-      anchorRect: box.localToGlobal(Offset.zero) & box.size,
+      anchorRect: anchorRect,
       preview: IosContextPreviewCard(
         dark: dark,
         coverUrl: row.cover,
@@ -1618,8 +1622,9 @@ class _MusicListPageState extends State<MusicListPage>
                             IosKit.rowInset,
                             0,
                             // 排序态右侧让出索引条的 22dp，否则第二列会被字母压住。
+                            // 底部避让统一交由下方计数脚注承担，避免双重 bottomPad 断层。
                             IosKit.rowInset + (showIndex ? 22 : 0),
-                            bottomPad,
+                            0,
                           ),
                           sliver: SliverLayoutBuilder(
                             builder: (context, constraints) {
@@ -1662,11 +1667,12 @@ class _MusicListPageState extends State<MusicListPage>
                           // 左侧 0：IosListRow 自己已经按 IosKit.rowInset 内缩，
                           // 再包一层就是 32dp 双缩进 —— 大标题与搜索框对不齐。
                           // 右侧只在索引条出现时让出 22dp，别让字母压住行尾。
+                          // 底部避让统一交由下方计数脚注承担，避免双重 bottomPad 断层。
                           padding: EdgeInsets.fromLTRB(
                             0,
                             0,
                             showIndex ? 22 : 0,
-                            bottomPad,
+                            0,
                           ),
                           sliver: SliverList(
                             delegate: SliverChildBuilderDelegate((context, i) {
@@ -1708,15 +1714,16 @@ class _MusicListPageState extends State<MusicListPage>
                         ),
                       ),
                     // Apple Music 的计数在列表底部：一行居中浅灰脚注。
+                    // 底部安全留白只由此处 SliverPadding 承担一次，避免与上方列表重复叠加。
                     if (rows.isNotEmpty)
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            IosKit.rowInset,
-                            16,
-                            IosKit.rowInset,
-                            bottomPad + 8,
-                          ),
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(
+                          IosKit.rowInset,
+                          16,
+                          IosKit.rowInset,
+                          bottomPad,
+                        ),
+                        sliver: SliverToBoxAdapter(
                           child: Center(
                             child: Text(
                               // 报原始总数：搜索过滤时仍告诉用户库里有多少。

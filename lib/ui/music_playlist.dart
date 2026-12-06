@@ -118,6 +118,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
   bool _moreBusy = false;
   bool _moreDone = false;
   bool _expanded = false;
+  int _loadGen = 0;
 
   /// 滚动折叠与封面过拽的单一数据源：控制器写、顶栏与封面读。
   final ScrollController _scroll = ScrollController();
@@ -239,17 +240,19 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
   }
 
   Future<void> _load() async {
+    final gen = ++_loadGen;
     setState(() {
       _error = null;
     });
     try {
       final fetch = widget.fetcher ?? MusicFeed.songsOf;
       final songs = await fetch(widget.playlist);
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
         _songs = songs;
         _lastBatch = songs.length;
         _moreDone = false;
+        _moreBusy = false;
         _error = songs.isEmpty ? '这个歌单没有取到曲目' : null;
       });
       // 封面与标题在骨架屏里已经可见：数据回来时保持稳定，避免「先透明
@@ -260,7 +263,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
         _enter.value = 1;
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
         _error = '取曲目失败，稍后再试';
       });
@@ -274,6 +277,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
   Future<void> _loadMore() async {
     final songs = _songs;
     if (songs == null || _moreBusy || _moreDone) return;
+    final gen = _loadGen;
     setState(() => _moreBusy = true);
     try {
       final fetch =
@@ -281,7 +285,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
           (MusicPlaylist pl, int offset) =>
               MusicFeed.songsPage(pl, offset: offset);
       final next = await fetch(widget.playlist, songs.length);
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
         if (next.isEmpty) {
           _moreDone = true;
@@ -297,7 +301,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
     } catch (_) {
       // 取不回来就留着那行键，用户还能再点一次。
     } finally {
-      if (mounted) setState(() => _moreBusy = false);
+      if (mounted && gen == _loadGen) setState(() => _moreBusy = false);
     }
   }
 
@@ -319,17 +323,23 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
 
   Future<void> _play(MusicSong song, {bool shuffle = false}) async {
     if (_busy) return;
-    if (song.source == MusicPlatform.migu) {
+    // 先把真正要起播的那首定下来再拦截：随机播放时用户点的是任意一行，
+    // 之前只检查被点的 song，洗牌后起播曲可能是咪咕（无试听地址），
+    // 状态却已经写完、甚至已经开始 onOpenBook，造成时序错位。
+    final chosen = shuffle
+        ? ([...(_songs ?? const <MusicSong>[])]..shuffle(math.Random()))
+        : _songs;
+    if (shuffle && (chosen == null || chosen.isEmpty)) return;
+    final currentSong = shuffle ? chosen!.first : song;
+    if (currentSong.source == MusicPlatform.migu) {
       showToast('咪咕没有试听地址');
       return;
     }
     setState(() => _busy = true);
     try {
       // 随机播放：整张歌单一起入队，但队列顺序被打乱，指针落在 0。
-      final songs = shuffle
-          ? ([...(_songs ?? const <MusicSong>[])]..shuffle(math.Random()))
-          : _songs;
-      final current = shuffle ? songs!.first : song;
+      final songs = chosen;
+      final current = currentSong;
       final book = musicBook(current);
       widget.state.adoptRemote(book);
       // 点歌单里的某一首 = 从这一首开始顺序听完这张歌单。音乐模式的待播清单
@@ -727,6 +737,9 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                   text: TextSpan(text: pl.desc, style: style),
                   maxLines: 2,
                   textDirection: TextDirection.ltr,
+                  // 大字号下同样是两行，裸 TextPainter 会漏判截断、
+                  // 让 MORE 按钮消失；测量必须跟 Text 用同一档缩放。
+                  textScaler: MediaQuery.textScalerOf(context),
                 )..layout(maxWidth: box.maxWidth);
                 final overflows = painter.didExceedMaxLines;
                 return Column(
@@ -822,8 +835,10 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
   }
 
   Widget _row(MusicSong song, int index) {
+    // 行只读「当前曲目 / 播放状态 / 收藏」等结构字段，不读 position：
+    // 直接听 AppState 会随每秒 5 次的进度 notify 重建整张列表。
     return ListenableBuilder(
-      listenable: widget.state,
+      listenable: widget.state.structuralChanges,
       builder: (context, _) => _rowContent(song, index),
     );
   }

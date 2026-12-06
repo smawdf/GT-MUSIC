@@ -1,4 +1,3 @@
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../core/meilo_skin.dart';
@@ -86,12 +85,12 @@ Future<void> showMusicSourceSheet(
           onChanged(next);
         }
 
-        return SafeArea(
-          top: false,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
-            child: IosSheetPlate(
-              dark: dark,
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
+          child: IosSheetPlate(
+            dark: dark,
+            child: SafeArea(
+              top: false,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -164,6 +163,7 @@ Widget _sourceRow({
   final on = sources.isOn(platform);
   final canUp = index > 0;
   final canDown = index < sources.order.length - 1;
+  final switchEnabled = on ? sources.canTurnOff(platform) : true;
   return IosListRow(
     key: ValueKey<String>('rec-source-${platform.id}'),
     title: '${index + 1}. ${platform.label}',
@@ -187,10 +187,15 @@ Widget _sourceRow({
               : null,
         ),
         const SizedBox(width: 6),
-        IosSwitch(
-          value: on,
-          enabled: on ? sources.canTurnOff(platform) : true,
-          onChanged: (_) => apply(sources.toggle(platform)),
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          // 禁用态吸收点击，防止穿透到父级 IosListRow 触发无意义的切换回调。
+          onTap: switchEnabled ? null : () {},
+          child: IosSwitch(
+            value: on,
+            enabled: switchEnabled,
+            onChanged: (_) => apply(sources.toggle(platform)),
+          ),
         ),
       ],
     ),
@@ -214,17 +219,24 @@ class _ArrowTap extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: 28,
-      height: 32,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Center(
-          child: Icon(
-            up ? AppIcons.chevronUp : AppIcons.chevronDown,
-            size: 18,
-            color: onTap != null ? MeiloSkin.text(dark) : MeiloSkin.faint(dark),
+    final enabled = onTap != null;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: up ? '上移' : '下移',
+      child: SizedBox(
+        width: 36,
+        height: 44,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          // 禁用态用空回调吸收手势，避免穿透到父级 IosListRow 误切换平台开关。
+          onTap: onTap ?? () {},
+          child: Center(
+            child: Icon(
+              up ? AppIcons.chevronUp : AppIcons.chevronDown,
+              size: 18,
+              color: enabled ? MeiloSkin.text(dark) : MeiloSkin.faint(dark),
+            ),
           ),
         ),
       ),

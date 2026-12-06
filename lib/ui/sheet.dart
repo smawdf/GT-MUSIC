@@ -314,62 +314,65 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
     // 取色，只传颜色只能改文字，线仍会跟着 App 主题走成浅色。
     return Theme(
       data: sheetTheme(widget.dark),
-      child: ListenableBuilder(
-        listenable: _listen,
-        builder: (context, _) {
-          final isDark = widget.dark;
-          final audio = widget.state.book(widget.state.bookId);
-          final meta = widget.state.metaOf(widget.state.bookId);
-          final rawEpisodes = audio?.episodes ?? const [];
-          // 真实集数：优先 total，缺了/为 0 就用真正拿到的回目数，绝不回落到
-          // 那个历史遗留的 320。
-          final total = (audio?.total ?? 0) > 0
-              ? audio!.total
-              : rawEpisodes.length;
-          final episodes = _isAsc ? rawEpisodes : rawEpisodes.reversed.toList();
-          final player = widget.player;
-          final faved = widget.state.isFaved(widget.state.bookId);
-          final cachedCount = _cachedCount(widget.state.bookId);
-          final heardUpTo = _heardCount(episodes);
+      child: SafeArea(
+        top: false,
+        child: ListenableBuilder(
+          listenable: _listen,
+          builder: (context, _) {
+            final isDark = widget.dark;
+            final audio = widget.state.book(widget.state.bookId);
+            final meta = widget.state.metaOf(widget.state.bookId);
+            final rawEpisodes = audio?.episodes ?? const [];
+            // 真实集数：优先 total，缺了/为 0 就用真正拿到的回目数，绝不回落到
+            // 那个历史遗留的 320。
+            final total = (audio?.total ?? 0) > 0
+                ? audio!.total
+                : rawEpisodes.length;
+            final episodes = _isAsc ? rawEpisodes : rawEpisodes.reversed.toList();
+            final player = widget.player;
+            final faved = widget.state.isFaved(widget.state.bookId);
+            final cachedCount = _cachedCount(widget.state.bookId);
+            final heardUpTo = _heardCount(episodes);
 
-          return Column(
-            children: [
-              IosSheetGrip(dark: isDark),
-              _header(
-                audio,
-                meta,
-                total,
-                episodes,
-                cachedCount,
-                isDark,
-                faved,
-                tracking,
-              ),
-              _continueBar(total, isDark, tracking),
-              _titleRow(total, isDark, tracking),
-              if (player != null) _modeSegment(player, isDark, tracking),
-              const SizedBox(height: 4),
-              Expanded(
-                child: ListView.builder(
-                  controller: _scrollController,
-                  itemExtent: rowHeight,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: listVerticalPadding,
-                  ),
-                  itemCount: episodes.length,
-                  itemBuilder: (context, index) => _episodeRow(
-                    context,
-                    episodes[index],
-                    isDark,
-                    heardUpTo,
-                    tracking,
+            return Column(
+              children: [
+                IosSheetGrip(dark: isDark),
+                _header(
+                  audio,
+                  meta,
+                  total,
+                  episodes,
+                  cachedCount,
+                  isDark,
+                  faved,
+                  tracking,
+                ),
+                _continueBar(total, isDark, tracking),
+                _titleRow(total, isDark, tracking),
+                if (player != null) _modeSegment(player, isDark, tracking),
+                const SizedBox(height: 4),
+                Expanded(
+                  child: ListView.builder(
+                    controller: _scrollController,
+                    itemExtent: rowHeight,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: listVerticalPadding,
+                    ),
+                    itemCount: episodes.length,
+                    itemBuilder: (context, index) => _episodeRow(
+                      context,
+                      episodes[index],
+                      isDark,
+                      heardUpTo,
+                      tracking,
+                    ),
                   ),
                 ),
-              ),
-            ],
-          );
-        },
+              ],
+            );
+          },
+        ),
       ),
     );
   }

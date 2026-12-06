@@ -2,7 +2,8 @@ library;
 
 import 'dart:async';
 
-import 'package:flutter/cupertino.dart' show CupertinoSliverRefreshControl;
+import 'package:flutter/cupertino.dart'
+    show CupertinoActivityIndicator, CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -77,6 +78,7 @@ class _ReplayPageState extends State<ReplayPage> {
   List<ListeningEvent> _events = const <ListeningEvent>[];
   ReplayPeriod _period = ReplayPeriod.month;
   bool _loaded = false;
+  String? _error;
 
   /// 上一次「按状态变化」重读账本的时刻：状态通知跟着播放进度每几百毫秒抖
   /// 一次，不压频率就会一直重读盘。
@@ -156,10 +158,16 @@ class _ReplayPageState extends State<ReplayPage> {
       setState(() {
         _events = musicEvents;
         _loaded = true;
+        _error = null;
       });
     } catch (_) {
       if (!mounted) return;
-      setState(() => _loaded = true);
+      setState(() {
+        _loaded = true;
+        if (_events.isEmpty) {
+          _error = '读取听歌记录失败，请稍后重试';
+        }
+      });
     }
   }
 
@@ -220,7 +228,7 @@ class _ReplayPageState extends State<ReplayPage> {
                     key: const ValueKey<String>('replay-share-btn'),
                     // 账本还在读、或这一期一次都没播时没有可分享的内容：
                     // 按钮置灰（onPressed: null），别让它复制出一段空的「0 次」。
-                    onPressed: _loaded && !summary.isEmpty
+                    onPressed: _loaded && _error == null && !summary.isEmpty
                         ? () => _copyReport(summary)
                         : null,
                     tooltip: '分享',
@@ -277,7 +285,48 @@ class _ReplayPageState extends State<ReplayPage> {
               ),
             ),
             if (!_loaded)
-              const SliverToBoxAdapter(child: SizedBox(height: 24))
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  key: const ValueKey<String>('replay-loading'),
+                  child: CupertinoActivityIndicator(
+                    radius: 12,
+                    color: MeiloSkin.sub(dark),
+                  ),
+                ),
+              )
+            else if (_error != null && _events.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  key: const ValueKey<String>('replay-load-error'),
+                  child: IosEmpty(
+                    icon: AppIcons.cloudOff,
+                    title: '读取听歌记录失败',
+                    message: _error!,
+                    action: FilledButton(
+                      key: const ValueKey<String>('replay-load-retry'),
+                      onPressed: () {
+                        setState(() {
+                          _loaded = false;
+                          _error = null;
+                        });
+                        unawaited(_reload());
+                      },
+                      style: FilledButton.styleFrom(
+                        backgroundColor: accent,
+                        foregroundColor: MeiloAccent.content(accent),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(
+                            MeiloSkin.radiusPill,
+                          ),
+                        ),
+                      ),
+                      child: const Text('重试'),
+                    ),
+                  ),
+                ),
+              )
             else if (summary.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,

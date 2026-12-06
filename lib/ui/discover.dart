@@ -158,8 +158,16 @@ class DiscoverView extends StatefulWidget {
 
 class _DiscoverViewState extends State<DiscoverView> {
   /// 折叠进度只驱动顶栏这一小块；滚动本身绝不 setState 整页。
-  final ScrollController _scroll = ScrollController();
-  final ValueNotifier<double> _collapse = ValueNotifier<double>(0);
+  /// 听书与音乐各用一套控制器，切模式不再互相污染滚动位置/折叠进度。
+  final ScrollController _bookScroll = ScrollController();
+  final ScrollController _musicScroll = ScrollController();
+  final ValueNotifier<double> _bookCollapse = ValueNotifier<double>(0);
+  final ValueNotifier<double> _musicCollapse = ValueNotifier<double>(0);
+
+  /// _resetCollapse 可能在 build() 中被调用；复位必须推迟到帧后，同一帧内
+  /// 每种模式只排一次 postFrameCallback，避免重复 jumpTo / 通知监听器。
+  bool _resetBookCollapseScheduled = false;
+  bool _resetMusicCollapseScheduled = false;
 
   /// 分类胶囊行的滚动控制器与每颗胶囊的 key。恢复上次分类 / 点新分类时把
   /// 选中项滚到 0.35 对齐位置，不让选中的题材藏在横滑行两端。
@@ -169,11 +177,61 @@ class _DiscoverViewState extends State<DiscoverView> {
     (_) => GlobalKey(),
   );
 
-  void _onScroll() {
-    if (!_scroll.hasClients) return;
-    final p = (_scroll.offset / IosKit.collapseDistance).clamp(0.0, 1.0);
-    if ((p - _collapse.value).abs() <= 0.004) return;
-    _collapse.value = p;
+  ScrollController get _scroll => _musicMode(context) ? _musicScroll : _bookScroll;
+  ValueNotifier<double> get _collapse =>
+      _musicMode(context) ? _musicCollapse : _bookCollapse;
+
+  void _bindScroll() {
+    _bookScroll.addListener(_onBookScroll);
+    _musicScroll.addListener(_onMusicScroll);
+  }
+
+  void _unbindScroll() {
+    _bookScroll.removeListener(_onBookScroll);
+    _musicScroll.removeListener(_onMusicScroll);
+  }
+
+  void _onBookScroll() => _syncCollapse(_bookScroll, _bookCollapse);
+  void _onMusicScroll() => _syncCollapse(_musicScroll, _musicCollapse);
+
+  void _syncCollapse(ScrollController controller, ValueNotifier<double> progress) {
+    if (!controller.hasClients) return;
+    final p = (controller.offset / IosKit.collapseDistance).clamp(0.0, 1.0);
+    if ((p - progress.value).abs() <= 0.004) return;
+    progress.value = p;
+  }
+
+  /// 骨架 / 错误态没有可滚内容：进态前把对应模式的折叠进度与滚动偏移归零，
+  /// 防止顶栏停在上一屏的折叠态永久下不来。
+  void _resetCollapse(bool music) {
+    final ScrollController controller = music ? _musicScroll : _bookScroll;
+    final ValueNotifier<double> progress = music ? _musicCollapse : _bookCollapse;
+    if (!((controller.hasClients && controller.offset != 0) || progress.value != 0)) {
+      return;
+    }
+    // build() 中不能同步 jumpTo / 改 ValueNotifier（会触发
+    // setState() or markNeedsBuild() called during build）；推迟到帧后并防重入。
+    final bool scheduled = music
+        ? _resetMusicCollapseScheduled
+        : _resetBookCollapseScheduled;
+    if (scheduled) return;
+    if (music) {
+      _resetMusicCollapseScheduled = true;
+    } else {
+      _resetBookCollapseScheduled = true;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (music) {
+        _resetMusicCollapseScheduled = false;
+      } else {
+        _resetBookCollapseScheduled = false;
+      }
+      if (!mounted) return;
+      if (controller.hasClients && controller.offset != 0) {
+        controller.jumpTo(0);
+      }
+      if (progress.value != 0) progress.value = 0;
+    });
   }
 
   HomeFeed? _feed;
@@ -204,6 +262,10 @@ class _DiscoverViewState extends State<DiscoverView> {
   /// （表现为网易云是 A、QQ 是 B 的串台）。
   int _musicGen = 0;
 
+  /// 当前在途批次正在拉取的平台集合；加载中途新开启未在该集合里的平台时，
+  /// `_ensureMusic` 不再直接丢弃，而是递增代号补拉缺失平台。
+  Set<MusicPlatform> _loadingPlatforms = const <MusicPlatform>{};
+
   /// 账号会话。各家的 cookie 决定取到的是不是「按这个账号」的推荐。
   /// prefs 一次读取，读不到就当全未登录。
   AccountBook _accounts = AccountBook.empty;
@@ -222,7 +284,7 @@ class _DiscoverViewState extends State<DiscoverView> {
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(_onScroll);
+    _bindScroll();
     _feed = HomeFeed.cached;
     // 恢复上次选中的分类（切 Tab / 重启后仍在）。
     _musicTag = widget.state.musicDiscoverCat;
@@ -250,10 +312,12 @@ class _DiscoverViewState extends State<DiscoverView> {
   @override
   void dispose() {
     widget.state.structuralChanges.removeListener(_syncSourcesFromState);
-    _scroll.removeListener(_onScroll);
-    _scroll.dispose();
+    _unbindScroll();
+    _bookScroll.dispose();
+    _musicScroll.dispose();
     _chipScroll.dispose();
-    _collapse.dispose();
+    _bookCollapse.dispose();
+    _musicCollapse.dispose();
     super.dispose();
   }
 
@@ -282,7 +346,16 @@ class _DiscoverViewState extends State<DiscoverView> {
     if (_sameSources(next, _sources)) return;
     _sources = next;
     if (!mounted) return;
-    setState(() {});
+    setState(() {
+      _musics.removeWhere((platform, _) => !next.isOn(platform));
+      _musicFailedOf.removeWhere((platform) => !next.isOn(platform));
+      if (_musics.isNotEmpty) {
+        _musicFailed = false;
+      } else if (!_musicLoading &&
+          _sources.enabled.every(_musicFailedOf.contains)) {
+        _musicFailed = true;
+      }
+    });
     if (_musicMode(context)) _ensureMusic();
   }
 
@@ -318,8 +391,8 @@ class _DiscoverViewState extends State<DiscoverView> {
       enabledIds: widget.state.homeRecEnabledIds,
       orderIds: widget.state.homeRecOrderIds,
     );
-    if (_musicLoading) return;
     var missing = false;
+    var hasUnrequested = false;
     final String? cat = _musicTag != '全部' ? _musicTag : null;
     for (final MusicPlatform p in _sources.enabled) {
       if (_musics.containsKey(p) || _musicFailedOf.contains(p)) continue;
@@ -337,10 +410,26 @@ class _DiscoverViewState extends State<DiscoverView> {
         }
       }
       missing = true;
+      if (!_loadingPlatforms.contains(p)) {
+        hasUnrequested = true;
+      }
     }
-    if (!missing) return;
+    if (!missing) {
+      if (_musics.isEmpty &&
+          _sources.enabled.every(_musicFailedOf.contains) &&
+          (!_musicFailed || _musicLoading) &&
+          mounted) {
+        setState(() {
+          _musicLoading = false;
+          _musicFailed = true;
+        });
+      }
+      return;
+    }
+    if (_musicLoading && !hasUnrequested) return;
     _musicLoading = true;
-    _loadMusic();
+    _musicFailed = false;
+    unawaited(_loadMusic());
   }
 
   /// 切换分类：先换选中态（胶囊立刻跟手），再重取**所有来源**的歌单。
@@ -366,16 +455,19 @@ class _DiscoverViewState extends State<DiscoverView> {
   /// 避免串台。
   Future<void> _reloadForCat() async {
     final gen = ++_musicGen;
+    _loadingPlatforms = _sources.enabled.toSet();
     await _acctReady;
     if (!mounted || gen != _musicGen) return;
     final cat = _musicTag != '全部' ? _musicTag : null;
     final List<MusicPlatform> platforms =
         List<MusicPlatform>.of(_sources.enabled);
+    _loadingPlatforms = platforms.toSet();
     await Future.wait<void>(<Future<void>>[
       for (final platform in platforms)
         _reloadPlatformForCat(gen, platform, cat),
     ]);
     if (!mounted || gen != _musicGen) return;
+    _loadingPlatforms = const <MusicPlatform>{};
     setState(() {
       _musicLoading = false;
       _musicFailed = _musics.isEmpty;
@@ -399,13 +491,13 @@ class _DiscoverViewState extends State<DiscoverView> {
               cat: cat,
               base: base,
             );
-      if (!mounted || gen != _musicGen) return;
+      if (!mounted || gen != _musicGen || !_sources.isOn(platform)) return;
       setState(() {
         _musics[platform] = feed;
         _musicFailedOf.remove(platform);
       });
     } catch (_) {
-      if (!mounted || gen != _musicGen) return;
+      if (!mounted || gen != _musicGen || !_sources.isOn(platform)) return;
       // 有旧内容就留着（别一次换分类失败就把这家抹掉）；没有才记失败。
       if (base == null) setState(() => _musicFailedOf.add(platform));
     }
@@ -416,24 +508,50 @@ class _DiscoverViewState extends State<DiscoverView> {
   ///
   /// [force] 给下拉刷新用：跳过「这家已经有内容就跳过」和进程内缓存两道短路，
   /// 无条件重打一遍网络，回来再把结果整份换上去（见 [_refreshMusic]）。
-  Future<void> _loadMusic({bool force = false}) async {
+  /// [refreshAccounts] 为真时重新读取最新 [AccountStore]，确保登录后重试/刷新
+  /// 立刻切换到账号个性化推荐。
+  Future<void> _loadMusic({
+    bool force = false,
+    bool refreshAccounts = false,
+  }) async {
     final gen = ++_musicGen;
+    _loadingPlatforms = _sources.enabled.toSet();
     // 等账号读出来再发请求：这一次请求就是最终内容，不做「先游客后登录」两遍。
-    await _acctReady;
+    if (refreshAccounts) {
+      await _reloadAccounts();
+    } else {
+      await _acctReady;
+    }
     if (!mounted || gen != _musicGen) return;
     final String? cat = _musicTag != '全部' ? _musicTag : null;
     final List<MusicPlatform> platforms =
         List<MusicPlatform>.of(_sources.enabled);
+    _loadingPlatforms = platforms.toSet();
     await Future.wait<void>(<Future<void>>[
       for (final platform in platforms)
         _loadMusicPlatform(gen, platform, cat, force: force),
     ]);
     if (!mounted || gen != _musicGen) return;
+    _loadingPlatforms = const <MusicPlatform>{};
     setState(() {
       _musicLoading = false;
       // 一家都没回来才算整页失败：其余几家还有内容就先看着。
       _musicFailed = _musics.isEmpty;
     });
+  }
+
+  /// 重新读一次本机账号会话（给重试 / 下拉刷新用，及时感知设置页的新登录态）。
+  Future<AccountBook> _reloadAccounts() async {
+    AccountBook book = AccountBook.empty;
+    try {
+      book = await const AccountStore().load();
+    } catch (_) {
+      book = AccountBook.empty;
+    }
+    if (!mounted) return book;
+    _accounts = book;
+    _acctLoaded = true;
+    return book;
   }
 
   /// 并发取数中的单平台分支：缓存 → 网络 → 登录态过期再游客重试。
@@ -456,7 +574,7 @@ class _DiscoverViewState extends State<DiscoverView> {
         ? null
         : MusicFeed.cachedOf(platform, cookie: cookie, cat: cat);
     if (cached != null) {
-      if (!mounted || gen != _musicGen) return;
+      if (!mounted || gen != _musicGen || !_sources.isOn(platform)) return;
       setState(() => _musics[platform] = cached);
       return;
     }
@@ -474,7 +592,7 @@ class _DiscoverViewState extends State<DiscoverView> {
           cat: cat,
         );
       }
-      if (!mounted || gen != _musicGen) return;
+      if (!mounted || gen != _musicGen || !_sources.isOn(platform)) return;
       setState(() {
         if (feed.isEmpty) {
           // 强制刷新时这家原来就有内容（旧的一份还在 _musics 里）：留旧的，
@@ -485,7 +603,7 @@ class _DiscoverViewState extends State<DiscoverView> {
         }
       });
     } catch (_) {
-      if (!mounted || gen != _musicGen) return;
+      if (!mounted || gen != _musicGen || !_sources.isOn(platform)) return;
       // 同上：屏上还有旧内容就别把它抹成错误态。
       if (_musics.containsKey(platform)) return;
       setState(() => _musicFailedOf.add(platform));
@@ -542,17 +660,17 @@ class _DiscoverViewState extends State<DiscoverView> {
       _musicFailed = false;
       _musicLoading = true;
     });
-    _loadMusic();
+    unawaited(_loadMusic(refreshAccounts: true));
   }
 
-  /// 下拉刷新（音乐模式）：清缓存 → 强制重取三家（保留当前分类）。
+  /// 下拉刷新（音乐模式）：清缓存 → 重读最新账号 → 强制重取三家（保留当前分类）。
   Future<void> _refreshMusic() async {
     MusicFeed.clearCache();
     // **不再清 _musics**。清空会让 AnimatedSwitcher 把整棵列表换成骨架，而
     // CupertinoSliverRefreshControl 就在那棵树里 —— 手指还按着，转轮连同列表
     // 一起被拆掉，屏上还会闪一帧骨架。改成 force 覆盖刷新：新数据回来之前
     // 旧歌单继续挂在屏上，成功后由 _loadMusicPlatform 按平台整份替换。
-    await _loadMusic(force: true);
+    await _loadMusic(force: true, refreshAccounts: true);
   }
 
   /// 下拉刷新（听书模式）：清缓存后重取书目。
@@ -613,7 +731,8 @@ class _DiscoverViewState extends State<DiscoverView> {
   Widget build(BuildContext context) {
     final bool dark = Theme.of(context).brightness == Brightness.dark;
     final Widget body;
-    if (_musicMode(context)) {
+    final bool music = _musicMode(context);
+    if (music) {
       final Widget phaseBody = _musicPage(context, dark);
       // 骨架 / 内容 / 错误之间淡入淡出；key 只随阶段变化，滚动与播放状态更新
       // 不会重建整棵子树。
@@ -633,6 +752,7 @@ class _DiscoverViewState extends State<DiscoverView> {
       final HomeFeed? feed = _feed;
       final Widget phaseBody;
       if (feed == null) {
+        _resetCollapse(false);
         phaseBody =
             _failed ? _failedState(context, dark) : _skeleton(context, dark);
       } else {
@@ -1589,6 +1709,8 @@ class _DiscoverViewState extends State<DiscoverView> {
 
   Widget _musicPage(BuildContext context, bool dark) {
     if (_musics.isEmpty) {
+      // 骨架/错误态没有滚动视图挂着 _musicScroll：先复位，避免顶栏卡在折叠态。
+      _resetCollapse(true);
       return _musicFailed
           ? _musicError(context, dark)
           : _musicSkeleton(context, dark);

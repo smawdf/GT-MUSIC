@@ -313,7 +313,17 @@ class _MusicQueuePageState extends State<MusicQueuePage>
   }
 
   void _onQueueChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if ((_q.items.isEmpty || _q.orderPosition <= 0) && _historyHeight != 0.0) {
+      _historyHeight = 0.0;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _publishHeaderOffset();
+        _syncStickyControls();
+        _revealCurrentIfNeeded();
+      });
+    }
+    setState(() {});
   }
 
   void _onScroll() {
@@ -471,12 +481,13 @@ class _MusicQueuePageState extends State<MusicQueuePage>
     return _q.items.indexOf(item);
   }
 
-  void _removeItem(QueueItem item, int actualIndex) {
-    if (actualIndex >= 0 && actualIndex < _q.items.length) {
-      if (actualIndex != _q.index) {
-        _q.removeAt(actualIndex);
-      }
+  bool _removeItem(QueueItem item, [int? preferredIndex]) {
+    final idx = preferredIndex ?? _rawIndexOf(item);
+    if (idx >= 0 && idx < _q.items.length && idx != _q.index) {
+      _q.removeAt(idx);
+      return true;
     }
+    return false;
   }
 
   /// 长按一行 → 贴着这一行弹出条目菜单（MeiloX PlayerQueuePage.kt:1214
@@ -485,7 +496,6 @@ class _MusicQueuePageState extends State<MusicQueuePage>
   Future<void> _showRowMenu(
     BuildContext rowContext,
     QueueItem item,
-    int actualIndex,
   ) async {
     final box = rowContext.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
@@ -520,8 +530,9 @@ class _MusicQueuePageState extends State<MusicQueuePage>
           icon: AppIcons.delete,
           destructive: true,
           onTap: () {
-            _removeItem(item, actualIndex);
-            showToast('已移出队列');
+            if (_removeItem(item, _rawIndexOf(item))) {
+              showToast('已移出队列');
+            }
           },
         ),
       ],
@@ -545,6 +556,15 @@ class _MusicQueuePageState extends State<MusicQueuePage>
     final historyItems = hasValidCurrent && displayPos > 0
         ? displayOrder.sublist(0, displayPos)
         : const <QueueItem>[];
+    if (historyItems.isEmpty && _historyHeight != 0.0) {
+      _historyHeight = 0.0;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _publishHeaderOffset();
+        _syncStickyControls();
+        _revealCurrentIfNeeded();
+      });
+    }
     final upcomingItems = hasValidCurrent && displayPos + 1 < displayOrder.length
         ? displayOrder.sublist(displayPos + 1)
         : (hasValidCurrent ? <QueueItem>[] : displayOrder);
@@ -1295,7 +1315,9 @@ class _MusicQueuePageState extends State<MusicQueuePage>
             onTap: null,
             borderRadius: BorderRadius.circular(10),
             child: Container(
-              height: AmLayout.queueRowHeight,
+              constraints: const BoxConstraints(
+                minHeight: AmLayout.queueRowHeight,
+              ),
               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(10),
@@ -1316,6 +1338,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       mainAxisAlignment: MainAxisAlignment.center,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -1593,7 +1616,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
     final Color baseInk = widget.dark ? Colors.white : Colors.black;
 
     final rowContent = Container(
-      height: AmLayout.queueRowHeight,
+      constraints: const BoxConstraints(minHeight: AmLayout.queueRowHeight),
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(10),
@@ -1626,6 +1649,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
           const SizedBox(width: 12),
           Expanded(
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1687,7 +1711,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
           onTap: () => _playItem(item),
           onLongPress: isCurrent
               ? null
-              : () => _showRowMenu(rowContext, item, actualIndex),
+              : () => _showRowMenu(rowContext, item),
           builder: (context, pressed) => AnimatedScale(
             scale: pressed ? 0.985 : 1,
             duration: Motion.fast,
@@ -1708,7 +1732,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
       rowWidget = Dismissible(
         key: ValueKey('dismiss_${item.bookId}#${item.epIndex}#$actualIndex'),
         direction: DismissDirection.endToStart,
-        onDismissed: (_) => _removeItem(item, actualIndex),
+        onDismissed: (_) => _removeItem(item, _rawIndexOf(item)),
         background: Container(
           margin: const EdgeInsets.symmetric(
             horizontal: AmLayout.lyricHeaderInset - 5,

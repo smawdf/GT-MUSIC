@@ -905,13 +905,14 @@ class AppState extends ChangeNotifier {
     unawaited(LxScriptStore.save(lxScripts));
   }
 
-  /// 只比原文与开关：改描述文字不算变（免得白重建一次沙箱）。
+  /// 比对脚本身份、原文、开关与来源链接（任一项变了都必须落盘）。
   static bool _sameScripts(List<LxScript> a, List<LxScript> b) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
       if (a[i].id != b[i].id ||
           a[i].raw != b[i].raw ||
-          a[i].enabled != b[i].enabled) {
+          a[i].enabled != b[i].enabled ||
+          a[i].sourceUrl != b[i].sourceUrl) {
         return false;
       }
     }

@@ -904,13 +904,6 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
 
     final playing = _st.playing;
     final dur = _st.duration;
-    final pos = _st.position;
-    final remaining = dur > pos ? dur - pos : Duration.zero;
-    final frac = dur.inMilliseconds <= 0
-        ? 0.0
-        : (_dragValue ?? (_st.position.inMilliseconds / dur.inMilliseconds))
-              .clamp(0.0, 1.0)
-              .toDouble();
 
     _viewportHeight = MediaQuery.sizeOf(context).height;
 
@@ -1020,15 +1013,11 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
                                 _titleBlock(title: title, sub: sub),
                                 _errorBanner(),
                                 const SizedBox(height: 6),
-                                _progress(
-                                  dur: dur,
-                                  pos: pos,
-                                  remaining: remaining,
-                                  frac: frac,
-                                ),
+                                _progress(dur: dur),
                                 const SizedBox(height: 8),
                                 _controls(playing: playing),
                                 const SizedBox(height: 8),
+                                _volumePanel(),
                                 _bottomRow(),
                                 const SizedBox(height: 12),
                               ],
@@ -1044,40 +1033,40 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
                   return shell(
                     SingleChildScrollView(
                       physics: const ClampingScrollPhysics(),
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minHeight: constraints.maxHeight,
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            SizedBox(
-                              height: math.max(
-                                120.0,
-                                constraints.maxHeight * 0.35,
-                              ),
-                              child: _showLyrics
-                                  ? _lyricsPage()
-                                  : _cover(coverUrl),
+                      // 短屏（<560dp）兜底：列高按内容自然撑开，不再用
+                      // ConstrainedBox(minHeight: 视口) + spaceBetween 把每一行
+                      // 强行钉在视口里。520/540dp 上那套等距撑满会把最后一行
+                      // (_bottomRow) 连底部呼吸一起挤出视口约 40dp；改成
+                      // mainAxisSize.min + 可滚动，内容超高时整列可滑，核心控件
+                      // 一律可达、不裁切，也不会触发 RenderFlex overflow。
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // 封面/歌词位短屏自适应：高度随视口收缩，最低 88dp；
+                          // 不再固定放大到视口 35% 之外还叠加等距撑满。
+                          SizedBox(
+                            height: math.max(
+                              88.0,
+                              constraints.maxHeight * 0.28,
                             ),
-                            _titleBlock(title: title, sub: sub),
-                            _errorBanner(),
-                            const SizedBox(height: 6),
-                            _progress(
-                              dur: dur,
-                              pos: pos,
-                              remaining: remaining,
-                              frac: frac,
-                            ),
-                            const SizedBox(height: 8),
-                            _controls(playing: playing),
-                            const SizedBox(height: 10),
-                            _volumePanel(),
-                            const SizedBox(height: 8),
-                            _bottomRow(),
-                            const SizedBox(height: 16),
-                          ],
-                        ),
+                            child: _showLyrics
+                                ? _lyricsPage()
+                                : _cover(coverUrl),
+                          ),
+                          _titleBlock(title: title, sub: sub),
+                          _errorBanner(),
+                          const SizedBox(height: 6),
+                          _progress(dur: dur),
+                          const SizedBox(height: 8),
+                          _controls(playing: playing),
+                          const SizedBox(height: 10),
+                          _volumePanel(),
+                          const SizedBox(height: 8),
+                          _bottomRow(),
+                          // 底部呼吸压缩到 8dp（原 16dp），省下的高度全部让给
+                          // 核心控件；超高部分由外层 SingleChildScrollView 兜底。
+                          const SizedBox(height: 8),
+                        ],
                       ),
                     ),
                   );
@@ -1110,12 +1099,7 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
                       _titleBlock(title: title, sub: sub),
                       _errorBanner(),
                       const SizedBox(height: 10),
-                      _progress(
-                        dur: dur,
-                        pos: pos,
-                        remaining: remaining,
-                        frac: frac,
-                      ),
+                      _progress(dur: dur),
                       const SizedBox(height: 14),
                       _controls(playing: playing),
                       const SizedBox(height: 18),
@@ -1433,6 +1417,7 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
       child: LyricsPane(
         rid: _st.episode(_st.bookId, _st.epIndex)?.rid ?? '',
         position: _st.position,
+        positionListenable: _st.positionListenable,
         // 听书多数时候没有词条，落空态；真带上词条时也按同一个连续时钟走，
         // 免得两个页面各自一套时间轴。
         playing: _st.playing,
@@ -1715,12 +1700,7 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
     );
   }
 
-  Widget _progress({
-    required Duration dur,
-    required Duration pos,
-    required Duration remaining,
-    required double frac,
-  }) {
+  Widget _progress({required Duration dur}) {
     // 两端时间：左 12sp Medium、右 11sp Bold，都是纯白
     // （AppleMusicProgressSlider.kt:238-243 / :259-273）。
     final timeStyle = MeiloType.style(
@@ -1734,87 +1714,103 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
       fontSize: 11,
       fontWeight: FontWeight.w700,
     );
-    return Padding(
-      // 水平内缩 26（AppleMusicDimensions.kt:8 progressInset）。
-      padding: const EdgeInsets.symmetric(horizontal: _kProgressInset),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // 纯色轨道，不做液态玻璃：常态 7dp、按住 12dp、容器高 20dp
-          // （AppleMusicProgressSlider.kt:150 / :111-114）。粗细走
-          // spring(dampingRatio .6, stiffness 200) 而不是线性 tween ——
-          // 源码就是弹回去的，松手那一刻能看见一点回弹。
-          //
-          // SliderTheme 里 noThumb + overlay 0：只有一条棒，没有圆圈；
-          // 已播纯白、未播白 α0.5（:227-233）。tap-to-seek 是 Slider 自带的。
-          SizedBox(
-            height: 20,
-            child: AnimatedBuilder(
-              animation: _trackCtl,
-              builder: (context, child) => SliderTheme(
-                data: _sliderTheme(trackHeight: _trackCtl.value),
-                child: child!,
-              ),
-              child: Slider(
-                value: (_dragValue ?? frac).clamp(0.0, 1.0),
-                onChangeStart: (v) {
-                  HapticFeedback.lightImpact();
-                  _animateTrack(_kTrackPressed);
-                  setState(() => _dragValue = v);
-                },
-                onChanged: (v) => setState(() => _dragValue = v),
-                // 拖动全程只改 _dragValue（实时 seek 会把 just_audio 拖卡），
-                // 松手才真正 seek。
-                onChangeEnd: (v) {
-                  _animateTrack(_kTrackIdle);
-                  setState(() => _dragValue = null);
-                  if (dur > Duration.zero) _pl.seek(dur * v);
-                },
-              ),
-            ),
-          ),
-          // 时间行与轨道同宽：noThumb/noOverlay 之后轨道不再自带 overlay 内缩，
-          // 若这里还留 9dp 内缩，两端数字会比条形两端各缩进一截（用户报的「突出一截」）。
-          Padding(
-            // 时间行内缩 1dp、最小高 22dp（同文件 :244-248）。
-            padding: const EdgeInsets.symmetric(horizontal: 1),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 22),
-              child: Row(
-                children: [
-                  Text(fmt(pos), style: timeStyle),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      child: Center(child: _episodePill()),
-                    ),
+    // 进度条与两端时间局部订阅 positionListenable：duration 不变时也能平滑刷新，
+    // 同时避免整页 PlayView 每 200ms 重建。
+    return ValueListenableBuilder<Duration>(
+      valueListenable: _st.positionListenable,
+      builder: (context, livePos, _) {
+        final pos = _dragValue != null && dur > Duration.zero
+            ? dur * _dragValue!
+            : livePos;
+        final remaining = dur > pos ? dur - pos : Duration.zero;
+        final frac = dur.inMilliseconds <= 0
+            ? 0.0
+            : (_dragValue ?? (livePos.inMilliseconds / dur.inMilliseconds))
+                  .clamp(0.0, 1.0)
+                  .toDouble();
+        return Padding(
+          // 水平内缩 26（AppleMusicDimensions.kt:8 progressInset）。
+          padding: const EdgeInsets.symmetric(horizontal: _kProgressInset),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // 纯色轨道，不做液态玻璃：常态 7dp、按住 12dp、容器高 20dp
+              // （AppleMusicProgressSlider.kt:150 / :111-114）。粗细走
+              // spring(dampingRatio .6, stiffness 200) 而不是线性 tween ——
+              // 源码就是弹回去的，松手那一刻能看见一点回弹。
+              //
+              // SliderTheme 里 noThumb + overlay 0：只有一条棒，没有圆圈；
+              // 已播纯白、未播白 α0.5（:227-233）。tap-to-seek 是 Slider 自带的。
+              SizedBox(
+                height: 20,
+                child: AnimatedBuilder(
+                  animation: _trackCtl,
+                  builder: (context, child) => SliderTheme(
+                    data: _sliderTheme(trackHeight: _trackCtl.value),
+                    child: child!,
                   ),
-                  // 右端可点：'-剩余' ↔ '完 23:40'。用最小命中区包住这行数字
-                  // （文字本身 12dp 高，手指点不中），敲一下就换，带一下选择触感。
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      setState(() => _endClock = !_endClock);
+                  child: Slider(
+                    value: (_dragValue ?? frac).clamp(0.0, 1.0),
+                    onChangeStart: (v) {
+                      HapticFeedback.lightImpact();
+                      _animateTrack(_kTrackPressed);
+                      setState(() => _dragValue = v);
                     },
-                    child: Semantics(
-                      button: true,
-                      label: _endClock ? '显示剩余时长' : '显示预计播完时间',
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Text(
-                          _rightTimeLabel(remaining),
-                          style: rightStyle,
+                    onChanged: (v) => setState(() => _dragValue = v),
+                    // 拖动全程只改 _dragValue（实时 seek 会把 just_audio 拖卡），
+                    // 松手才真正 seek。
+                    onChangeEnd: (v) {
+                      _animateTrack(_kTrackIdle);
+                      setState(() => _dragValue = null);
+                      if (dur > Duration.zero) _pl.seek(dur * v);
+                    },
+                  ),
+                ),
+              ),
+              // 时间行与轨道同宽：noThumb/noOverlay 之后轨道不再自带 overlay 内缩，
+              // 若这里还留 9dp 内缩，两端数字会比条形两端各缩进一截（用户报的「突出一截」）。
+              Padding(
+                // 时间行内缩 1dp、最小高 22dp（同文件 :244-248）。
+                padding: const EdgeInsets.symmetric(horizontal: 1),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 22),
+                  child: Row(
+                    children: [
+                      Text(fmt(pos), style: timeStyle),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Center(child: _episodePill()),
                         ),
                       ),
-                    ),
+                      // 右端可点：'-剩余' ↔ '完 23:40'。用最小命中区包住这行数字
+                      // （文字本身 12dp 高，手指点不中），敲一下就换，带一下选择触感。
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _endClock = !_endClock);
+                        },
+                        child: Semantics(
+                          button: true,
+                          label: _endClock ? '显示剩余时长' : '显示预计播完时间',
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Text(
+                              _rightTimeLabel(remaining),
+                              style: rightStyle,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
-            ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 

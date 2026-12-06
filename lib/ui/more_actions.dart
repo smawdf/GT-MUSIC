@@ -149,12 +149,12 @@ Future<void> showMoreActionsSheet({
     // 统一走 showIosModalSheet：320ms 上 / 260ms 下的 iOS 抽屉节奏，
   // 底色与圆角交给 IosSheetPlate，不再叠一层 Material 白面。
     barrierColor: Colors.black.withValues(alpha: 0.35),
-    builder: (ctx) => SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
-        child: IosSheetPlate(
-          dark: dark,
+    builder: (ctx) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
+      child: IosSheetPlate(
+        dark: dark,
+        child: SafeArea(
+          top: false,
           child: Theme(
             data: sheetTheme(dark),
             child: MoreActionsSheet(
@@ -849,12 +849,12 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
       // 统一走 showIosModalSheet：320ms 上 / 260ms 下的 iOS 抽屉节奏，
     // 底色与圆角交给 IosSheetPlate，不再叠一层 Material 白面。
       barrierColor: Colors.black.withValues(alpha: 0.35),
-      builder: (ctx) => SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
-          child: IosSheetPlate(
-            dark: _dark,
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
+        child: IosSheetPlate(
+          dark: _dark,
+          child: SafeArea(
+            top: false,
             child: Theme(
               data: sheetTheme(_dark),
               child: Column(
@@ -908,6 +908,7 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
         ),
       ),
     );
+    if (!mounted) return;
     if (picked != null) {
       // 先落本地（子表关掉前那一帧勾号就是新值），再交回宿主。
       setState(() => _speed = picked);
@@ -925,12 +926,12 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
       // 统一走 showIosModalSheet：320ms 上 / 260ms 下的 iOS 抽屉节奏，
     // 底色与圆角交给 IosSheetPlate，不再叠一层 Material 白面。
       barrierColor: Colors.black.withValues(alpha: 0.35),
-      builder: (ctx) => SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
-          child: IosSheetPlate(
-            dark: _dark,
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
+        child: IosSheetPlate(
+          dark: _dark,
+          child: SafeArea(
+            top: false,
             child: Theme(
               data: sheetTheme(_dark),
               child: Column(
@@ -1377,12 +1378,12 @@ Future<void> showSongInfoSheet({
     // 统一走 showIosModalSheet：320ms 上 / 260ms 下的 iOS 抽屉节奏，
   // 底色与圆角交给 IosSheetPlate，不再叠一层 Material 白面。
     barrierColor: Colors.black.withValues(alpha: 0.35),
-    builder: (ctx) => SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
-        child: IosSheetPlate(
-          dark: dark,
+    builder: (ctx) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
+      child: IosSheetPlate(
+        dark: dark,
+        child: SafeArea(
+          top: false,
           child: Theme(
             data: sheetTheme(dark),
             child: SongInfoSheet(

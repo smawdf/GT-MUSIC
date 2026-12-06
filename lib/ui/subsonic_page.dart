@@ -98,6 +98,10 @@ class SubsonicPageState extends State<SubsonicPage> {
   /// 正在入库的专辑 id：那一行换成转圈，同时挡住连点。
   String? _openingId;
 
+  /// 配置/浏览会话代次：保存、清除或重置浏览态时递增，让在途的探活、
+  /// 读专辑列表、单本入库返回时自动丢弃，绝不覆写新服务器状态。
+  int _epoch = 0;
+
   @override
   void initState() {
     super.initState();
@@ -120,8 +124,9 @@ class SubsonicPageState extends State<SubsonicPage> {
 
   /// 设置页没给配置时的兜底：自己读一次盘。
   Future<void> _loadFromStore() async {
+    final epoch = _epoch;
     final cfg = await const SubsonicStore().load();
-    if (!mounted || cfg == null) return;
+    if (!mounted || cfg == null || epoch != _epoch) return;
     // 读盘期间用户可能已经自己填了：盘上的旧值不许覆盖他正在打的字。
     if (_saved != null || _baseCtl.text.isNotEmpty) return;
     setState(() => _apply(cfg));
@@ -169,6 +174,7 @@ class SubsonicPageState extends State<SubsonicPage> {
   }
 
   void _resetBrowse() {
+    _epoch++;
     _dropClient();
     _albums = const [];
     _loadingAlbums = false;
@@ -186,6 +192,7 @@ class SubsonicPageState extends State<SubsonicPage> {
     if (_testing) return;
     FocusScope.of(context).unfocus();
     HapticFeedback.selectionClick();
+    final epoch = _epoch;
     setState(() {
       _testing = true;
       _ping = null;
@@ -200,9 +207,9 @@ class SubsonicPageState extends State<SubsonicPage> {
       ping = SubsonicPing.classify(0, _readable(e));
     } finally {
       client.dispose();
-      if (mounted) setState(() => _testing = false);
+      if (mounted && epoch == _epoch) setState(() => _testing = false);
     }
-    if (!mounted) return;
+    if (!mounted || epoch != _epoch) return;
     setState(() => _ping = ping);
   }
 
@@ -215,7 +222,12 @@ class SubsonicPageState extends State<SubsonicPage> {
     }
     FocusScope.of(context).unfocus();
     HapticFeedback.selectionClick();
-    setState(() => _saving = true);
+    _epoch++;
+    setState(() {
+      _saving = true;
+      _testing = false;
+      _ping = null;
+    });
     try {
       await const SubsonicStore().save(cfg);
     } finally {
@@ -240,14 +252,16 @@ class SubsonicPageState extends State<SubsonicPage> {
   }
 
   Future<void> _clear() async {
+    if (_saving || _testing) return;
     final ok = await confirmDestructive(
       context,
       title: '清除自建库配置？',
       message: '清掉服务器地址和账号后，已经入库的书还在，但再要联网读新书得重新配置。',
       action: '清除配置',
     );
-    if (!ok || !mounted) return;
+    if (!ok || !mounted || _saving || _testing) return;
     HapticFeedback.mediumImpact();
+    _epoch++;
     await const SubsonicStore().clear();
     if (!mounted) return;
     setState(() {
@@ -256,6 +270,7 @@ class SubsonicPageState extends State<SubsonicPage> {
       _passCtl.clear();
       _saved = null;
       _ping = null;
+      _testing = false;
       _showPass = false;
       _resetBrowse();
     });
@@ -267,6 +282,8 @@ class SubsonicPageState extends State<SubsonicPage> {
     if (_loadingAlbums) return;
     final client = _ensureClient();
     if (client == null) return;
+    final epoch = _epoch;
+    final offset = more ? _albums.length : 0;
     setState(() {
       _loadingAlbums = true;
       _albumError = null;
@@ -278,9 +295,9 @@ class SubsonicPageState extends State<SubsonicPage> {
     try {
       final page = await client.albums(
         size: kSubsonicPageSize,
-        offset: more ? _albums.length : 0,
+        offset: offset,
       );
-      if (!mounted) return;
+      if (!mounted || epoch != _epoch) return;
       setState(() {
         _albums = [..._albums, ...page];
         // 不满一批就是到底了：Subsonic 没有「总数」可问，只能靠这一批的长度
@@ -290,7 +307,7 @@ class SubsonicPageState extends State<SubsonicPage> {
         _albumsLoaded = true;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || epoch != _epoch) return;
       setState(() {
         _loadingAlbums = false;
         _albumsLoaded = true;
@@ -307,22 +324,23 @@ class SubsonicPageState extends State<SubsonicPage> {
     if (_openingId != null) return;
     final client = _ensureClient();
     if (client == null) return;
+    final epoch = _epoch;
     HapticFeedback.selectionClick();
     setState(() => _openingId = album.id);
     try {
       final book = await client.album(album.id);
+      if (!mounted || epoch != _epoch) return;
       widget.state.adoptRemote(book);
-      if (!mounted) return;
       showToast(
         book.total <= 0
             ? '《${book.title}》已入库'
             : '《${book.title}》已入库 · ${book.total} 首',
       );
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || epoch != _epoch) return;
       showToast('这本没读下来：${_readable(e)}');
     } finally {
-      if (mounted) setState(() => _openingId = null);
+      if (mounted && epoch == _epoch) setState(() => _openingId = null);
     }
   }
 
@@ -390,7 +408,7 @@ class SubsonicPageState extends State<SubsonicPage> {
               _ActionRow(
                 label: '清除配置',
                 color: MeiloSkin.destructive(dark),
-                onTap: _saving ? null : _clear,
+                onTap: _saving || _testing ? null : _clear,
               ),
             ],
           ),

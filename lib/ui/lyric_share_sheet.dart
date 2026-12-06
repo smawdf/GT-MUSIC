@@ -25,7 +25,8 @@ import '../music_lyrics.dart';
 import 'common.dart' show CoverArt;
 import 'ios/app_icons.dart';
 import 'ios/kit.dart' show IosSwitch;
-import 'ios/sheet.dart' show IosSheetGrip, IosSheetPlate, iosSheetHeight;
+import 'ios/sheet.dart'
+    show IosSheetGrip, IosSheetPlate, iosSheetHeight, showIosModalSheet;
 import 'sheet.dart' show sheetTheme;
 import 'toast.dart' show showToast;
 
@@ -107,18 +108,15 @@ Future<void> showLyricShareSheet({
   LyricSharePngExporter? onExportPng,
   LyricShareSystemHandler? onSystemShare,
 }) {
-  return showModalBottomSheet<void>(
+  return showIosModalSheet<void>(
     context: context,
-    backgroundColor: Colors.transparent,
     barrierColor: Colors.black.withValues(alpha: 0.45),
-    isScrollControlled: true,
-    useRootNavigator: false,
-    builder: (ctx) => SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
-        child: IosSheetPlate(
-          dark: dark,
+    builder: (ctx) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
+      child: IosSheetPlate(
+        dark: dark,
+        child: SafeArea(
+          top: false,
           child: Theme(
             data: sheetTheme(dark),
             child: LyricShareSheet(

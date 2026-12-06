@@ -185,6 +185,7 @@ class _ShelfViewState extends State<ShelfView>
   /// 首页「已置顶」区。空 = 整块不画（不占位）。
   List<LibraryPin> _pins = const <LibraryPin>[];
   bool _loadingMine = false;
+  int _mineGen = 0;
 
   /// 上一次排「我的音乐」用的账号/推荐位顺序。首页顺序在别处改过时用它判断
   /// 需不需要立刻重排「我喜欢 / 我的歌单」。
@@ -381,6 +382,7 @@ class _ShelfViewState extends State<ShelfView>
   /// [MyMusic.loggedOut] 上，界面只多一行灰字提示。
   /// [force] 绕开 [fetchMyMusic] 的 5 分钟缓存 —— 失败重试要真的重打一次。
   Future<void> _loadMine({bool force = false}) async {
+    final gen = ++_mineGen;
     _lastOrderKey = widget.state.homeRecOrderIds.join(',');
     AccountBook book = AccountBook.empty;
     try {
@@ -388,6 +390,7 @@ class _ShelfViewState extends State<ShelfView>
     } catch (_) {
       // 读盘失败当作未登录：页面照常可用，只是没有账号那两段。
     }
+    if (!mounted || gen != _mineGen) return;
     // 支持「我的音乐」的两家：网易云、QQ。谁登录了就拉谁，多个账号就合并 ——
     // 之前写死只读网易云 cookie，只登录 QQ 的用户「我喜欢」永远是空的。
     // 酷狗 / 喜马拉雅的「我的」还没接，不在这里。
@@ -422,17 +425,27 @@ class _ShelfViewState extends State<ShelfView>
       final c = book.cookieOf(p);
       if (c != null && c.isNotEmpty) cookies[p] = c;
     }
-    if (!mounted) return;
+    if (!mounted || gen != _mineGen) return;
     if (cookies.isEmpty) {
-      setState(() => _mine = const MyMusic.loggedOut(AccountPlatform.netease));
+      setState(() {
+        _loadingMine = false;
+        _mine = const MyMusic.loggedOut(AccountPlatform.netease);
+      });
       return;
     }
     setState(() => _loadingMine = true);
-    final parts = await Future.wait(<Future<MyMusic>>[
-      for (final e in cookies.entries)
-        fetchMyMusic(platform: e.key, cookie: e.value, force: force),
-    ]);
-    if (!mounted) return;
+    final List<MyMusic> parts;
+    try {
+      parts = await Future.wait(<Future<MyMusic>>[
+        for (final e in cookies.entries)
+          fetchMyMusic(platform: e.key, cookie: e.value, force: force),
+      ]);
+    } catch (_) {
+      if (!mounted || gen != _mineGen) return;
+      setState(() => _loadingMine = false);
+      return;
+    }
+    if (!mounted || gen != _mineGen) return;
     final liked = <MusicSong>[];
     final likedSeen = <String>{};
     final playlists = <MusicPlaylist>[];

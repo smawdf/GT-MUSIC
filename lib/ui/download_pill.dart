@@ -282,7 +282,12 @@ class _TaskRow extends StatelessWidget {
           ClipRRect(
             borderRadius: BorderRadius.circular(2),
             child: LinearProgressIndicator(
-              value: task.progress,
+              // 单曲任务按已收字节推进；原来固定用集数进度 progress，
+              // 而单曲的 total/done 始终是 0/1，进度条就一直卡在 0%。
+              // 总量未知时传 null 走不定进度，和上方圆形指示器保持一致。
+              value: (task.isSingle && (task.expectedBytes ?? 0) <= 0)
+                  ? null
+                  : task.progressRatio,
               minHeight: 3,
               color: accent,
               backgroundColor: MeiloSkin.hairline(dark),

@@ -879,7 +879,6 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       setState(() => _pane = NowPlayingPane.lyrics);
       _lyricsControlsVisible = true;
       _armControlsHide();
-      _lastDetailPane = NowPlayingPane.lyrics;
       _setDetail(NowPlayingPane.lyrics);
       return;
     }
@@ -889,7 +888,6 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
         return;
       }
       setState(() => _pane = NowPlayingPane.queue);
-      _lastDetailPane = NowPlayingPane.queue;
       _setDetail(NowPlayingPane.queue);
       // 已经建好的队列页不会重新 initState：每次点进来都重新滚到当前这一条。
       _queueReveal.value++;
@@ -2535,12 +2533,18 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   String _qualityChipLabel(MusicPlatform platform) =>
       _effectiveQuality(platform).label;
 
+  bool _matchesTrackSnapshot(String bookId, int epIndex, String rid) =>
+      _s.bookId == bookId && _s.epIndex == epIndex && (_ep?.rid ?? '') == rid;
+
   /// 点胶囊弹出的那张表：上半换源、下半音质。
   ///
   /// 勾打在**实际在放的那一档**上（与胶囊文字同源）：选了母带但平台只给无损时，
   /// 表里勾的也是无损 —— 两处必须一致，否则用户以为自己没切成功。actual 还没
   /// 解析出来时表内退回设置值。
   Future<void> _openQualityMenu(MusicPlatform platform) async {
+    final snapBookId = _s.bookId;
+    final snapEpIndex = _s.epIndex;
+    final snapRid = _ep?.rid ?? '';
     final prefs = MusicQualityPrefs.decode(_s.musicQualitySpec);
     final wanted = prefs.of(platform);
     final artist = _artist.trim();
@@ -2549,9 +2553,9 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     final pick = await showTuneSheet(
       context: context,
       seed: seed,
-      currentRid: _ep?.rid ?? '',
+      currentRid: snapRid,
       wanted: wanted,
-      actual: widget.player.qualityFor(_ep?.rid ?? ''),
+      actual: widget.player.qualityFor(snapRid),
       // 底表跟应用主题走，不跟这一页的深色舞台走（见 MeiloSkin.sheetDark）：
       // 浅色主题下这块表该是白底，跟设置页、搜索页一套，而不是一块黑。
       dark: MeiloSkin.sheetDark(context),
@@ -2560,14 +2564,35 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     if (!mounted || pick == null) return;
     switch (pick) {
       case TuneSourcePick(:final song):
-        await _switchToSource(song);
+        if (!_matchesTrackSnapshot(snapBookId, snapEpIndex, snapRid)) {
+          showToast('当前曲目已切换，已取消换源');
+          return;
+        }
+        await _switchToSource(
+          song,
+          expectedBookId: snapBookId,
+          expectedEpIndex: snapEpIndex,
+          expectedRid: snapRid,
+        );
       case TuneQualityPick(:final quality):
-        await _applyQuality(platform, quality, prefs);
+        await _applyQuality(
+          platform,
+          quality,
+          prefs,
+          reloadIfSameTrack: _matchesTrackSnapshot(
+            snapBookId,
+            snapEpIndex,
+            snapRid,
+          ),
+        );
     }
   }
 
   /// B 站音轨没有音质档位，但可以换到别的音乐平台：只开「换源」半边。
   Future<void> _openBiliSourceMenu() async {
+    final snapBookId = _s.bookId;
+    final snapEpIndex = _s.epIndex;
+    final snapRid = _ep?.rid ?? '';
     // 合集大标题常带「【Hi-Res】《晴天》现场版」与 UP 主名；换源只认歌名，
     // 多 P 时优先当前分 P 的标题。
     final epName = _ep?.name.trim() ?? '';
@@ -2577,24 +2602,47 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     final pick = await showTuneSheet(
       context: context,
       seed: seed,
-      currentRid: _ep?.rid ?? '',
+      currentRid: snapRid,
       wanted: MusicQuality.k320, // 不展示音质，仅占位
       showQuality: false,
       dark: MeiloSkin.sheetDark(context),
       state: _s,
     );
     if (!mounted || pick == null) return;
-    if (pick is TuneSourcePick) await _switchToSource(pick.song);
+    if (pick is TuneSourcePick) {
+      if (!_matchesTrackSnapshot(snapBookId, snapEpIndex, snapRid)) {
+        showToast('当前曲目已切换，已取消换源');
+        return;
+      }
+      await _switchToSource(
+        pick.song,
+        expectedBookId: snapBookId,
+        expectedEpIndex: snapEpIndex,
+        expectedRid: snapRid,
+      );
+    }
   }
 
   /// 换到另一家平台的同一首歌。
   ///
   /// 顺序与 [showFailoverSheet] 一致：先换 rid 再重试 —— `retry()` 会重新读
   /// state 里的这一集，反过来的话它拿到的还是那条不要了的 rid，白重试一次。
-  Future<void> _switchToSource(MusicSong song) async {
+  Future<void> _switchToSource(
+    MusicSong song, {
+    String? expectedBookId,
+    int? expectedEpIndex,
+    String? expectedRid,
+  }) async {
     final rid = song.playRid;
     final bookId = _s.bookId;
     if (rid.isEmpty || bookId.isEmpty) return;
+    if (expectedBookId != null &&
+        expectedEpIndex != null &&
+        expectedRid != null &&
+        !_matchesTrackSnapshot(expectedBookId, expectedEpIndex, expectedRid)) {
+      showToast('当前曲目已切换，已取消换源');
+      return;
+    }
     _s.swapEpisodeRid(
       bookId,
       _s.epIndex,
@@ -2614,11 +2662,13 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   Future<void> _applyQuality(
     MusicPlatform platform,
     MusicQuality picked,
-    MusicQualityPrefs prefs,
-  ) async {
+    MusicQualityPrefs prefs, {
+    bool reloadIfSameTrack = true,
+  }) async {
     if (picked == prefs.of(platform)) return;
     _s.markMusicQuality(prefs.withQuality(platform, picked).encode());
     setState(() {});
+    if (!reloadIfSameTrack) return;
     await widget.player.reloadForQuality(_ep?.rid ?? '');
     if (!mounted) return;
     // 报回实际拿到的档：平台降级时用户该知道，否则「设了无损」会一直是错觉。
@@ -2907,12 +2957,25 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     const canNext = true;
     // 出错时只要还有别的曲目可切，「上一首」就必须可用 —— 失败态里位置是 0，
     // 旧判据会把它禁灰，用户连退一首自救都做不到。
-    final canPrev =
+    final alwaysCanPrev =
         q.hasMultiple ||
-        _position > const Duration(seconds: 3) ||
         (widget.player.lastError != null &&
             _s.bookId.isNotEmpty &&
             _s.totalOf(_s.bookId) > 1);
+    Widget buildPrevButton(bool enabled) => AppleMusicSkipButton(
+      forward: false,
+      iconSize: AmLayout.transportSize,
+      targetSize: AmLayout.playSize,
+      enabled: enabled,
+      color: fg,
+      semanticLabel: '上一首',
+      onPressed: () => widget.player.prev(),
+      onLongPress: () {
+        HapticFeedback.mediumImpact();
+        unawaited(widget.player.shift(const Duration(seconds: -15)));
+        showToast('快退 15 秒');
+      },
+    );
     // 三个键的格子等宽（源码是三个 weight(1f) 夹在 0.4f 的 Spacer 之间），
     // 所以中心的播放键天然居中，左右两键的圆心不在「自己那一格的中心」也
     // 无所谓 —— 视觉重量靠图标对齐，不靠盒子对齐。
@@ -2924,20 +2987,15 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
           Expanded(
             flex: 10,
             child: Center(
-              child: AppleMusicSkipButton(
-                forward: false,
-                iconSize: AmLayout.transportSize,
-                targetSize: AmLayout.playSize,
-                enabled: canPrev,
-                color: fg,
-                semanticLabel: '上一首',
-                onPressed: () => widget.player.prev(),
-                onLongPress: () {
-                  HapticFeedback.mediumImpact();
-                  unawaited(widget.player.shift(const Duration(seconds: -15)));
-                  showToast('快退 15 秒');
-                },
-              ),
+              // 单曲队列下只有播放超 3 秒才启用「上一首」（重头播）；局部订阅
+              // positionListenable，避免整页重建又能实时亮起。
+              child: alwaysCanPrev
+                  ? buildPrevButton(true)
+                  : ValueListenableBuilder<Duration>(
+                      valueListenable: _s.positionListenable,
+                      builder: (context, pos, _) =>
+                          buildPrevButton(pos > const Duration(seconds: 3)),
+                    ),
             ),
           ),
           Expanded(
@@ -3208,6 +3266,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       // 控制条自动收起后歌词下半屏恢复清晰，只留极浅底缘渐隐。
       controlsVisible: !_controlsHidden,
       position: _position,
+      positionListenable: _s.positionListenable,
       // 展示时钟只在「真的在放 + 歌词这一层看得见」时转：队列态被
       // `amQueueDetailAlpha` 盖掉，那时还按 60fps 逐字上色是白烧帧。
       //
@@ -3225,6 +3284,10 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       onSeek: (at) => widget.player.seek(at),
       // 换行时把这一句的显示时间交给 AppState：「一键对齐」拿它当锚点。
       onLine: _s.markLyricCursor,
+      // 切行时同步当前活跃行号，让歌词分享卡始终默认预选正在唱的那一句。
+      onActiveIndexChanged: (index) {
+        _loadedLyricIndex = index;
+      },
       // 歌词装载完成（含换歌/校正后重算）时记下当前列表与行号，供分享卡复用。
       onLinesLoaded: (lines, index) {
         _loadedLyricLines = lines;
@@ -3510,7 +3573,6 @@ class _ScrubberState extends State<_Scrubber>
                 },
                 onHorizontalDragCancel: () {
                   widget.onSpeedChanged?.call(null);
-                  widget.onDone(_dragFrac);
                 },
                 child: SizedBox(
                   height: AmLayout.scrubHitHeight,

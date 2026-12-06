@@ -74,12 +74,12 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
     final muted = MeiloSkin.sub(dark);
     final order = widget.router.order();
     final scripts = widget.state.lxScripts;
-    const int preview = 5;
+    const int preview = 6;
 
     Widget scriptRow(int index) {
       final script = scripts[index];
       final bits = <String>[
-        if (script.version.isNotEmpty) 'v${script.version}',
+        if (script.versionLabel.isNotEmpty) script.versionLabel,
         if (script.author.isNotEmpty) script.author,
         if (!script.enabled) '已关闭',
       ];

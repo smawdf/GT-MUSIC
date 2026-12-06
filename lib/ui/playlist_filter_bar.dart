@@ -39,9 +39,16 @@ String _sortKey(String text) {
   final s = text.trim();
   if (s.isEmpty) return '\u{FFFF}';
   final ascii = RegExp(r'^[A-Za-z0-9\s\-_]+$').hasMatch(s);
-  final key = ascii
-      ? s.toLowerCase()
-      : PinyinHelper.getPinyin(s, separator: '').toLowerCase();
+  String key;
+  if (ascii) {
+    key = s.toLowerCase();
+  } else {
+    try {
+      key = PinyinHelper.getPinyin(s, separator: '').toLowerCase();
+    } catch (_) {
+      key = s.toLowerCase();
+    }
+  }
   return key.isEmpty ? '\u{FFFF}' : key;
 }
 
@@ -146,34 +153,51 @@ class _PlaylistFilterBarState extends State<PlaylistFilterBar> {
         ),
         child: Row(
           children: [
-            const SizedBox(width: 12),
-            Icon(AppIcons.search, size: 18, color: Colors.white.withValues(alpha: 0.62)),
-            const SizedBox(width: 8),
             Expanded(
-              // 用 EditableText 而不是 TextField：歌单页常被裸 pump 在没有
-              // Scaffold 的宿主里，而「重命名歌单」测试按 byType(TextField)
-              // 找对话框那唯一一个输入框；这里再多一个 TextField 会撞车。
-              child: Stack(
-                alignment: Alignment.centerLeft,
-                children: [
-                  if (_controller.text.isEmpty)
-                    Text(
-                      '在歌单中查找',
-                      style: MeiloType.footnote(tracking).copyWith(
-                        color: Colors.white.withValues(alpha: 0.42),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _focus.requestFocus(),
+                child: SizedBox(
+                  height: double.infinity,
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 12),
+                      Icon(
+                        AppIcons.search,
+                        size: 18,
+                        color: Colors.white.withValues(alpha: 0.62),
                       ),
-                    ),
-                  EditableText(
-                    key: widget.searchKey,
-                    controller: _controller,
-                    focusNode: _focus,
-                    style: MeiloType.footnote(tracking)
-                        .copyWith(color: Colors.white),
-                    cursorColor: Colors.white,
-                    backgroundCursorColor: Colors.transparent,
-                    onChanged: widget.onQueryChanged,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        // 用 EditableText 而不是 TextField：歌单页常被裸 pump 在没有
+                        // Scaffold 的宿主里，而「重命名歌单」测试按 byType(TextField)
+                        // 找对话框那唯一一个输入框；这里再多一个 TextField 会撞车。
+                        child: Stack(
+                          alignment: Alignment.centerLeft,
+                          children: [
+                            if (_controller.text.isEmpty)
+                              Text(
+                                '在歌单中查找',
+                                style: MeiloType.footnote(tracking).copyWith(
+                                  color: Colors.white.withValues(alpha: 0.42),
+                                ),
+                              ),
+                            EditableText(
+                              key: widget.searchKey,
+                              controller: _controller,
+                              focusNode: _focus,
+                              style: MeiloType.footnote(tracking)
+                                  .copyWith(color: Colors.white),
+                              cursorColor: Colors.white,
+                              backgroundCursorColor: Colors.transparent,
+                              onChanged: widget.onQueryChanged,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
             Semantics(

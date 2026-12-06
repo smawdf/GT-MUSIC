@@ -248,6 +248,7 @@ class ClearHistoryRow extends StatelessWidget {
       message: '$count 条记录会一起删掉，删了不会自己长回来。收藏、缓存与断点不受影响。',
       action: '清空收听历史',
     );
+    if (!context.mounted) return;
     if (ok) onClear();
   }
 
@@ -295,6 +296,7 @@ class ClearListeningStatsRow extends StatelessWidget {
       message: '会清空「音乐回忆」里的累计听歌时长、常听曲目与艺人记录；收藏与歌单不受影响。',
       action: '清空统计',
     );
+    if (!context.mounted) return;
     if (ok) onClear();
   }
 
@@ -395,7 +397,7 @@ class ResetDefaultsRow extends StatelessWidget {
           '账号、收藏、自建歌单与已下载文件都会保留。',
       action: '恢复默认',
     );
-    if (!ok) return;
+    if (!ok || !context.mounted) return;
     await onReset();
   }
 

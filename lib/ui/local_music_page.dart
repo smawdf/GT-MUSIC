@@ -78,6 +78,7 @@ class _LocalMusicPageState extends State<LocalMusicPage> {
   final ValueNotifier<double> _progress = ValueNotifier<double>(0);
   final TextEditingController _query = TextEditingController();
   String _filter = '';
+  bool _importing = false;
 
   @override
   void initState() {
@@ -122,6 +123,17 @@ class _LocalMusicPageState extends State<LocalMusicPage> {
   Future<void> _scan() async {
     final scan = widget.onScan ?? widget.store.scan;
     await scan();
+  }
+
+  Future<void> _import() async {
+    final cb = widget.onImport;
+    if (cb == null || _importing) return;
+    setState(() => _importing = true);
+    try {
+      await cb();
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
   }
 
   /// 下拉刷新：重读本机曲库（不主动触发整盘扫描，扫描仍走顶栏按钮）。
@@ -275,7 +287,7 @@ class _LocalMusicPageState extends State<LocalMusicPage> {
                       if (widget.onImport != null)
                         IconButton(
                           key: const ValueKey<String>('local-music-import-btn'),
-                          onPressed: widget.onImport,
+                          onPressed: _importing ? null : _import,
                           tooltip: '选文件夹/文件',
                           padding: EdgeInsets.zero,
                           constraints: const BoxConstraints(
@@ -285,7 +297,9 @@ class _LocalMusicPageState extends State<LocalMusicPage> {
                           icon: Icon(
                             AppIcons.folderMusic,
                             size: 20,
-                            color: iosAccent(context),
+                            color: _importing
+                                ? MeiloSkin.faint(dark)
+                                : iosAccent(context),
                           ),
                         ),
                     ],
@@ -343,6 +357,27 @@ class _LocalMusicPageState extends State<LocalMusicPage> {
                       ),
                     ),
                   ),
+                  if (widget.store.permissionDenied ||
+                      (widget.store.lastError != null &&
+                          widget.store.lastError!.isNotEmpty))
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(
+                        IosKit.rowInset,
+                        0,
+                        IosKit.rowInset,
+                        12,
+                      ),
+                      sliver: SliverToBoxAdapter(
+                        child: _ScanErrorBanner(
+                          dark: dark,
+                          tracking: tracking,
+                          denied: widget.store.permissionDenied,
+                          error: widget.store.lastError,
+                          scanning: widget.store.scanning,
+                          onRetry: _scan,
+                        ),
+                      ),
+                    ),
                 ],
                 if (!hasAny)
                   SliverFillRemaining(
@@ -579,6 +614,96 @@ class _FilterEmpty extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ScanErrorBanner extends StatelessWidget {
+  const _ScanErrorBanner({
+    required this.dark,
+    required this.tracking,
+    required this.denied,
+    required this.error,
+    required this.scanning,
+    required this.onRetry,
+  });
+
+  final bool dark;
+  final double tracking;
+  final bool denied;
+  final String? error;
+  final bool scanning;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = denied ? '需要存储/音频读取权限' : '扫描本地音乐失败';
+    final detail = denied
+        ? (error != null && error!.isNotEmpty
+              ? error!
+              : '请在系统设置里允许读取音频后再扫描。')
+        : (error ?? '');
+    return Container(
+      key: const ValueKey<String>('local-music-error-banner'),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: MeiloSkin.card(dark),
+        borderRadius: BorderRadius.circular(IosKit.cardRadius),
+        border: Border.all(
+          color: MeiloSkin.destructive(dark).withValues(alpha: 0.35),
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            AppIcons.cloudOff,
+            size: 18,
+            color: MeiloSkin.destructive(dark),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  title,
+                  style: MeiloType.footnote(tracking).copyWith(
+                    color: MeiloSkin.text(dark),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (detail.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 2),
+                  Text(
+                    detail,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: MeiloType.caption1(tracking)
+                        .copyWith(color: MeiloSkin.sub(dark)),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          TextButton(
+            key: const ValueKey<String>('local-music-error-retry'),
+            onPressed: scanning ? null : onRetry,
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(
+              scanning ? '扫描中' : '重试',
+              style: MeiloType.footnote(tracking).copyWith(
+                color: iosAccent(context),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

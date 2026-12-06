@@ -67,6 +67,9 @@ class SearchView extends StatefulWidget {
   /// 再用模式推断「谁在前」只会得到「歌在前」，与这一页的用途相反。
   final bool bookFirst;
 
+  /// 测试可注入受控的搜索服务，验证防抖与在途请求作废逻辑。
+  final BookSearchService? searchService;
+
   const SearchView({
     super.key,
     required this.state,
@@ -78,6 +81,7 @@ class SearchView extends StatefulWidget {
     this.initialCategory,
     this.handleSystemBack = true,
     this.bookFirst = false,
+    this.searchService,
   });
 
   @override
@@ -113,14 +117,16 @@ class _SearchViewState extends State<SearchView> {
   final NeteaseCatalog _netease = NeteaseCatalog(NeteaseClient());
 
   /// 五路并行取数 + 去重 + 排序（与音乐搜索页的「听书」结果面共用同一份实现）。
-  late final BookSearchService _books = BookSearchService(
-    remote: _remote,
-    kuwo: _kuwo,
-    qtfm: _qtfm,
-    bili: _bili,
-    t78: _t78,
-    netease: _netease,
-  );
+  late final BookSearchService _books =
+      widget.searchService ??
+      BookSearchService(
+        remote: _remote,
+        kuwo: _kuwo,
+        qtfm: _qtfm,
+        bili: _bili,
+        t78: _t78,
+        netease: _netease,
+      );
   List<RemoteBook> _songHits = const [];
   List<RemoteBook> _remoteHits = const [];
   bool _remoteLoading = false;
@@ -222,6 +228,7 @@ class _SearchViewState extends State<SearchView> {
     }
     _controller.addListener(() {
       final kw = _controller.text.trim();
+      if (kw == _keyword) return;
       setState(() {
         _keyword = kw;
         _secondaryOpen = false;
@@ -232,6 +239,7 @@ class _SearchViewState extends State<SearchView> {
     // 按分类浏览时不抢焦点 —— 键盘弹起来会遮掉半屏书单。
     if (seedCategory.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         _focusNode.requestFocus();
         if (seed.isNotEmpty) {
           _controller.selection = TextSelection.collapsed(offset: seed.length);
@@ -287,14 +295,17 @@ class _SearchViewState extends State<SearchView> {
   /// 关键词停下 350ms 再去问源站：打字过程中每敲一个字都发请求既浪费也容易被打回。
   void _scheduleRemote(String kw) {
     _remoteDebounce?.cancel();
+    _remoteSeq++;
     if (kw.length < 2) {
       if (_remoteHits.isNotEmpty ||
           _songHits.isNotEmpty ||
           _remoteLoading ||
-          _remoteFailed != null) {
+          _remoteFailed != null ||
+          _sentTerms.isNotEmpty) {
         setState(() {
           _songHits = const [];
           _remoteHits = const [];
+          _sentTerms = const [];
           _remoteLoading = false;
           _remoteFailed = null;
         });
@@ -305,6 +316,13 @@ class _SearchViewState extends State<SearchView> {
       const Duration(milliseconds: 350),
       () => _fetchRemote(kw),
     );
+    setState(() {
+      _songHits = const [];
+      _remoteHits = const [];
+      _sentTerms = const [];
+      _remoteLoading = false;
+      _remoteFailed = null;
+    });
   }
 
   Future<void> _fetchRemote(String kw) async {
@@ -315,20 +333,30 @@ class _SearchViewState extends State<SearchView> {
     });
     // 拆词、拼音回填、五路并行、去重、排序、单集补名全在 BookSearchService 里：
     // 音乐搜索页的「听书」结果面用的是同一份实现，名次与条数必须完全对得上。
-    final hits = await _books.search(
-      kw,
-      dictionary: _dictionary,
-      includeSongs: true,
-    );
-    if (!mounted || seq != _remoteSeq) return;
-    _sentTerms = hits.terms;
-    setState(() {
-      _songHits = hits.songs;
-      _remoteHits = hits.books;
-      _remoteLoading = false;
-      // 两个源都没给东西才提失败：单源沉默是常事，不该吓用户。
-      _remoteFailed = hits.books.isEmpty ? '源站暂时没响应' : null;
-    });
+    try {
+      final hits = await _books.search(
+        kw,
+        dictionary: _dictionary,
+        includeSongs: true,
+      );
+      if (!mounted || seq != _remoteSeq) return;
+      _sentTerms = hits.terms;
+      setState(() {
+        _songHits = hits.songs;
+        _remoteHits = hits.books;
+        _remoteLoading = false;
+        // 两个源都没给东西才提失败：单源沉默是常事，不该吓用户。
+        _remoteFailed = hits.books.isEmpty ? '源站暂时没响应' : null;
+      });
+    } catch (_) {
+      if (!mounted || seq != _remoteSeq) return;
+      setState(() {
+        _songHits = const [];
+        _remoteHits = const [];
+        _remoteLoading = false;
+        _remoteFailed = '源站暂时没响应';
+      });
+    }
   }
 
   /// 点在线书目：现拉整本集表，收进内存库，再走原有的开播链路。
@@ -373,10 +401,15 @@ class _SearchViewState extends State<SearchView> {
   /// 条数已经由分段头「歌曲（N）」如实说了，同一屏说两遍是噪音。
   /// 结果区状态行：只说「在查什么 / 查失败 / 按哪些词搜」。
   /// 条数交给分段头「歌曲 N」——同一屏里把同一个数字说两遍只是噪音。
-  Widget _resultStatus(bool dark, double tracking) {
+  Widget _resultStatus(
+    bool dark,
+    double tracking, {
+    bool debouncing = false,
+  }) {
     final total = _songHits.length + _remoteHits.length;
+    final waiting = _remoteLoading || debouncing;
     final String note;
-    if (_remoteLoading) {
+    if (waiting) {
       note = total == 0 ? '正在向源站查询…' : '还在查别的源站…';
     } else if (_remoteFailed != null && total == 0) {
       note = _remoteFailed!;
@@ -404,7 +437,7 @@ class _SearchViewState extends State<SearchView> {
                   .copyWith(color: MeiloSkin.sub(dark)),
             ),
           ),
-          if (_remoteLoading) ...[
+          if (waiting) ...[
             const SizedBox(width: 8),
             SizedBox(
               width: 12,
@@ -785,7 +818,19 @@ class _SearchViewState extends State<SearchView> {
     final primary = music ? songs : _remoteHits;
     final secondary = music ? _remoteHits : songs;
 
-    if (primary.isEmpty && secondary.isEmpty && !_remoteLoading) {
+    final bool debouncing = _remoteDebounce?.isActive ?? false;
+    if (primary.isEmpty && secondary.isEmpty && (_remoteLoading || debouncing)) {
+      return [
+        SliverList(
+          delegate: SliverChildListDelegate([
+            _resultStatus(dark, tracking, debouncing: debouncing),
+            SizedBox(height: _bottomInset + 24),
+          ]),
+        ),
+      ];
+    }
+
+    if (primary.isEmpty && secondary.isEmpty) {
       return [
         SliverFillRemaining(
           hasScrollBody: false,

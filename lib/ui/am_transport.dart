@@ -539,6 +539,22 @@ class _AppleMusicTransportButtonState extends State<AppleMusicTransportButton>
   }
 
   @override
+  void didUpdateWidget(covariant AppleMusicTransportButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 按钮在按压/长按过程中被禁用（或长按回调被移除）时，绝不能把按下态留在
+    // 屏幕上：手势可能不再送来 onTapUp/onTapCancel，_wash 会永远停在 forward
+    // 的终点。这里立即收尾、退回静止态；_down/_up/onLongPress 也已按 _live
+    // 拦截，禁用期间不会再触发长按或重新点亮。
+    final wasLive = oldWidget.enabled && oldWidget.onPressed != null;
+    final lostLongPress = oldWidget.onLongPress != null && widget.onLongPress == null;
+    if ((wasLive && !_live) || lostLongPress) {
+      _wash.stop();
+      _wash.duration = const Duration(milliseconds: AmGlyph.pressOutMs);
+      _wash.value = 0;
+    }
+  }
+
+  @override
   void dispose() {
     _wash.dispose();
     super.dispose();
@@ -554,7 +570,9 @@ class _AppleMusicTransportButtonState extends State<AppleMusicTransportButton>
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapDown: (_) => _down(),
-        onLongPress: widget.onLongPress == null ? null : () {
+        // 禁用态绝不触发长按：命中区还在，但回调必须置空，否则置灰的快退/
+        // 快进键长按仍会真的跳进度。用 _live 同时挡 enabled 与 onPressed 缺失。
+        onLongPress: (!_live || widget.onLongPress == null) ? null : () {
           // 长按是另一件事（快退/快进），不该同时留下按下的洗色。
           _up();
           widget.onLongPress!.call();

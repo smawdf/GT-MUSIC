@@ -66,12 +66,46 @@ final class LxScriptStore {
   /// 保留启用状态的理由：用户升级脚本（同一个名字 + 作者）时不该被顺手关掉。
   static List<LxScript> upsert(List<LxScript> list, LxScript script) {
     final index = list.indexWhere((e) => e.id == script.id);
-    if (index < 0)
+    if (index < 0) {
       return List<LxScript>.unmodifiable(<LxScript>[...list, script]);
+    }
     final old = list[index];
     final next = <LxScript>[...list];
-    next[index] = script.copyWith(enabled: old.enabled);
+    next[index] = script.copyWith(
+      enabled: old.enabled,
+      sourceUrl: script.sourceUrl.isEmpty && old.sourceUrl.isNotEmpty
+          ? old.sourceUrl
+          : script.sourceUrl,
+    );
     return List<LxScript>.unmodifiable(next);
+  }
+
+  /// 原位替换一条脚本（供更新升级时兼容 oldId -> newId 迁移，例如无头脚本补齐 @author）。
+  ///
+  /// 保留旧条目的启用状态与（新条目为空时的）sourceUrl，保持列表顺序，
+  /// 并去除其它位置可能已存在的同 `script.id` 条目，避免列表出现重复 id。
+  static List<LxScript> replace(
+    List<LxScript> list,
+    String oldId,
+    LxScript script,
+  ) {
+    if (oldId == script.id) return upsert(list, script);
+    final oldIndex = list.indexWhere((e) => e.id == oldId);
+    if (oldIndex < 0) return upsert(list, script);
+    final old = list[oldIndex];
+    final replacement = script.copyWith(
+      enabled: old.enabled,
+      sourceUrl: script.sourceUrl.isEmpty && old.sourceUrl.isNotEmpty
+          ? old.sourceUrl
+          : script.sourceUrl,
+    );
+    return List<LxScript>.unmodifiable(<LxScript>[
+      for (var i = 0; i < list.length; i++)
+        if (i == oldIndex)
+          replacement
+        else if (list[i].id != script.id)
+          list[i],
+    ]);
   }
 
   static List<LxScript> remove(List<LxScript> list, String id) {

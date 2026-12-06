@@ -340,6 +340,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
 
   Future<void> _load() async {
     final gen = ++_loadGen;
+    _switchGen++;
     final hadDetail = _detail != null;
     // 刷新资料时要认**当前这位**：已经切到酷狗之后再点刷新，不能再拿进页面
     // 时那一行（可能是网易云 / QQ 的 id）把用户拽回原来的平台。
@@ -1622,7 +1623,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   Widget _topBarMore() {
     // 详情还没到时菜单里的每一项都无从谈起：视觉置灰并禁用点击，而不是
     // 看起来能点、点下去静默无响应（问题 #13）。
-    final enabled = _detail != null;
+    final enabled = _detail != null && !_switchingSource;
     return Semantics(
       button: true,
       enabled: enabled,
@@ -1671,7 +1672,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   /// 再放一次只会让两个入口互相打脸。
   Future<void> _openArtistMenu(BuildContext anchor) async {
     final detail = _detail;
-    if (detail == null) return;
+    if (detail == null || _switchingSource) return;
     final RenderBox? box = anchor.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     final Rect anchorRect = box.localToGlobal(Offset.zero) & box.size;
@@ -1679,7 +1680,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     final songs = _activeSongs;
     final cover = profile.cover.isNotEmpty ? profile.cover : widget.row.cover;
     final pinned = await LibraryPinsStore.isPinned(_entry.key);
-    if (!mounted) return;
+    if (!mounted || _switchingSource) return;
     await showIosContextMenu(
       context: context,
       dark: true,
@@ -1723,7 +1724,10 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         IosContextAction(
           label: '刷新资料',
           icon: AppIcons.refresh,
-          onTap: () => unawaited(_load()),
+          onTap: () {
+            if (_switchingSource) return;
+            unawaited(_load());
+          },
         ),
       ],
     );
@@ -2054,6 +2058,9 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
             text: TextSpan(text: profile.desc, style: style),
             maxLines: 3,
             textDirection: TextDirection.ltr,
+            // 裸 TextPainter 不跟随系统大字号：Text 已放大 3 行装不下，
+            // 这里却仍按原始字号判定未截断，「展开」按钮就不显示了。
+            textScaler: MediaQuery.textScalerOf(context),
           )..layout(maxWidth: box.maxWidth - 28);
           final overflows = painter.didExceedMaxLines;
           return Container(
@@ -2298,8 +2305,10 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   }
 
   Widget _songRow(bool dark, MusicSong song) {
+    // 曲目行只读结构字段（当前曲 / 播放状态 / 收藏），不读 position，
+    // 避免随播放进度上报频繁重建整张歌手曲目列表。
     return ListenableBuilder(
-      listenable: widget.state,
+      listenable: widget.state.structuralChanges,
       builder: (context, _) => _songRowContent(dark, song),
     );
   }

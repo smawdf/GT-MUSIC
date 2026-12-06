@@ -37,6 +37,7 @@ Future<void> showFailoverSheet({
 }) async {
   if (epIndex < 1 || epIndex > book.episodes.length) return;
   final episode = book.episodes[epIndex - 1];
+  final originalRid = episode.rid;
   final shown = episode.shownIndex;
   final owned = search == null ? FailoverService.live() : null;
 
@@ -66,6 +67,17 @@ Future<void> showFailoverSheet({
     );
     if (picked == null) return;
 
+    // 抽屉打开期间播放状态可能已切换（换书/换集/站内换源）；此刻若目标集
+    // 与快照不再一致，就放弃本次换源，避免把 rid 写到别的书/别的集上。
+    if (state.bookId != book.id || state.epIndex != epIndex) return;
+    final currentEpisodes = state.book(book.id)?.episodes;
+    if (currentEpisodes == null ||
+        epIndex < 1 ||
+        epIndex > currentEpisodes.length ||
+        currentEpisodes[epIndex - 1].rid != originalRid) {
+      return;
+    }
+
     // 顺序：先换 rid 再重试。retry() 会重新读 state 里的这一集，反过来的话
     // 它拿到的还是那条已经挂掉的 rid，白重试一次。
     state.swapEpisodeRid(
@@ -79,7 +91,9 @@ Future<void> showFailoverSheet({
     player.sources.invalidate(picked.rid);
     final label = picked.label;
     state.logEvent('换源：第 $shown 回 → $label');
-    unawaited(player.retry());
+    if (state.bookId == book.id && state.epIndex == epIndex) {
+      unawaited(player.retry());
+    }
     showToast('已换到$label · 第 $shown 回');
   } finally {
     owned?.dispose();

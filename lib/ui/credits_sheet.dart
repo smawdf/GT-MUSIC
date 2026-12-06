@@ -27,12 +27,12 @@ Future<void> showSongCreditsSheet({
     barrierColor: Colors.black.withValues(alpha: 0.35),
     isScrollControlled: true,
     useRootNavigator: false,
-    builder: (ctx) => SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
-        child: IosSheetPlate(
-          dark: dark,
+    builder: (ctx) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
+      child: IosSheetPlate(
+        dark: dark,
+        child: SafeArea(
+          top: false,
           child: Theme(
             data: sheetTheme(dark),
             child: SongCreditsSheet(dark: dark, credits: credits),

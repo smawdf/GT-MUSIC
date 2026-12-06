@@ -20,12 +20,9 @@ Future<void> showAudioOutputSheet({
   required AudioOutputController controller,
   required bool dark,
 }) {
-  return showModalBottomSheet<void>(
+  return showIosModalSheet<void>(
     context: context,
-    backgroundColor: Colors.transparent,
     barrierColor: Colors.black.withValues(alpha: 0.35),
-    isScrollControlled: true,
-    useRootNavigator: false,
     builder: (_) => _AudioOutputSheet(controller: controller, dark: dark),
   );
 }
@@ -53,93 +50,95 @@ class _AudioOutputSheet extends StatelessWidget {
     // 用同一套写法把它钉在抽屉自己的深浅上。
     return Theme(
       data: sheetTheme(dark),
-      child: SafeArea(
-      top: false,
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: iosSheetHeight(context)),
         child: IosSheetPlate(
           dark: dark,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              IosSheetGrip(dark: dark),
-              SizedBox(
-                height: 44,
-                child: Center(
-                  child: Text(
-                    '音频输出',
-                    style: MeiloType.style(
-                      size: 17,
-                      lineHeight: 22,
-                      weight: FontWeight.w600,
-                      tracking: tracking,
-                      color: MeiloSkin.text(dark),
-                    ),
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                // 切换输出设备后顶栏副标题立刻跟着刷新，和下方列表同一份
-                // ChangeNotifier，不必等下次打开弹层。
-                child: ListenableBuilder(
-                  listenable: controller,
-                  builder: (context, _) => Text(
-                    '正在通过 ${controller.activeDevice.name} 播放',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: MeiloType.footnote(tracking).copyWith(
-                      color: MeiloSkin.sub(dark),
-                    ),
-                  ),
-                ),
-              ),
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  child: ListenableBuilder(
-                    listenable: controller,
-                    builder: (context, _) => IosGroupedCard(
-                      dark: dark,
-                      dividerInset: 16,
-                      children: <Widget>[
-                        for (final device in controller.devices)
-                          _deviceRow(
-                            context,
-                            device: device,
-                            tracking: tracking,
-                            accent: accent,
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                child: IosGroupedCard(
-                  dark: dark,
-                  dividerInset: 16,
-                  children: <Widget>[
-                    IosListRow(
-                      key: const ValueKey<String>('audio-output-system-picker'),
-                      leading: IosGlyph(AppIcons.airplay, dark: dark),
-                      title: '系统音频输出切换',
-                      onTap: () => controller.openSystemPicker(),
-                      trailing: Icon(
-                        AppIcons.chevronRight,
-                        size: 18,
-                        color: MeiloSkin.faint(dark),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                IosSheetGrip(dark: dark),
+                SizedBox(
+                  height: 44,
+                  child: Center(
+                    child: Text(
+                      '音频输出',
+                      style: MeiloType.style(
+                        size: 17,
+                        lineHeight: 22,
+                        weight: FontWeight.w600,
+                        tracking: tracking,
+                        color: MeiloSkin.text(dark),
                       ),
                     ),
-                  ],
+                  ),
                 ),
-              ),
-            ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  // 切换输出设备后顶栏副标题立刻跟着刷新，和下方列表同一份
+                  // ChangeNotifier，不必等下次打开弹层。
+                  child: ListenableBuilder(
+                    listenable: controller,
+                    builder: (context, _) => Text(
+                      '正在通过 ${controller.activeDevice.name} 播放',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: MeiloType.footnote(tracking).copyWith(
+                        color: MeiloSkin.sub(dark),
+                      ),
+                    ),
+                  ),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    child: ListenableBuilder(
+                      listenable: controller,
+                      builder: (context, _) => IosGroupedCard(
+                        dark: dark,
+                        dividerInset: 16,
+                        children: <Widget>[
+                          for (final device in controller.devices)
+                            _deviceRow(
+                              context,
+                              device: device,
+                              tracking: tracking,
+                              accent: accent,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: IosGroupedCard(
+                    dark: dark,
+                    dividerInset: 16,
+                    children: <Widget>[
+                      IosListRow(
+                        key: const ValueKey<String>(
+                          'audio-output-system-picker',
+                        ),
+                        leading: IosGlyph(AppIcons.airplay, dark: dark),
+                        title: '系统音频输出切换',
+                        onTap: () => controller.openSystemPicker(),
+                        trailing: Icon(
+                          AppIcons.chevronRight,
+                          size: 18,
+                          color: MeiloSkin.faint(dark),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-      ),
       ),
     );
   }

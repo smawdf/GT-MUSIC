@@ -662,6 +662,12 @@ class IosSwitch extends StatelessWidget {
     final dark = iosIsDark(context);
     final accent = iosAccent(context);
     final active = enabled && onChanged != null;
+    // 亮色/纯白强调色（如深色模式默认纯白）配深色滑块，避免白滑块压白轨道糊成一片；
+    // 暗/红/彩轨道与关闭态仍用白滑块，保持 iOS 原生观感。
+    final thumbColor =
+        value && accent.computeLuminance() > 0.5
+        ? MeiloAccent.content(accent)
+        : Colors.white;
     return Semantics(
       toggled: value,
       enabled: active,
@@ -693,9 +699,11 @@ class IosSwitch extends StatelessWidget {
                 top: (_trackHeight - _thumbHeight) / 2,
                 width: _thumbWidth,
                 height: _thumbHeight,
-                child: DecoratedBox(
+                child: AnimatedContainer(
+                  duration: Motion.fast,
+                  curve: Motion.standard,
                   decoration: BoxDecoration(
-                    color: Colors.white,
+                    color: thumbColor,
                     borderRadius: BorderRadius.circular(_thumbHeight / 2),
                     boxShadow: [
                       BoxShadow(
@@ -978,6 +986,7 @@ class IosPopUpButton<T> extends StatelessWidget {
           ),
       ],
     );
+    if (!context.mounted) return;
     if (picked == null || picked == selected) return;
     onChanged(picked);
   }

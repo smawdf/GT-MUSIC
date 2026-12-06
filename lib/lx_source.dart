@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'bili.dart';
 import 'lx_sandbox.dart';
 import 'lx_script.dart';
 import 'music_kugou.dart';
@@ -49,6 +50,30 @@ const Map<String, MusicPlatform> kLxPlatforms = <String, MusicPlatform>{
   'mg': MusicPlatform.migu,
 };
 
+/// LX B 站音源代号。B 站不在 [MusicPlatform] 音乐曲库枚举里，但同样作为
+/// 一条完整的 LX 调度链路（`lx-bili`）接进 [SourceRouter]：默认优先于内置
+/// `bili.playurl`，没有支持 `bili` 的脚本或取链失败时自动回落原生兜底。
+const String kLxBiliSource = 'bili';
+
+/// LX B 站音源允许请求的音质档位（低 → 高，与 `lx-preload.js` 白名单一致）。
+const List<MusicQuality> kLxBiliTiers = <MusicQuality>[
+  MusicQuality.k128,
+  MusicQuality.k320,
+  MusicQuality.flac,
+  MusicQuality.flac24bit,
+  MusicQuality.hires,
+];
+
+/// 所有接入 GT 调度器的 LX 音源代号 → 展示名（五家音乐平台 + B 站）。
+const Map<String, String> kLxSourceLabels = <String, String>{
+  'wy': '网易云',
+  'tx': 'QQ音乐',
+  'kg': '酷狗',
+  'kw': '酷我音乐',
+  'mg': '咪咕音乐',
+  kLxBiliSource: 'B站',
+};
+
 /// 一条脚本挂了之后安静多久。比 [SourceRouter.networkCooldown] 长：
 /// 初始化失败通常是脚本本身写坏了，二十秒重试一次纯属浪费。
 const Duration kLxScriptCooldown = Duration(minutes: 2);
@@ -93,6 +118,20 @@ final class LxScriptProbe {
         parts.add('${entry.key} 只报 ${cap.qualitys.join('/')}');
       } else {
         parts.add('${entry.key} 不报档位');
+      }
+    }
+    final biliCap = capabilities[kLxBiliSource];
+    if (biliCap != null && biliCap.canMusicUrl) {
+      final served = <MusicQuality>[
+        for (final tier in kLxBiliTiers.reversed)
+          if (biliCap.qualitys.contains(tier.id)) tier,
+      ];
+      if (served.isNotEmpty) {
+        parts.add('$kLxBiliSource 最高 ${served.first.label}');
+      } else if (biliCap.qualitys.isNotEmpty) {
+        parts.add('$kLxBiliSource 只报 ${biliCap.qualitys.join('/')}');
+      } else {
+        parts.add('$kLxBiliSource 不报档位');
       }
     }
     if (parts.isNotEmpty) return parts.join(' · ');
@@ -538,10 +577,41 @@ final class LxSourceHub {
     _scripts = List<LxScript>.of(next);
   }
 
-  /// 三条链路。id 不含脚本身份（脚本表会变），所以权重按平台累积。
+  /// 各平台 LX 链路（五家音乐平台 + B 站）。id 不含脚本身份（脚本表会变），
+  /// 所以权重按平台累积。
   late final List<SourceSpec> specs = <SourceSpec>[
     for (final entry in kLxPlatforms.entries) _specFor(entry.key, entry.value),
+    _specForBili(),
   ];
+
+  SourceSpec _specForBili() => SourceSpec(
+    id: '$kLxSpecPrefix$kLxBiliSource',
+    platform: '哔哩哔哩',
+    name: '社区脚本',
+    desc: 'LX 音源脚本（B站，取不到回落官方 DASH 音轨）',
+    // 与其它 LX 链路保持一致：scriptsFirst=true 时优先于内置 bili.playurl；
+    // 没有启用支持 bili 的脚本时 accepts 返回 false 直接跳过，失败自动回落原兜底。
+    priority: 10,
+    seed: 20,
+    accepts: (rid) => _parseBiliRid(rid) != null && declares(kLxBiliSource),
+    // B 站 CDN 的 .m4s 直链按网页身份校验，须附带 Referer + 桌面 UA 防 403。
+    headers: BiliEndpoints.playHeaders,
+    // 与原生 bili.playurl 一致：B 站音轨没有 181KB 评书试听片，短视频音轨
+    // 也可能小于 1.5MB，避免被听书体积门槛误杀。
+    trustedMaster: true,
+    fetch: (rid) async {
+      final got = await musicUrl(lxSource: kLxBiliSource, rid: rid);
+      return got.url;
+    },
+    fetchQuality: (rid, quality) =>
+        musicUrl(lxSource: kLxBiliSource, rid: rid, quality: quality),
+    fetchExact: (rid, quality) => musicUrl(
+      lxSource: kLxBiliSource,
+      rid: rid,
+      quality: quality,
+      exact: true,
+    ),
+  );
 
   SourceSpec _specFor(String lxSource, MusicPlatform platform) => SourceSpec(
     id: '$kLxSpecPrefix$lxSource',
@@ -603,7 +673,8 @@ final class LxSourceHub {
       throw const SourceException('已取消', kind: SourceErrorKind.network);
     }
     final platform = kLxPlatforms[lxSource];
-    if (platform == null) {
+    final isBili = lxSource == kLxBiliSource;
+    if (platform == null && !isBili) {
       throw SourceException('LX 平台 $lxSource 没有对应的 GT 平台');
     }
     final info = _infoOf(lxSource, rid);
@@ -613,13 +684,15 @@ final class LxSourceHub {
         kind: SourceErrorKind.invalidUrl,
       );
     }
-    // 没带档位（老调用方 / 听书式入口）也要走完整降级阶梯：只问最高档会让
+    // 没带档位（老调用方 / 听书式入口 / B站）也要走完整降级阶梯：只问最高档会让
     // 只支持 128K 的脚本一开口就失败，明明能播的歌却报「没有可用音源」。
-    final tiers = MusicQuality.ladderFor(
-      platform,
-      quality ?? MusicQuality.highestOf(platform),
-      exact: exact && quality != null,
-    );
+    final tiers = isBili
+        ? _biliLadderFor(quality, exact: exact && quality != null)
+        : MusicQuality.ladderFor(
+            platform!,
+            quality ?? MusicQuality.highestOf(platform),
+            exact: exact && quality != null,
+          );
     final errors = <String>[];
     // 上次成功的脚本排第一，其余保持原顺序；同一平台连播时至少省掉一轮
     // 前 N 条脚本的失败等待（第一首仍要按原顺序探）。
@@ -648,7 +721,9 @@ final class LxSourceHub {
           _lastGood[lxSource] = script.id;
           return SourceLink(
             got.url,
-            quality: _served(platform, got.type, tier),
+            quality: isBili
+                ? _servedBili(got.type, tier)
+                : _served(platform!, got.type, tier),
           );
         } on Object catch (error) {
           if (isCancelled?.call() ?? false) {
@@ -670,11 +745,14 @@ final class LxSourceHub {
   /// 会把每条都撞成「脚本不支持这一档」，测了等于没测。还没试跑过的脚本不
   /// 算在内 —— 那时 [probe] 还没跑，能力表本来就是空的。
   List<MusicQuality> tiersFor(String lxSource) {
+    final isBili = lxSource == kLxBiliSource;
     final platform = kLxPlatforms[lxSource];
-    if (platform == null) return const <MusicQuality>[];
+    if (platform == null && !isBili) return const <MusicQuality>[];
     final declared = declaredTiersFor(lxSource);
     if (declared.isEmpty) {
-      return MusicQuality.tiersOf(platform).reversed.toList();
+      return isBili
+          ? kLxBiliTiers.reversed.toList()
+          : MusicQuality.tiersOf(platform!).reversed.toList();
     }
     return declared;
   }
@@ -684,8 +762,9 @@ final class LxSourceHub {
   /// 和 [tiersFor] 的区别：[tiersFor] 空的时候会回平台全档，用来摆下拉列表；
   /// 这里只说实话——脚本没表态就返回空，调用方据此回平台默认档而不是最高档。
   List<MusicQuality> declaredTiersFor(String lxSource) {
+    final isBili = lxSource == kLxBiliSource;
     final platform = kLxPlatforms[lxSource];
-    if (platform == null) return const <MusicQuality>[];
+    if (platform == null && !isBili) return const <MusicQuality>[];
     final got = <MusicQuality>{};
     for (final script in _enabled) {
       final cap = _known[script.id]?[lxSource];
@@ -795,6 +874,7 @@ final class LxSourceHub {
     String? singer,
     int? seconds,
   }) async {
+    final isBili = lxSource == kLxBiliSource;
     final platform = kLxPlatforms[lxSource];
     final info = _infoOf(
       lxSource,
@@ -803,7 +883,7 @@ final class LxSourceHub {
       singer: singer,
       seconds: seconds,
     );
-    if (platform == null || info == null) {
+    if ((platform == null && !isBili) || info == null) {
       return LxScriptTest.failed('不是 $lxSource 的曲目标识：$rid', Duration.zero);
     }
     final watch = Stopwatch()..start();
@@ -828,6 +908,9 @@ final class LxSourceHub {
             : await SourceRouter.probeMedia(
                 client,
                 got.url,
+                headers: isBili
+                    ? BiliEndpoints.playHeaders
+                    : const <String, String>{},
                 timeout: const Duration(seconds: 4),
               );
         if (probe != null) {
@@ -835,6 +918,7 @@ final class LxSourceHub {
           format = probe.format;
           mismatch = describeTierMismatch(quality, probe);
           if (mismatch == null &&
+              !isBili &&
               bytes != null &&
               bytes < SourceRouter.minMediaBytes) {
             mismatch = '回包只有 ${(bytes / 1024).round()}KB，不像一首歌';
@@ -846,7 +930,9 @@ final class LxSourceHub {
       watch.stop();
       final result = LxScriptTest.ok(
         url: got.url,
-        served: _served(platform, got.type, quality),
+        served: isBili
+            ? _servedBili(got.type, quality)
+            : _served(platform!, got.type, quality),
         elapsed: watch.elapsed,
         bytes: bytes,
         format: format,
@@ -1019,9 +1105,56 @@ final class LxSourceHub {
           'hash': id,
           ...extra,
         };
+      // B 站：rid 形如 `bili:BV号:cid`（也兼容测试用的 `bili:BV号`）。
+      // LX 侧 cit 等脚本通过 `musicInfo.hash ?? musicInfo.songmid ?? musicInfo.id`
+      // 取 BV 号，绝不能把 cid 填到 hash 上；同时附带 bvid / cid 供支持分 P 的脚本读取。
+      case kLxBiliSource:
+        final parsed = _parseBiliRid(rid);
+        if (parsed == null) return null;
+        return <String, Object?>{
+          'songmid': parsed.bvid,
+          'musicId': parsed.bvid,
+          'id': parsed.bvid,
+          'bvid': parsed.bvid,
+          if (parsed.cid != null) 'cid': parsed.cid,
+          ...extra,
+        };
       default:
         return null;
     }
+  }
+
+  /// 解析 B 站 rid：支持标准 `bili:BV号:cid` 以及无 cid 的 `bili:BV号`。
+  static ({String bvid, String? cid})? _parseBiliRid(String rid) {
+    final full = BiliEndpoints.parseRid(rid);
+    if (full != null) return (bvid: full.bvid, cid: full.cid);
+    if (!rid.startsWith(BiliEndpoints.ridTag)) return null;
+    final bvid = rid.substring(BiliEndpoints.ridTag.length).trim();
+    if (!RegExp(r'^BV[0-9A-Za-z]{8,12}$').hasMatch(bvid)) return null;
+    return (bvid: bvid, cid: null);
+  }
+
+  /// B 站的档位降级顺序（高 → 低），与 [MusicQuality.ladderFor] 语义一致。
+  static List<MusicQuality> _biliLadderFor(
+    MusicQuality? wanted, {
+    bool exact = false,
+  }) {
+    final target = wanted ?? kLxBiliTiers.last;
+    if (exact) {
+      return kLxBiliTiers.contains(target)
+          ? <MusicQuality>[target]
+          : const <MusicQuality>[];
+    }
+    return <MusicQuality>[
+      for (final tier in kLxBiliTiers.reversed)
+        if (tier.rank <= target.rank) tier,
+    ];
+  }
+
+  MusicQuality _servedBili(String type, MusicQuality asked) {
+    final got = MusicQuality.tryOf(type.trim());
+    if (got == null) return asked;
+    return kLxBiliTiers.contains(got) ? got : asked;
   }
 
   /// 脚本自报的档位 → GT 的档位。认不出（例如 atmos）就按请求档算 ——

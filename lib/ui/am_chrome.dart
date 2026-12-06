@@ -284,6 +284,7 @@ class AmRoundAction extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
+        // 视觉圆盘按 30dp 绘制，外层命中区沿用 34dp，不抬高紧凑标题行。
         child: SizedBox(
           width: size,
           height: size,

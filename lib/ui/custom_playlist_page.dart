@@ -141,6 +141,9 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
     setState(() {
       _playlist = pl;
       _loading = false;
+      if (pl == null || pl.songs.isEmpty) {
+        _editing = false;
+      }
     });
     if (pl == null || !Navigator.of(context).mounted) return;
     // 删歌/换封面后封面可能变，取色跟着重来一次；取不到色保持兜底。
@@ -300,10 +303,65 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
     }
   }
 
+  /// 为拖拽列表生成不含下标的稳定唯一 key；即使歌单里出现重复曲目，
+  /// 也按同曲出现次序区分，避免拖拽换位时触发整行销毁回弹。
+  List<String> _reorderKeys(List<MusicSong> songs) {
+    final counts = <String, int>{};
+    return <String>[
+      for (final s in songs)
+        () {
+          final base = s.playRid.isNotEmpty
+              ? s.playRid
+              : '${s.source.id}:${s.id}:${s.name}:${s.artist}';
+          final occ = counts[base] ?? 0;
+          counts[base] = occ + 1;
+          return occ == 0 ? 'reorder-$base' : 'reorder-$base#$occ';
+        }(),
+    ];
+  }
+
+  void _onReorderSong(int oldIndex, int newIndex) {
+    final current = _playlist;
+    if (current == null ||
+        oldIndex < 0 ||
+        oldIndex >= current.songs.length ||
+        newIndex < 0 ||
+        newIndex >= current.songs.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final nextSongs = List<MusicSong>.of(current.songs);
+    final moved = nextSongs.removeAt(oldIndex);
+    nextSongs.insert(newIndex, moved);
+    setState(() {
+      // CustomPlaylist 的全部构造字段（id/name/description/songs/createdAtMs/
+      // updatedAtMs）都保留；cover 是从 songs 派生的 getter，随排序自动保留。
+      _playlist = CustomPlaylist(
+        id: current.id,
+        name: current.name,
+        description: current.description,
+        songs: nextSongs,
+        createdAtMs: current.createdAtMs,
+        updatedAtMs: current.updatedAtMs,
+      );
+    });
+    unawaited(
+      CustomPlaylistStore.reorderSong(
+        widget.playlistId,
+        oldIndex,
+        newIndex,
+      ).catchError((_) {
+        if (mounted) unawaited(_load());
+        return false;
+      }),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pl = _playlist;
     final songs = pl?.songs ?? const <MusicSong>[];
+    final reorderKeys = _editing ? _reorderKeys(songs) : const <String>[];
     final shown = _editing ? songs : visibleSongs(songs, _query, _sortMode);
     final size = MediaQuery.sizeOf(context);
     final topInset = MediaQuery.paddingOf(context).top;
@@ -522,17 +580,9 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
                                   buildDefaultDragHandles: false,
                                   itemCount: songs.length,
                                   // onReorderItem 已把「移除后位移」算进 newIndex。
-                                  onReorderItem: (oldIndex, newIndex) async {
-                                    await CustomPlaylistStore.reorderSong(
-                                      widget.playlistId,
-                                      oldIndex,
-                                      newIndex,
-                                    );
-                                  },
+                                  onReorderItem: _onReorderSong,
                                   itemBuilder: (context, index) => KeyedSubtree(
-                                    key: ValueKey<String>(
-                                      'reorder-${songs[index].rid}-$index',
-                                    ),
+                                    key: ValueKey<String>(reorderKeys[index]),
                                     child: _songRow(songs, index),
                                   ),
                                 ),
@@ -646,11 +696,15 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
           label: _editing ? '完成排序' : '整理歌曲',
           icon: _editing ? AppIcons.check : AppIcons.swapVert,
           onTap: () {
+            if (_editing) {
+              setState(() => _editing = false);
+              return;
+            }
             if (pl.songs.isEmpty) {
               showToast('歌单里还没有歌');
               return;
             }
-            setState(() => _editing = !_editing);
+            setState(() => _editing = true);
           },
         ),
         IosContextAction(
@@ -712,8 +766,9 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
   }
 
   Widget _songRow(List<MusicSong> songs, int index) {
+    // 行只读结构字段（当前曲 / 播放状态 / 收藏），不依赖播放进度 position。
     return ListenableBuilder(
-      listenable: widget.state,
+      listenable: widget.state.structuralChanges,
       builder: (context, _) => _songRowContent(songs, index),
     );
   }

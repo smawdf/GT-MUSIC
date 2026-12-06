@@ -539,28 +539,52 @@ class _DownloadTasksCardState extends State<DownloadTasksCard> {
                     trailing: _selecting
                         ? null
                         : task.running
-                        ? Pressable(
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              widget.downloads.cancel(task.bookId);
-                            },
-                            builder: (context, pressed) => Icon(
-                              AppIcons.pause,
-                              size: 20,
-                              color: pressed ? MeiloSkin.text(dark) : muted,
+                        ? Semantics(
+                            button: true,
+                            label: '暂停下载',
+                            child: Pressable(
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                widget.downloads.cancel(task.bookId);
+                              },
+                              builder: (context, pressed) => SizedBox(
+                                width: 44,
+                                height: 44,
+                                child: Center(
+                                  child: Icon(
+                                    AppIcons.pause,
+                                    size: 20,
+                                    color: pressed
+                                        ? MeiloSkin.text(dark)
+                                        : muted,
+                                  ),
+                                ),
+                              ),
                             ),
                           )
                         : task.isComplete
                         ? Icon(AppIcons.checkCircle, size: 20, color: muted)
-                        : Pressable(
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              _resume(task);
-                            },
-                            builder: (context, pressed) => Icon(
-                              AppIcons.play,
-                              size: 20,
-                              color: pressed ? MeiloSkin.text(dark) : muted,
+                        : Semantics(
+                            button: true,
+                            label: '继续下载',
+                            child: Pressable(
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                _resume(task);
+                              },
+                              builder: (context, pressed) => SizedBox(
+                                width: 44,
+                                height: 44,
+                                child: Center(
+                                  child: Icon(
+                                    AppIcons.play,
+                                    size: 20,
+                                    color: pressed
+                                        ? MeiloSkin.text(dark)
+                                        : muted,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                   ),

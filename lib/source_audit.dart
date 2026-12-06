@@ -739,8 +739,9 @@ class SourceAuditService extends ChangeNotifier {
       }
       for (final s in samples) {
         final platform = s.platform;
-        if (platform == null) continue;
-        final lxSource = _lxOf(platform);
+        final lxSource = platform != null
+            ? _lxOf(platform)
+            : (s.groupId == RemoteBook.bili ? kLxBiliSource : null);
         if (lxSource == null || !hub.declares(lxSource)) continue;
         final tiers = hub.tiersFor(lxSource);
         if (tiers.isEmpty) continue;
@@ -916,13 +917,14 @@ class SourceAuditService extends ChangeNotifier {
     return null;
   }
 
-  /// 体检分组 id → LX spec 里的代号（与 LxSourceHub.kLxPlatforms 对应）。
+  /// 体检分组 id → LX spec 里的代号（与 LxSourceHub.kLxPlatforms / kLxBiliSource 对应）。
   static String _lxCodeOf(String groupId) => switch (groupId) {
     'netease' => 'wy',
     'qq' => 'tx',
     'kugou' => 'kg',
     'kuwo' => 'kw',
     'migu' => 'mg',
+    'bili' => kLxBiliSource,
     _ => groupId,
   };
 }

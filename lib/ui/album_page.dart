@@ -125,6 +125,8 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
   AlbumDetail? _detail;
   String? _error;
   bool _busy = false;
+  bool _loading = false;
+  int _loadGen = 0;
   bool _favorite = false;
   bool _expanded = false;
   bool _accountBusy = false;
@@ -162,11 +164,11 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
-    // 列表项自带封面，首帧就开始取主色；详情接口可能慢几分钟。
-    if (widget.playlist.cover.isNotEmpty) {
-      unawaited(_loadTintUrl(widget.playlist.cover));
-    }
     _load();
+    // 列表项自带封面，首帧就开始取主色；详情接口可能慢几分钟（_load 已递增 _loadGen）。
+    if (widget.playlist.cover.isNotEmpty) {
+      unawaited(_loadTintUrl(widget.playlist.cover, _loadGen));
+    }
     _loadFavorite();
   }
 
@@ -206,19 +208,26 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
 
   /// 整页底色来自封面主色：只问「这张图是什么颜色」，明度与饱和度在版面上
   /// 重新定标（见 [TintFace]）。取不到（空地址 / 403 / 超时）就保持兜底色。
-  Future<void> _loadTintUrl(String rawUrl) async {
+  Future<void> _loadTintUrl(String rawUrl, int gen) async {
     if (rawUrl.isEmpty) return;
     final c = await CoverSampler.dominantFromUrl(albumArtworkUrl(rawUrl));
-    if (!mounted || c == null) return;
+    if (!mounted || c == null || gen != _loadGen) return;
     setState(() => _tint = c);
   }
 
   Future<void> _load({bool force = false}) async {
-    setState(() => _error = null);
+    final gen = ++_loadGen;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final detail = await _service.load(widget.playlist, force: force);
-      if (!mounted) return;
-      setState(() => _detail = detail);
+      if (!mounted || gen != _loadGen) return;
+      setState(() {
+        _detail = detail;
+        _loading = false;
+      });
       // 封面/标题在骨架屏里已经显示：数据回来时保持稳定，不再重置到
       // opacity 0 再淡入（问题 #11）。只有首屏没有封面时才播入场。
       if (widget.playlist.cover.isEmpty) {
@@ -234,15 +243,19 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
       // 详情封面与列表项不是同一张时补采一次，头图换图底色也跟着换。
       if (detail.profile.cover.isNotEmpty &&
           detail.profile.cover != widget.playlist.cover) {
-        unawaited(_loadTintUrl(detail.profile.cover));
+        unawaited(_loadTintUrl(detail.profile.cover, gen));
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       // 刷新失败时页面上还有旧详情：不能整页换成错误占位，只弹一句说明。
       if (_detail != null) {
+        setState(() => _loading = false);
         showToast('取专辑资料失败，稍后再试');
       } else {
-        setState(() => _error = '取专辑资料失败，稍后再试');
+        setState(() {
+          _loading = false;
+          _error = '取专辑资料失败，稍后再试';
+        });
       }
     }
   }
@@ -328,17 +341,21 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
   Future<void> _play(MusicSong song, {bool shuffle = false}) async {
     final detail = _detail;
     if (_busy || detail == null || detail.songs.isEmpty) return;
-    if (song.source == MusicPlatform.migu) {
+    // 拦截要针对实际起播曲：随机模式下先洗牌，再检查洗出来的第一首，
+    // 不能只查传进来的 song —— 否则咪咕曲会在状态写完后才开始播，
+    // 拦截时机错位。这里在 setState 之前完成全部拦截。
+    final songs = shuffle
+        ? ([...detail.songs]..shuffle(math.Random()))
+        : detail.songs;
+    final currentSong = shuffle ? songs.first : song;
+    if (currentSong.source == MusicPlatform.migu) {
       showToast('咪咕没有试听地址');
       return;
     }
     setState(() => _busy = true);
     try {
-      final songs = shuffle
-          ? ([...detail.songs]..shuffle(math.Random()))
-          : detail.songs;
       final books = [for (final s in songs) musicBook(s)];
-      final current = shuffle ? books.first : musicBook(song);
+      final current = musicBook(currentSong);
       widget.state.adoptRemote(current);
       widget.state.adoptMany(books);
       widget.state.queue.setList(
@@ -600,7 +617,7 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
             key: const ValueKey('album-refresh'),
             label: '刷新',
             icon: AppIcons.refresh,
-            onTap: () => _load(force: true),
+            onTap: _loading ? null : () => _load(force: true),
           ),
         ],
       ),
@@ -822,15 +839,17 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
-            Text(
-              p.artist,
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: style.copyWith(
-                color: pressed ? Colors.white : style.color,
-                decoration: TextDecoration.underline,
-                decorationColor: Colors.white.withValues(alpha: 0.35),
+            Flexible(
+              child: Text(
+                p.artist,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style.copyWith(
+                  color: pressed ? Colors.white : style.color,
+                  decoration: TextDecoration.underline,
+                  decorationColor: Colors.white.withValues(alpha: 0.35),
+                ),
               ),
             ),
             const SizedBox(width: 3),
@@ -894,6 +913,9 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
             text: TextSpan(text: desc, style: style),
             maxLines: 2,
             textDirection: TextDirection.ltr,
+            // 大字号下 Text 会放大而裸 TextPainter 不会，导致漏判截断、MORE
+            // 按钮消失；用同一档 textScaler 才能让 didExceedMaxLines 准确。
+            textScaler: MediaQuery.textScalerOf(context),
           )..layout(maxWidth: box.maxWidth);
           final overflows = painter.didExceedMaxLines;
           return Column(
@@ -938,8 +960,9 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
   /// Apple Music 标志性的右对齐等宽曲目序号：不再每行重复画同一张 44dp 封面。
   /// 当前正在播放的那首直接在槽位里放 EqualizerBars。
   Widget _songRow(MusicSong song, int index) {
+    // 行内容只依赖结构字段（当前曲 / 播放状态 / 收藏），不读 position。
     return ListenableBuilder(
-      listenable: widget.state,
+      listenable: widget.state.structuralChanges,
       builder: (context, _) => _songRowContent(song, index),
     );
   }

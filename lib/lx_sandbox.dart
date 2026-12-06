@@ -391,11 +391,12 @@ final class LxSandbox {
   /// 等脚本把检查更新结果报上来（脚本 init 后顺手发 checkUpdate，HTTP 常比 init 慢
   /// 半拍）。超时返回当前值（可能为 null）。
   Future<String?> waitUpdateUrl(Duration timeout) async {
-    final deadline = DateTime.now().add(timeout);
-    while (DateTime.now().isBefore(deadline)) {
+    const step = Duration(milliseconds: 100);
+    final maxSteps = (timeout.inMilliseconds / step.inMilliseconds).ceil();
+    for (var i = 0; i < maxSteps; i++) {
       final u = _updateUrl;
       if (u != null && u.isNotEmpty) return u;
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await Future<void>.delayed(step);
     }
     return _updateUrl;
   }

@@ -248,4 +248,34 @@ lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], quali
     );
     expect(got, 'number:function:function');
   }, skip: hasQuickJs ? false : '缺少 quickjs_c_bridge.dll（见 docs/testing.md）');
+
+  test('真 QuickJS：preload 放行 bili 平台与 128k/320k/flac/hires 档位', () async {
+    final rawBili = r'''
+/* @name B站脚本
+ * @author gt
+ * @version 1.0.0
+ */
+lx.on('request', async ({ source, info }) => {
+  return 'https://cdn.bili.test/' + source + '/' + info.musicInfo.songmid + '/' + info.type + '.m4s'
+})
+lx.send('inited', {
+  sources: {
+    bili: { type: 'music', actions: ['musicUrl'], qualitys: ['128k', '320k', 'flac', 'hires'] },
+  },
+})
+''';
+    final box = await LxSandbox.create(script: LxScript.parse(rawBili)!);
+    expect(box.capabilities.keys, contains('bili'));
+    expect(
+      box.capabilities['bili']!.qualitys,
+      <String>['128k', '320k', 'flac', 'hires'],
+    );
+    final got = await box.musicUrl(
+      source: 'bili',
+      quality: '320k',
+      info: <String, Object?>{'songmid': 'BV1GJ411x7h7'},
+    );
+    expect(got.url, 'https://cdn.bili.test/bili/BV1GJ411x7h7/320k.m4s');
+    box.dispose();
+  }, skip: hasQuickJs ? false : '缺少 quickjs_c_bridge.dll（见 docs/testing.md）');
 }

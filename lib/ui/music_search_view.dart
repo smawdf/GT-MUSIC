@@ -114,6 +114,7 @@ class MusicSearchView extends StatefulWidget {
     this.biliSearcher,
     this.onOpenRemote,
     this.bookSurface,
+    this.onRefreshBookSurface,
     this.initialBookSurface = false,
     this.initialKind,
     this.hotWords,
@@ -176,6 +177,9 @@ class MusicSearchView extends StatefulWidget {
     void Function(String keyword) pickKeyword,
   )?
   bookSurface;
+
+  /// 听书面下拉刷新回调（由宿主转调 [BookSearchSurfaceState.refresh]）。
+  final Future<void> Function()? onRefreshBookSurface;
 
   /// 打开时先落在「听书」面上：发现页点题材 / 点名家进来时，用户要的本来就是书。
   final bool initialBookSurface;
@@ -472,8 +476,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
       _libraryEntries = entries;
       _libraryTracks = store.tracks;
       _libraryLoaded = true;
+      _filterLibrary();
     });
-    _filterLibrary();
   }
 
   /// 关键词变化时即时过滤本地库，不排防抖、不发网络请求。
@@ -574,8 +578,18 @@ class MusicSearchViewState extends State<MusicSearchView> {
     final kw = _controller.text.trim();
     if (kw == _keyword) return;
     // 输入一变就作废旧请求，不能等 debounce 到期才递增序号。
+    _debounce?.cancel();
     _seq++;
     _biliSeq++;
+    // 在线音乐面非空关键词先起防抖定时器，再 setState，保证同一帧
+    // `_debounce?.isActive == true`，不会在防抖等待期内闪假空态。
+    if (_surface == _Surface.music &&
+        _scope == _SearchScope.online &&
+        kw.isNotEmpty) {
+      // 320ms：比听书页那页的 350ms 略短。音乐这边几个平台各一次请求，
+      // 本来就慢，输入侧再压 30ms 不痛不痒，但少一次空转就是少几次请求。
+      _debounce = Timer(const Duration(milliseconds: 320), _run);
+    }
     setState(() {
       _keyword = kw;
       _limit = kMusicSearchLimit;
@@ -588,20 +602,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
       _bili = const <RemoteBook>[];
       _biliLoading = false;
       _biliError = null;
+      if (_surface == _Surface.music && _scope == _SearchScope.library) {
+        _filterLibrary();
+      }
     });
-    _debounce?.cancel();
-    // 听书面：五家与 B 站那几个请求一概不排 —— 那一面自己问听书源站。
-    // 在途的音乐请求也一并作废，否则切回音乐面时会先闪一眼旧词的结果。
-    if (_surface == _Surface.book) return;
-    // 音乐库：纯本地过滤，零网络延迟、零防抖。
-    if (_scope == _SearchScope.library) {
-      _filterLibrary();
-      return;
-    }
-    if (kw.isEmpty) return;
-    // 320ms：比听书页那页的 350ms 略短。音乐这边几个平台各一次请求，
-    // 本来就慢，输入侧再压 30ms 不痛不痒，但少一次空转就是少几次请求。
-    _debounce = Timer(const Duration(milliseconds: 320), _run);
   }
 
   Future<void> _run() async {
@@ -750,6 +754,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
     // 在听书面点任一平台 = 切回音乐面并选中那一家；同面同家才是空操作。
     if (_surface == _Surface.music && _isPicked(pick)) return;
     HapticFeedback.selectionClick();
+    _debounce?.cancel();
     setState(() {
       _surface = _Surface.music;
       _src = pick;
@@ -765,6 +770,11 @@ class MusicSearchViewState extends State<MusicSearchView> {
         _bili = const <RemoteBook>[];
         _biliLoading = false;
         _biliError = null;
+      } else if (pick is _BiliPick) {
+        // 切到 B 站源时递增 _seq 并清空 _loading，防止在途五源请求晚回写脏状态。
+        _seq++;
+        _rows = const <MusicSearchRow>[];
+        _loading = false;
       }
       if (_keyword.isEmpty) {
         _rows = const <MusicSearchRow>[];
@@ -794,7 +804,11 @@ class MusicSearchViewState extends State<MusicSearchView> {
       _loading = false;
       _error = null;
       if (scope == _SearchScope.library) {
-        _libraryResults = const LibrarySearchResults();
+        if (_libraryLoaded) {
+          _filterLibrary();
+        } else {
+          _libraryResults = const LibrarySearchResults();
+        }
       } else {
         _rows = const <MusicSearchRow>[];
         _bili = const <RemoteBook>[];
@@ -803,9 +817,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
       }
     });
     if (scope == _SearchScope.library) {
-      unawaited(_loadLibraryData());
+      if (!_libraryLoaded) unawaited(_loadLibraryData());
     } else {
-      _filterLibrary();
       if (_keyword.isNotEmpty) _run();
     }
   }
@@ -1029,7 +1042,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
                   backgroundColor: MeiloSkin.pageTop(dark),
                 ),
               ),
-              CupertinoSliverRefreshControl(onRefresh: _run),
+              CupertinoSliverRefreshControl(onRefresh: _onRefresh),
               SliverToBoxAdapter(child: _header(dark, tracking)),
               ..._bodySlivers(dark, tracking),
             ],
@@ -1168,13 +1181,31 @@ class MusicSearchViewState extends State<MusicSearchView> {
     );
   }
 
+  /// 下拉刷新：听书面转给宿主听书刷新回调，音乐库就地重过滤，全网重跑在线搜索。
+  Future<void> _onRefresh() async {
+    if (_surface == _Surface.book) {
+      final refreshBook = widget.onRefreshBookSurface;
+      if (refreshBook != null) await refreshBook();
+      return;
+    }
+    if (_scope == _SearchScope.library) {
+      if (_libraryLoaded) {
+        setState(_filterLibrary);
+      } else {
+        await _loadLibraryData();
+      }
+      return;
+    }
+    await _run();
+  }
+
   /// 防抖等待 / 首屏加载中才露出联想，结果一旦落屏就让位给真正的列表。
   bool get _showSuggestions =>
       _surface == _Surface.music &&
       _scope == _SearchScope.online &&
       _controller.text.isNotEmpty &&
       _rows.isEmpty &&
-      (_debounce?.isActive ?? false || _loading) &&
+      ((_debounce?.isActive ?? false) || _loading) &&
       _suggestions.isNotEmpty;
 
   List<String> get _suggestions {
@@ -1409,9 +1440,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
       return _librarySlivers(dark, tracking);
     }
     if (_keyword.isEmpty) return _idleSlivers(dark, tracking);
+    final bool debouncing = _debounce?.isActive ?? false;
     // 选中 B 站：这一屏就只有它那一段，不画五家的表头、也不摆「没有找到」。
     if (_src is _BiliPick) return _biliOnlySlivers(dark, tracking);
-    if (_loading && _rows.isEmpty) {
+    if ((_loading || debouncing) && _rows.isEmpty) {
       return <Widget>[
         SliverFillRemaining(
           hasScrollBody: false,
@@ -1648,6 +1680,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
                       size: 18,
                       color: MeiloSkin.faint(dark),
                     ),
+                    enabled: !_busy,
                     onTap: () => _openLibrarySong(book),
                   ),
               ],
@@ -1715,6 +1748,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
                       size: 18,
                       color: MeiloSkin.faint(dark),
                     ),
+                    enabled: !_busy,
                     onTap: () => _playLocalTrack(track),
                   ),
               ],
@@ -1790,25 +1824,31 @@ class MusicSearchViewState extends State<MusicSearchView> {
   };
 
   Future<void> _openLibrarySong(BookAudio book) async {
+    if (_busy) return;
     HapticFeedback.selectionClick();
     _remember(_keyword);
     _dismissIme();
-    widget.state.adoptRemote(book);
-    // 库里搜到的那一组歌整批入队，否则上次搜索残留的多首队列会赖着不走，
-    // 或者只有一首时放完就停。和全网搜索的 _play 走同一条队列口径。
-    final songs = _libraryResults.songs.isEmpty
-        ? <BookAudio>[book]
-        : _libraryResults.songs;
-    final idx = songs.indexWhere((b) => b.id == book.id);
-    final startAt = idx >= 0 ? idx : 0;
-    widget.state.setMusicSeed(songs);
-    widget.state.adoptMany(songs);
-    widget.state.queue.setList(
-      [for (final b in songs) QueueItem(b.id, 1)],
-      startAt: startAt,
-      shuffle: false,
-    );
-    await widget.onOpenBook(book.id);
+    setState(() => _busy = true);
+    try {
+      widget.state.adoptRemote(book);
+      // 库里搜到的那一组歌整批入队，否则上次搜索残留的多首队列会赖着不走，
+      // 或者只有一首时放完就停。和全网搜索的 _play 走同一条队列口径。
+      final songs = _libraryResults.songs.isEmpty
+          ? <BookAudio>[book]
+          : _libraryResults.songs;
+      final idx = songs.indexWhere((b) => b.id == book.id);
+      final startAt = idx >= 0 ? idx : 0;
+      widget.state.setMusicSeed(songs);
+      widget.state.adoptMany(songs);
+      widget.state.queue.setList(
+        [for (final b in songs) QueueItem(b.id, 1)],
+        startAt: startAt,
+        shuffle: false,
+      );
+      await widget.onOpenBook(book.id);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   void _openCustomPlaylist(CustomPlaylist pl) {
@@ -1825,23 +1865,29 @@ class MusicSearchViewState extends State<MusicSearchView> {
   }
 
   Future<void> _playLocalTrack(LocalTrack track) async {
+    if (_busy) return;
     HapticFeedback.selectionClick();
     _remember(_keyword);
     _dismissIme();
-    final play = widget.onPlayLocalTracks;
-    if (play != null) {
-      // 把本地搜索命中的整组曲目一起交给宿主，并告诉它从哪一首起播 ——
-      // 只传单曲的话「下一首」在这一组里根本走不动。
-      final tracks = _libraryResults.localTracks;
-      final idx = tracks.indexOf(track);
-      final startIndex = idx >= 0 ? idx : 0;
-      await play(tracks, startIndex);
-      return;
+    setState(() => _busy = true);
+    try {
+      final play = widget.onPlayLocalTracks;
+      if (play != null) {
+        // 把本地搜索命中的整组曲目一起交给宿主，并告诉它从哪一首起播 ——
+        // 只传单曲的话「下一首」在这一组里根本走不动。
+        final tracks = _libraryResults.localTracks;
+        final idx = tracks.indexOf(track);
+        final startIndex = idx >= 0 ? idx : 0;
+        await play(tracks, startIndex);
+        return;
+      }
+      // 无回调时按约定：先 adoptRemote 再 onOpenBook（走普通单曲播放通道）。
+      final book = track.toBookAudio();
+      widget.state.adoptRemote(book);
+      await widget.onOpenBook(book.id);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
-    // 无回调时按约定：先 adoptRemote 再 onOpenBook（走普通单曲播放通道）。
-    final book = track.toBookAudio();
-    widget.state.adoptRemote(book);
-    await widget.onOpenBook(book.id);
   }
 
   void _openLibraryEntry(LibraryEntry entry) {
@@ -1926,7 +1972,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
   /// 与「全部」里那一小段不同：这里它就是主结果，所以加载态占整屏、失败态给出
   /// 可点的重试，而不是缩成一张卡下面的一句灰字。
   List<Widget> _biliOnlySlivers(bool dark, double tracking) {
-    if (_biliLoading && _bili.isEmpty) {
+    final bool debouncing = _debounce?.isActive ?? false;
+    if ((_biliLoading || debouncing) && _bili.isEmpty) {
       return <Widget>[
         SliverFillRemaining(
           hasScrollBody: false,
@@ -2305,6 +2352,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
             Flexible(
               child: Text(
                 artist,
+                maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: MeiloType.footnote(tracking)
                     .copyWith(color: MeiloSkin.sub(dark)),
@@ -2779,17 +2827,24 @@ class MusicSearchViewState extends State<MusicSearchView> {
 
   /// 一枚可搜、可单独删除的最近搜索芯片。删除只动这一条，整块「清空」照旧。
   Widget _historyChip(String word, bool dark, double tracking) {
+    final maxChipWidth = (MediaQuery.sizeOf(context).width -
+            IosKit.rowInset * 2 -
+            48)
+        .clamp(120.0, 280.0);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        SurfaceChip(
-          label: word,
-          dark: dark,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-          labelStyle: MeiloType.footnote(
-            tracking,
-          ).copyWith(color: MeiloSkin.text(dark), fontWeight: FontWeight.w500),
-          onTap: () => _pickQuery(word),
+        Flexible(
+          child: SurfaceChip(
+            label: word,
+            dark: dark,
+            maxWidth: maxChipWidth,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            labelStyle: MeiloType.footnote(
+              tracking,
+            ).copyWith(color: MeiloSkin.text(dark), fontWeight: FontWeight.w500),
+            onTap: () => _pickQuery(word),
+          ),
         ),
         Semantics(
           label: '删除搜索历史 $word',
@@ -2798,12 +2853,14 @@ class MusicSearchViewState extends State<MusicSearchView> {
             key: ValueKey('search-history-del-$word'),
             behavior: HitTestBehavior.opaque,
             onTap: () => _deleteHistory(word),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(2, 6, 8, 6),
-              child: Icon(
-                AppIcons.close,
-                size: 12,
-                color: MeiloSkin.faint(dark),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              child: Center(
+                child: Icon(
+                  AppIcons.close,
+                  size: 13,
+                  color: MeiloSkin.faint(dark),
+                ),
               ),
             ),
           ),

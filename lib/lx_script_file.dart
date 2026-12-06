@@ -86,6 +86,8 @@ final class LxScriptImport {
 
     for (final file in files) {
       final name = file.fileName;
+      final dot = name.lastIndexOf('.');
+      final fallbackName = dot > 0 ? name.substring(0, dot) : name;
       if (!acceptsName(name)) {
         skipped.add(LxImportSkip(name, '不是脚本文件（只认 .js / .mjs / .txt）'));
         continue;
@@ -106,7 +108,10 @@ final class LxScriptImport {
         continue;
       }
       // 有的脚本注释是 GBK 的，坏字节只影响那段说明文字，正文照旧能解析。
-      final script = LxScript.parse(utf8.decode(bytes, allowMalformed: true));
+      final script = LxScript.parse(
+        utf8.decode(bytes, allowMalformed: true),
+        fallbackName: fallbackName,
+      );
       if (script == null) {
         skipped.add(LxImportSkip(name, '没找到 @name 注释，不像是 LX 脚本'));
         continue;

@@ -160,6 +160,7 @@ class SurfaceChip extends StatelessWidget {
     this.labelStyle,
     this.semanticLabel,
     this.dark,
+    this.maxWidth,
   });
 
   final String label;
@@ -172,16 +173,24 @@ class SurfaceChip extends StatelessWidget {
   final String? semanticLabel;
   final bool? dark;
 
+  /// 最大宽度上限：既防止超长词在 360dp 窄屏撑爆 `RenderFlex`，也确保放进
+  /// 横向 `ListView` 等无界父级时 `Flexible` 仍有有限宽度约束。
+  final double? maxWidth;
+
   @override
   Widget build(BuildContext context) {
     final tone = SurfaceTone.of(context, dark: dark);
     // 未指定选中色时跟全局强调色走（现在是墨色，不再是写死的玫红）。
     final fill = selected ? (selectedColor ?? iosAccent(context)) : tone.fill;
     final border = selected ? Colors.transparent : tone.border;
+    final screenWidth = MediaQuery.maybeSizeOf(context)?.width ?? 360.0;
+    final effectiveMaxWidth =
+        maxWidth ?? math.max(120.0, screenWidth - 32.0);
 
     final body = AnimatedContainer(
       duration: Motion.fast,
       curve: Curves.easeOut,
+      constraints: BoxConstraints(maxWidth: effectiveMaxWidth),
       decoration: BoxDecoration(
         color: fill,
         borderRadius: BorderRadius.circular(999),
@@ -197,7 +206,13 @@ class SurfaceChip extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (icon != null) ...[icon!, const SizedBox(width: 4)],
-              Text(label),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
         ),

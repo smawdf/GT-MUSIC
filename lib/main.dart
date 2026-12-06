@@ -846,6 +846,13 @@ class _ShellState extends State<Shell>
   /// 正在进场/退场的那一层（用 entry id 精确标识）；只有它吃 transform，别的层保持原样。
   int? _animEntryId;
 
+  /// 正在退场的覆盖层 id 集合：退场期间禁止内部触控与重复触发关闭；
+  /// 若中途推入新层，会在推入前被干净移除，绝不残留在栈底形成僵尸层。
+  final Set<int> _closingEntryIds = <int>{};
+
+  /// 非播放覆盖层进出场动画代数：旧动画取消回调发现代数不匹配直接忽略。
+  int _layerAnimGen = 0;
+
   /// 次级页左边缘跟手返回的实时进度（0..1）。
   ///
   /// 拖动期间由 [IosEdgeSwipeBack] 上报，Shell 据此把栈顶下面那一层（或
@@ -884,6 +891,8 @@ class _ShellState extends State<Shell>
   /// 正在跑「收起」的弹簧；这期间再点关闭不重复触发。
   bool _closingPlay = false;
   final GlobalKey<NowPlayingState> _musicPageKey = GlobalKey<NowPlayingState>();
+  final GlobalKey<BookSearchSurfaceState> _bookSearchKey =
+      GlobalKey<BookSearchSurfaceState>();
 
   /// 设置页二级板块的返回键同样归 Shell 收口：二级页不是 Navigator 路由，
   /// 不在 [_layerStack] 里，靠这把 key 把它退回板块目录。
@@ -905,9 +914,30 @@ class _ShellState extends State<Shell>
   BiliCatalog? _biliCatalog;
 
   /// 正在取集表的那本书。冷启动点历史书要现场拉整本集表（1-3 秒），
-  /// 非空期间 Shell 盖一层「正在取回集表」并拒绝第二次点击 —— 以前这里
-  /// 毫无反馈，用户连点几下就是连发几次整本集表请求。
+  /// 非空期间拒绝第二次点击 —— 以前这里毫无反馈，用户连点几下就是连发
+  /// 几次整本集表请求。
+  ///
+  /// 它只是**闸门**，不等于「遮罩在不在」：遮罩由 [_openingHudShown] 决定，
+  /// 要等 [_openingHudDelay] 之后才浮出来。
   String? _openingBookId;
+
+  /// 闸门期间遮罩是否已经浮出来。
+  ///
+  /// 与 [_openingBookId] 分开的理由：闸门一挂上就要挡住连点，但"要不要给
+  /// 用户看一层暗罩"是另一件事 —— 百毫秒级就回来的请求不该闪一帧全屏。
+  bool _openingHudShown = false;
+
+  /// 遮罩上要显示的书名。此刻书还没进库，只能从收藏快照 / 收听历史里借；
+  /// 都借不到时留空串，遮罩退回不带书名的那句。
+  String _openingTitle = '';
+
+  Timer? _openingHudTimer;
+
+  /// 遮罩延迟：短于它就不显示。
+  ///
+  /// 250ms 是「还没反应」与「已经卡了」的分界。命中收藏快照 / 历史回填的
+  /// 请求大多在这个窗口内就结束 —— 一闪而过的暗罩比没有更让人不安。
+  static const Duration _openingHudDelay = Duration(milliseconds: 250);
 
   bool _hasPlayedOnce = false; // 播放条一旦出现过就常驻（换集时 position 会归零，不能再用它判断）
 
@@ -1061,23 +1091,32 @@ class _ShellState extends State<Shell>
 
   Future<void> _boot() async {
     await _state.load();
+    if (!mounted) return;
     // B 站登录态给 bili.dart 的网络层用（SESSDATA → 大会员音轨）。
     try {
       final ab = await const AccountStore().load();
+      if (!mounted) return;
       BiliAuth.cookie = ab.cookieOf(AccountPlatform.bili);
     } catch (_) {}
+    if (!mounted) return;
 
     // 随包的社区音源脚本只在首次启动播一次；必须排在 loadSettings 之前 ——
     // 脚本表是 loadSettings 从 prefs 读回来塞进 state 的（见 state.dart 的
     // savedScripts 分支），播完再读才有内容。
     await LxSeed.seedIfNeeded();
+    if (!mounted) return;
     await _state.loadSettings(); // 设置页开关 + 上次播放进度
+    if (!mounted) return;
     // 配色、音源脚本和开关只随结构变化同步，播放进度不需要重复复制脚本表。
     _state.structuralChanges.addListener(_onState);
     await _player.init();
+    if (!mounted) return;
     await _player.restoreMode();
+    if (!mounted) return;
     await _localMusic.load();
+    if (!mounted) return;
     _homeWidget.bindActions((action) {
+      if (!mounted) return;
       switch (action) {
         case HomeWidgetAction.prev:
           unawaited(_player.prev());
@@ -1093,7 +1132,6 @@ class _ShellState extends State<Shell>
     // 放在应用启动（而不是 PlayerService）里，服务层就不会在测试中发真实 DNS。
     _player.sources.warmup();
     unawaited(_warmUpResumeEpisode());
-    if (!mounted) return;
     // 冷启动时 App 不带目录、断点书还没进内存库，_state.bookId 是空的；
     // 只按它取色 → 封面取色主题永远回落到默认色，直到用户点进播放页。
     // 用 _resumeId（本会话当前书 → 否则历史里最近那本）当取色目标，
@@ -1107,6 +1145,7 @@ class _ShellState extends State<Shell>
   /// 只预取一条，不预读音频本体。
   Future<void> _warmUpResumeEpisode() async {
     await _player.sources.whenReady;
+    if (!mounted) return;
     final ep = _state.episode(_state.bookId, _state.epIndex);
     if (ep != null) _player.sources.prefetch(ep.rid);
   }
@@ -1124,7 +1163,7 @@ class _ShellState extends State<Shell>
         ? ''
         : (await CoverCache.cachedPathFor(cover) ?? '');
     // 封面可能要下好几秒：期间用户已经切歌/暂停，旧结果不能再盖上去。
-    if (gen != _widgetPushGen) return;
+    if (!mounted || gen != _widgetPushGen) return;
     final Color accentColor = _pal.accent;
     await _homeWidget.push(
       HomeWidgetState(
@@ -1670,6 +1709,35 @@ class _ShellState extends State<Shell>
   _Layer? get _topLayer => _layerStack.isEmpty ? null : _layerStack.last.layer;
   _LayerEntry? get _topEntry => _layerStack.isEmpty ? null : _layerStack.last;
 
+  /// 清理所有正在退场的旧覆盖层：推入新层时先调用，防止旧退场层在动画被取消后
+  /// 残留在栈底形成僵尸层。
+  void _purgeClosingEntries({required _Layer incomingLayer}) {
+    if (_closingEntryIds.isEmpty) return;
+    final closing = Set<int>.of(_closingEntryIds);
+    _closingEntryIds.clear();
+    final removedSearch = _layerStack.any(
+      (e) => closing.contains(e.id) && e.layer == _Layer.search,
+    );
+    _layerStack.removeWhere((e) => closing.contains(e.id));
+    if (removedSearch && incomingLayer != _Layer.search) {
+      _searchSeed = null;
+      _searchKind = null;
+      _searchBookSurface = false;
+    }
+    _layerAnimGen++;
+    if (closing.contains(_animEntryId)) {
+      _animEntryId = null;
+    }
+    if (_layerEnter.isAnimating) {
+      _layerEnter.stop();
+    }
+    _layerEnter.value = 1;
+    if (closing.contains(_edgeSwipeEntryId)) {
+      _edgeSwipeEntryId = null;
+      _edgeSwipeProgress.value = 0;
+    }
+  }
+
   _LayerEntry _pushLayer(
     _Layer layer, {
     Object? payload,
@@ -1695,10 +1763,11 @@ class _ShellState extends State<Shell>
         _playEnter.value = Motion.reduced(context) ? 1 : 0;
       }
     }
-    final int? prevTopId = _topEntry?.id;
     late final _LayerEntry entry;
     late final bool animateLayer;
     setState(() {
+      _purgeClosingEntries(incomingLayer: layer);
+      final int? prevTopId = _topEntry?.id;
       entry = _pushEntry(
         layer,
         payload: payload,
@@ -1716,9 +1785,15 @@ class _ShellState extends State<Shell>
     });
     if (animateLayer) {
       final int animId = entry.id;
+      final int animGen = ++_layerAnimGen;
       _layerEnter.duration = kLayerEnterDuration;
       _layerEnter.forward(from: 0).whenComplete(() {
-        if (!mounted || _animEntryId != animId) return;
+        if (!mounted ||
+            animGen != _layerAnimGen ||
+            _animEntryId != animId ||
+            _closingEntryIds.contains(animId)) {
+          return;
+        }
         // 进场落地就把「正在动的那一层」清掉（P1-2）：否则 [_animEntryId]
         // 会一直指着这一层，根 Tab 那边「栈顶正在动」的视差条件永远成立，
         // 推入一次详情页之后它就长驻 -25% 左移 + 10% 压暗。
@@ -1888,7 +1963,10 @@ class _ShellState extends State<Shell>
     // entry 可能已被拆掉（动画回调迟到）：按 id 再确认一次。
     if (!_layerStack.any((e) => e.id == entry.id)) return;
     if (entry.layer == _Layer.nowPlaying && _closingPlay) return;
+    if (animate && _closingEntryIds.contains(entry.id)) return;
     if (!animate) {
+      _layerAnimGen++;
+      _closingEntryIds.remove(entry.id);
       _edgeSwipeEntryId = null;
       _edgeSwipeProgress.value = 0;
       _dropEntry(entry);
@@ -1927,18 +2005,24 @@ class _ShellState extends State<Shell>
     if (entry.layer != _Layer.nowPlaying &&
         !Motion.reduced(context) &&
         _topEntry?.id == entry.id) {
-      // 必须 setState：`_animEntryId` 决定这一层要不要吃位移，写在 setState
-      // 外面的话主 build 不重跑、AnimatedBuilder 的 builder 也不会立刻醒 ——
-      // 退场动画在跑，页面却定在原地，240ms 后「啪」地消失（P0-3）。
-      setState(() => _animEntryId = entry.id);
+      if (_closingEntryIds.contains(entry.id)) return;
+      final int animGen = ++_layerAnimGen;
+      // 必须 setState：`_animEntryId` 与 `_closingEntryIds` 决定这一层位移与禁触控，
+      // 写在 setState 外面的话主 build 不重跑、AnimatedBuilder 也不会立刻醒（P0-3）。
+      setState(() {
+        _closingEntryIds.add(entry.id);
+        _animEntryId = entry.id;
+      });
       // 320ms 是「满行程」的时长：animateBack 会按剩余行程等比缩短，
       // 所以中途反向时速度曲线是连续的，不会先顿一下再重新加速。
       _layerEnter.duration = kLayerExitDuration;
-      _layerEnter
-          .animateBack(0)
-          .whenCompleteOrCancel(() {
-            if (mounted && _topEntry?.id == entry.id) _dropEntry(entry);
-          });
+      _layerEnter.animateBack(0).whenCompleteOrCancel(() {
+        if (!mounted || animGen != _layerAnimGen) return;
+        if (_closingEntryIds.contains(entry.id) ||
+            _topEntry?.id == entry.id) {
+          _dropEntry(entry);
+        }
+      });
       return;
     }
     _dropEntry(entry);
@@ -2071,6 +2155,7 @@ class _ShellState extends State<Shell>
   /// 不再有「关掉时清掉某个共享字段、把下面那层的数据也顺手抹掉」的问题。
   void _dropEntry(_LayerEntry entry) {
     setState(() {
+      _closingEntryIds.remove(entry.id);
       _layerStack.removeWhere((e) => e.id == entry.id);
       // 搜索页一关就丢掉它的检索条件：下次从题材/名家进来会重新给，从底栏
       // 搜索进来则是干净的一页。
@@ -2079,7 +2164,10 @@ class _ShellState extends State<Shell>
         _searchKind = null;
         _searchBookSurface = false;
       }
-      if (_animEntryId == entry.id) _animEntryId = null;
+      if (_animEntryId == entry.id) {
+        _animEntryId = null;
+        _layerEnter.value = 1;
+      }
       if (_edgeSwipeEntryId == entry.id) _edgeSwipeEntryId = null;
     });
   }
@@ -2114,22 +2202,53 @@ class _ShellState extends State<Shell>
     _pushLayer(_Layer.search);
   }
 
-  /// 取集表闸门。冷启动点历史书时这本书不在内存库里，[_ensureAdopted] 要真发
-  /// 一次整本集表请求（1-3 秒）。以前这期间界面完全不动，用户会连点，于是
-  /// 连发几次同样的请求；现在挂上 [_openingBookId]，Shell 画一层「正在取回
-  /// 集表」并挡掉后续点击。
+  /// 闸门期间要显示的书名。走到这里时 [bookId] 一定还不在内存库里
+  /// （[_adoptGate] 已经把在库的情况直接放行），所以标题只能从收藏快照 /
+  /// 收听历史里借；两只都空就留空串，遮罩退回不带书名的那句。
+  String _expectedTitleOf(String bookId) {
+    final fav = _state.favMetaOf(bookId);
+    if (fav != null && fav.title.isNotEmpty) return fav.title;
+    for (final h in _state.history) {
+      if (h.id == bookId && h.title.isNotEmpty) return h.title;
+    }
+    return '';
+  }
+
+  /// 取集表闸门。三条判定，按代价从低到高：
+  ///
+  /// 1. 书已在内存库 → 直接放行，**不点遮罩、也不等一帧**。首页 / 搜索 /
+  ///    书库点进来的绝大多数是这种；以前一律无条件点亮遮罩，于是每一次
+  ///    正常点击都先闪一层没有内容的暗屏。
+  /// 2. 上一次点击还在路上 → 丢弃这次点击。连点靠这一条挡，不靠遮罩吸收。
+  /// 3. 真要发整本集表请求（冷启动点历史书，实测 1-3 秒）→ 挂闸门。遮罩
+  ///    等 [_openingHudDelay] 才浮现：真慢的那几次才需要「正在取回」这句话。
   Future<bool> _adoptGate(String bookId) async {
+    if (_state.book(bookId) != null) return true;
     if (_openingBookId != null) return false; // 上一次点击还在路上
-    setState(() => _openingBookId = bookId);
+    setState(() {
+      _openingBookId = bookId;
+      _openingTitle = _expectedTitleOf(bookId);
+    });
+    _openingHudTimer?.cancel();
+    _openingHudTimer = Timer(_openingHudDelay, () {
+      if (!mounted || _openingBookId != bookId) return;
+      setState(() => _openingHudShown = true);
+    });
     var ok = false;
     try {
       ok = await _ensureAdopted(bookId);
     } finally {
+      _openingHudTimer?.cancel();
+      _openingHudTimer = null;
       if (mounted && _openingBookId == bookId) {
-        setState(() => _openingBookId = null); // 集表到手，剩下的交给播放页
+        setState(() {
+          _openingBookId = null; // 集表到手，剩下的交给播放页
+          _openingHudShown = false;
+          _openingTitle = '';
+        });
       }
     }
-    if (!ok) showToast('这本书的集表取不回来了，换一本试试');
+    if (!ok) showToast('这本的曲目没取回来，换一本试试');
     return ok;
   }
 
@@ -2152,6 +2271,7 @@ class _ShellState extends State<Shell>
   Future<void> _openBiliBook(RemoteBook rb) async {
     final bili = _biliCatalog ??= BiliCatalog(HttpClient());
     final book = await bili.loadBook(rb);
+    if (!mounted) return;
     _state.adoptRemote(book);
     // 集表已在上面入库：入队交给 [_startBook] 统一处理（单回目才不塞队列，
     // 见 song_queue.dart 的 enqueueEpisodes）。
@@ -2168,6 +2288,7 @@ class _ShellState extends State<Shell>
   }) async {
     // 首页/搜索来的书不在本地库里：先把整本集表现取回来，才谈得上播放。
     if (!await _adoptGate(bookId)) return;
+    if (!mounted) return;
     if (openNowPlaying) _pushLayer(_Layer.nowPlaying);
     // 正在放同一本书才算「接着放」。解析卡住时 state.playing 可能被乐观置真，
     // 但播放器其实 isLoading / hasError —— 这时不能走 play() 空转，必须重新
@@ -2435,7 +2556,7 @@ class _ShellState extends State<Shell>
 
   void _resumeCurrent() {
     final bookId = _resumeId;
-    // 冷启动后这本书可能还没进内存库：走完整开书链路（带「正在取回集表」），
+    // 冷启动后这本书可能还没进内存库：走完整开书链路（带「正在取回《…》」遮罩），
     // 否则会开出一个标题写着「未在播放」的空播放页。
     if (_state.book(bookId) == null) {
       unawaited(_openBookPaused(bookId));
@@ -2452,6 +2573,7 @@ class _ShellState extends State<Shell>
   /// 点书用的，迷你条只是把已经暂停的播放页调出来。
   Future<void> _openBookPaused(String bookId) async {
     if (!await _adoptGate(bookId)) return;
+    if (!mounted) return;
     _pushLayer(_Layer.nowPlaying);
     if (bookId == _state.bookId && _state.hasActiveTrack) return;
     // 断点优先级：一次性 pending（通知栏带来的） > 本书断点 > 历史回次 >
@@ -2490,6 +2612,7 @@ class _ShellState extends State<Shell>
     // 历史行 / 书架行点进去时，这本书很可能还没进本次会话的库；先补上集表，
     // 否则播放页拿不到书，用户看到的就是一片黑。
     if (!await _adoptGate(bookId)) return;
+    if (!mounted) return;
     _pushLayer(_Layer.nowPlaying);
     if (bookId == _state.bookId) {
       await _player.jumpTo(episodeIndex);
@@ -2514,8 +2637,13 @@ class _ShellState extends State<Shell>
         if (e.layer != _Layer.nowPlaying) e.id,
     };
     if (removedIds.isEmpty) return;
+    _closingEntryIds.removeAll(removedIds);
     _layerStack.removeWhere((e) => removedIds.contains(e.id));
-    if (removedIds.contains(_animEntryId)) _animEntryId = null;
+    if (removedIds.contains(_animEntryId)) {
+      _layerAnimGen++;
+      _animEntryId = null;
+      _layerEnter.value = 1;
+    }
     if (removedIds.contains(_edgeSwipeEntryId)) _edgeSwipeEntryId = null;
     _edgeSwipeProgress.value = 0;
     // 搜索层的检索条件跟着这一层一起丢，下次从底栏进来是干净的一页。
@@ -2749,6 +2877,8 @@ class _ShellState extends State<Shell>
     _player.dispose();
     _lxHub.dispose();
     _biliCatalog?.dispose();
+    _openingHudTimer?.cancel();
+    _state.dispose();
     super.dispose();
   }
 
@@ -3213,8 +3343,8 @@ class _ShellState extends State<Shell>
           ),
         ),
 
-        // 取集表遮罩：只在冷启动点一本还没进内存库的书时出现。
-        if (_openingBookId != null) const _OpeningHud(),
+        // 取集表遮罩：闸门亮起、并且真的等过了 [_openingHudDelay] 才出现。
+        if (_openingHudShown) _OpeningHud(title: _openingTitle),
 
         // 全局 Toast 已经搬到 MaterialApp.builder 的顶层（见那里的注释）：
         // 它必须盖在设置页 / 液态预览这类全屏路由和全部底部抽屉之上，
@@ -3388,12 +3518,15 @@ class _ShellState extends State<Shell>
           initialKind: _searchKind,
           initialBookSurface: _searchBookSurface,
           bookSurface: (ctx, keyword, pickKeyword) => BookSearchSurface(
+            key: _bookSearchKey,
             keyword: keyword,
             state: _state,
             onOpenBook: _openBook,
             onPickKeyword: pickKeyword,
             onOpenRemote: _openBiliBook,
           ),
+          onRefreshBookSurface: () =>
+              _bookSearchKey.currentState?.refresh() ?? Future<void>.value(),
           biliSearcher: (kw, order) =>
               (_biliCatalog ??= BiliCatalog(HttpClient())).searchVideos(
                 kw,
@@ -3580,13 +3713,14 @@ class _ShellState extends State<Shell>
     final int idx = _layerStack.indexWhere((e) => e.id == entry.id);
     final int topIdx = _layerStack.length - 1;
     final bool isTopNow = _topEntry?.id == entry.id;
+    final bool isClosing = _closingEntryIds.contains(entry.id);
 
     // 次级全屏页（播放页除外）套左边缘跟手返回。手势热区只有 24dp 窄条，
     // 页面中部完全交给 AppleSwipeTrackRow / SnapRow 自己的横滑。
     final Widget swipeChild = layer == _Layer.nowPlaying
         ? child
         : IosEdgeSwipeBack(
-            enabled: isTopNow && layer != _Layer.nowPlaying,
+            enabled: isTopNow && !isClosing && layer != _Layer.nowPlaying,
             onProgressChanged: (p) {
               _edgeSwipeEntryId = p > 0 ? entry.id : null;
               _edgeSwipeProgress.value = p;
@@ -3717,13 +3851,16 @@ class _ShellState extends State<Shell>
             // 被压住的层不能再握着焦点：搜索框是 autofocus 的，Offstage 只是
             // 不画、不会松开焦点，键盘会跟着弹到上层页面（艺术家页实测）。
             child: ExcludeFocus(
-              excluding: !show,
+              excluding: !show || isClosing,
               child: TickerMode(
                 enabled: show,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {},
-                  child: shown,
+                child: IgnorePointer(
+                  ignoring: isClosing,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {},
+                    child: shown,
+                  ),
                 ),
               ),
             ),
@@ -4065,11 +4202,23 @@ class _TabTreeState extends State<_TabTree> {
   }
 }
 
-/// 取集表遮罩。只在「点的这本书还没进内存库」时出现（首页/搜索抓回来的书
-/// 都在缓存里，零等待），此时 [_ShellState._ensureAdopted] 要真发一次整本
-/// 集表请求，冷启动实测 1-3 秒。AbsorbPointer 顺手挡掉这段时间的连点。
+/// 取集表遮罩。
+///
+/// 只在两条同时成立时出现：书不在内存库（[_ShellState._ensureAdopted] 要真发
+/// 一次整本集表请求，冷启动实测 1-3 秒），并且已经等过
+/// [_ShellState._openingHudDelay]。到这一步才算「用户确实在等」，这层暗罩也
+/// 才值回它的视觉重量。
+///
+/// 文案一定带书名（借不到时才退回不带书名的那句）：它和播放页回次胶囊的
+/// 「载入中…」是两件事 —— 前者是目录还没到手，后者是正在起播。所以这里不再
+/// 用「集表」这种内部模型词，对用户说的是「取回哪一本的曲目」。
+///
+/// AbsorbPointer 顺手挡掉这段时间的连点；第一道闸在 [_ShellState._adoptGate]。
 class _OpeningHud extends StatelessWidget {
-  const _OpeningHud();
+  const _OpeningHud({required this.title});
+
+  /// 闸门借来的书名；空串时退回不带书名的那句。
+  final String title;
 
   @override
   Widget build(BuildContext context) {
@@ -4079,43 +4228,59 @@ class _OpeningHud extends StatelessWidget {
         SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking;
     return Positioned.fill(
       child: AbsorbPointer(
-        child: Container(
-          color: Colors.black.withValues(alpha: isDark ? 0.46 : 0.28),
-          alignment: Alignment.center,
+        // 延迟到这一刻才出现的东西不该再"砸"下来：180ms 淡入，和弹出层的
+        // 起手同一量级（见 lib/core/motion.dart）。
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(begin: 0, end: 1),
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+          builder: (BuildContext context, double t, Widget? child) =>
+              Opacity(opacity: t, child: child),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 18),
-            decoration: BoxDecoration(
-              // 与全局 elevated 纸面同源：深色下不再是一块偏蓝的硬编码 0xFF1B1E26。
-              color: MeiloSkin.elevated(isDark),
-              borderRadius: BorderRadius.circular(18),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.18),
-                  blurRadius: 24,
-                  offset: const Offset(0, 8),
-                ),
-              ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2.4,
-                    color: _dockAccent(context),
+            color: Colors.black.withValues(alpha: isDark ? 0.46 : 0.28),
+            alignment: Alignment.center,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 260),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 22,
+                vertical: 18,
+              ),
+              decoration: BoxDecoration(
+                // 与全局 elevated 纸面同源：深色下不再是一块偏蓝的硬编码 0xFF1B1E26。
+                color: MeiloSkin.elevated(isDark),
+                borderRadius: BorderRadius.circular(18),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.18),
+                    blurRadius: 24,
+                    offset: const Offset(0, 8),
                   ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  '正在取回集表…',
-                  style: MeiloType.subheadline(tracking).copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: MeiloSkin.sub(isDark),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.4,
+                      color: _dockAccent(context),
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  Text(
+                    title.isEmpty ? '正在取回曲目…' : '正在取回《$title》…',
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: MeiloType.subheadline(tracking).copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: MeiloSkin.sub(isDark),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

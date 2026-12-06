@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:file_picker/file_picker.dart';
@@ -489,12 +490,21 @@ class SettingsViewState extends State<SettingsView> {
     if (_clearing) return;
     HapticFeedback.mediumImpact();
     setState(() => _clearing = true);
-    await AudioCache.clear();
-    if (!mounted) return;
-    setState(() => _clearing = false);
-    await _reloadUsage();
-    if (!mounted) return;
-    showToast(freed <= 0 ? '缓存已清空' : '缓存已清空，腾出 ${formatCacheBytes(freed)}');
+    try {
+      await AudioCache.clear();
+      if (!mounted) return;
+      // 容量刷新也是清理链路的一环：它扫盘比删除更慢，提前解锁会让用户
+      // 在数字还没落定前再点一次，两次扫描/清理交叉。
+      await _reloadUsage();
+      if (!mounted) return;
+      showToast(
+        freed <= 0 ? '缓存已清空' : '缓存已清空，腾出 ${formatCacheBytes(freed)}',
+      );
+    } finally {
+      // 正常结束、提前 return 或 clear 抛异常都在这里统一解锁，且只在
+      // 还挂着树时 setState，避免 disposed 后回调。
+      if (mounted) setState(() => _clearing = false);
+    }
   }
 
   /// 清空收听历史：没有历史时直接返回（按钮本来也是灰的）。
@@ -2112,7 +2122,10 @@ class _SettingsLayerPageState extends State<_SettingsLayerPage> {
                     16,
                     0,
                     16,
-                    widget.bottomInset,
+                    math.max(
+                      widget.bottomInset,
+                      MediaQuery.viewInsetsOf(context).bottom + 24,
+                    ),
                   ),
                   sliver: SliverToBoxAdapter(
                     child: KeyedSubtree(

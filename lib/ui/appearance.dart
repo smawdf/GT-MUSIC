@@ -238,6 +238,9 @@ class _AppearancePageState extends State<AppearancePage> {
   final GlobalKey _themePopupKey = GlobalKey();
   final GlobalKey _quickToggleKey = GlobalKey();
 
+  /// 一键套用风格方案的序号：连点多个方案或退页时，过期异步直接退出。
+  int _sceneSeq = 0;
+
   @override
   void initState() {
     super.initState();
@@ -281,27 +284,34 @@ class _AppearancePageState extends State<AppearancePage> {
   /// 播放页背景与全局主题是两条独立的线。也**不会**再关掉液态玻璃总开关 ——
   /// 取消磨砂/纯色之后关掉它只会让老用户升级后看到一块没有玻璃的底栏。
   Future<void> _applyScene(_ScenePreset scene, SkinController skin) async {
+    final seq = ++_sceneSeq;
     HapticFeedback.selectionClick();
     await skin.setGlassRefraction(scene.refraction);
+    if (!mounted || seq != _sceneSeq) return;
     await skin.setGlassTransparency(scene.transparency);
+    if (!mounted || seq != _sceneSeq) return;
     switch (scene) {
       case _ScenePreset.clear:
         // 轻盈省电 = 轻折射 + 高透明 + 静止动效：最省 GPU 的一档。
         await skin.setAnimatedArt(false);
+        if (!mounted || seq != _sceneSeq) return;
         _setMeshStatic(true);
         showToast('已套用轻盈省电方案');
       case _ScenePreset.balanced:
-        _setMeshStatic(false);
         await skin.setAnimatedArt(true);
+        if (!mounted || seq != _sceneSeq) return;
+        _setMeshStatic(false);
         showToast('已套用均衡默认方案');
       case _ScenePreset.prism:
         // 立体玻璃 = 高折射 + 适中的通透度 + 动起来。
-        _setMeshStatic(false);
         await skin.setGlass(true);
+        if (!mounted || seq != _sceneSeq) return;
         await skin.setAnimatedArt(true);
+        if (!mounted || seq != _sceneSeq) return;
+        _setMeshStatic(false);
         showToast('已套用立体玻璃方案');
     }
-    if (mounted) setState(() {});
+    if (mounted && seq == _sceneSeq) setState(() {});
   }
 
   /// 这套方案此刻是否已经生效（三张卡右上角打勾用）。
@@ -458,7 +468,7 @@ class _AppearancePageState extends State<AppearancePage> {
                     _sectionLabel(dark, tracking, '细节与切换动效'),
                     _detailsAndMotionCard(dark, tracking, skin, theme),
                     const SizedBox(height: MeiloSkin.gapSection),
-                    _resetCard(dark, tracking, skin),
+                    _resetCard(dark, tracking, skin, theme),
                   ],
                 ),
               ),
@@ -1557,7 +1567,12 @@ class _AppearancePageState extends State<AppearancePage> {
         ],
       );
 
-  Widget _resetCard(bool dark, double tracking, SkinController skin) => Column(
+  Widget _resetCard(
+    bool dark,
+    double tracking,
+    SkinController skin,
+    ThemeController theme,
+  ) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
     children: [
@@ -1570,9 +1585,11 @@ class _AppearancePageState extends State<AppearancePage> {
                 HapticFeedback.selectionClick();
                 skin.reset();
                 // 「恢复默认」必须把不在 SkinController 里的那几个开关也拉回
-                // 出厂值：液态玻璃总开关（落 AppState + 全局读口）、动态背景
-                // 静止模式、封面环境光。漏掉任何一个，用户点完「恢复默认」
-                // 看到的还是一块纯色底栏，只会觉得这个按钮是假的。
+                // 出厂值：深浅模式（ThemeController 默认 ThemeMode.system）、
+                // 液态玻璃总开关（落 AppState + 全局读口）、动态背景静止模式、
+                // 封面环境光。漏掉任何一个，用户点完「恢复默认」看到的还是
+                // 一块纯色底栏，只会觉得这个按钮是假的。
+                theme.setThemeMode(ThemeMode.system);
                 _setHiTrans(true);
                 _setMeshStatic(false);
                 widget.state?.markAmbientBreath(true);

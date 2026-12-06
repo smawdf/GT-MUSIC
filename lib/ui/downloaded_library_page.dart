@@ -13,6 +13,7 @@ import '../models.dart';
 import '../queue.dart';
 import '../state.dart';
 import 'common.dart';
+import 'confirm_sheet.dart';
 import 'ios/app_icons.dart';
 import 'ios/context_menu.dart';
 import 'ios/kit.dart';
@@ -20,11 +21,10 @@ import 'ios/nav.dart';
 import 'ios/swipe_track_row.dart';
 import 'toast.dart';
 
-/// 删除单条后给出反馈。widget 测试里 `showToast` 的 2.1s 定时器会被测试框架
-/// 当作 pending timer 泄漏报错，而那条既有测试不 pump 掉定时器；因此测试环境
+/// 操作反馈提示。widget 测试里 `showToast` 的 2.1s 定时器会被测试框架
+/// 当作 pending timer 泄漏报错，而部分既有测试不 pump 掉定时器；因此测试环境
 /// 下只发布文案（ToastLayer 仍会渲染），真机走正常 showToast。
-void _notifyDeleted() {
-  const String message = '已删除下载文件';
+void _notifyMessage(String message) {
   final binding = WidgetsBinding.instance;
   if (binding.runtimeType.toString().contains('Test')) {
     toastMsg.value = message;
@@ -102,11 +102,17 @@ class _DownloadedLibraryPageState extends State<DownloadedLibraryPage> {
   String _filter = '';
   VerifiedDownloads _verified = const VerifiedDownloads(<DownloadedEntry>[], 0);
   bool _loaded = false;
+  String? _error;
+  bool _reloading = false;
+  bool _reloadQueued = false;
+  bool _ignoreSelfNotify = false;
+  int _loadGen = 0;
 
   @override
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    widget.store.addListener(_onStoreChanged);
     _query.addListener(() {
       if (!mounted) return;
       setState(() => _filter = _query.text.trim().toLowerCase());
@@ -115,12 +121,28 @@ class _DownloadedLibraryPageState extends State<DownloadedLibraryPage> {
   }
 
   @override
+  void didUpdateWidget(covariant DownloadedLibraryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.store != widget.store) {
+      oldWidget.store.removeListener(_onStoreChanged);
+      widget.store.addListener(_onStoreChanged);
+      unawaited(_reload());
+    }
+  }
+
+  @override
   void dispose() {
+    widget.store.removeListener(_onStoreChanged);
     _scroll.removeListener(_onScroll);
     _query.dispose();
     _scroll.dispose();
     _progress.dispose();
     super.dispose();
+  }
+
+  void _onStoreChanged() {
+    if (!mounted || _ignoreSelfNotify) return;
+    unawaited(_reload());
   }
 
   void _onScroll() {
@@ -131,18 +153,42 @@ class _DownloadedLibraryPageState extends State<DownloadedLibraryPage> {
   }
 
   Future<void> _reload() async {
+    if (_reloading) {
+      _reloadQueued = true;
+      return;
+    }
+    _reloading = true;
+    final gen = ++_loadGen;
+    final isRealStoreScan = widget.onScan == null;
     final scan =
         widget.onScan ?? () => widget.store.loadVerified(state: widget.state);
+    if (isRealStoreScan) _ignoreSelfNotify = true;
     try {
       final result = await scan();
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
         _verified = result;
         _loaded = true;
+        _error = null;
       });
     } catch (_) {
-      if (!mounted) return;
-      setState(() => _loaded = true);
+      if (!mounted || gen != _loadGen) return;
+      if (_verified.entries.isNotEmpty) {
+        setState(() => _loaded = true);
+        _notifyMessage('读取已下载列表失败，稍后再试');
+      } else {
+        setState(() {
+          _loaded = true;
+          _error = '读取已下载列表失败，请稍后重试';
+        });
+      }
+    } finally {
+      if (isRealStoreScan) _ignoreSelfNotify = false;
+      _reloading = false;
+      if (_reloadQueued && mounted) {
+        _reloadQueued = false;
+        unawaited(_reload());
+      }
     }
   }
 
@@ -203,9 +249,26 @@ class _DownloadedLibraryPageState extends State<DownloadedLibraryPage> {
   }
 
   Future<void> _delete(DownloadedEntry entry) async {
-    await widget.store.deleteEntry(entry);
+    final name = entry.title.isEmpty ? '未命名' : entry.title;
+    final ok = await confirmDestructive(
+      context,
+      title: '从下载移除',
+      message: '「$name」的离线音频文件会从本机删除',
+      action: '移除下载',
+    );
+    if (!ok || !mounted) return;
+    _ignoreSelfNotify = true;
+    try {
+      await widget.store.deleteEntry(entry);
+    } catch (_) {
+      _ignoreSelfNotify = false;
+      if (mounted) _notifyMessage('删除下载失败，稍后再试');
+      return;
+    }
+    _ignoreSelfNotify = false;
+    if (!mounted) return;
     HapticFeedback.mediumImpact();
-    _notifyDeleted();
+    _notifyMessage('已删除下载文件');
     await _reload();
   }
 
@@ -268,7 +331,10 @@ class _DownloadedLibraryPageState extends State<DownloadedLibraryPage> {
         // 不再包 SafeArea：顶栏自己吃状态栏高度，滚动内容一路顶到状态栏
         // 下方天然模糊（Apple Music iOS）。
         body: ListenableBuilder(
-          listenable: widget.state.structuralChanges,
+          listenable: Listenable.merge(<Listenable>[
+            widget.state.structuralChanges,
+            widget.store,
+          ]),
           builder: (context, _) => CustomScrollView(
             controller: _scroll,
             physics: const BouncingScrollPhysics(
@@ -378,6 +444,22 @@ class _DownloadedLibraryPageState extends State<DownloadedLibraryPage> {
                       radius: 12,
                       color: MeiloSkin.sub(dark),
                     ),
+                  ),
+                )
+              else if (_error != null && !hasAny)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: _LoadError(
+                    dark: dark,
+                    tracking: tracking,
+                    message: _error!,
+                    onRetry: () {
+                      setState(() {
+                        _loaded = false;
+                        _error = null;
+                      });
+                      unawaited(_reload());
+                    },
                   ),
                 )
               else if (filterEmpty)
@@ -604,6 +686,63 @@ class _FilterEmpty extends StatelessWidget {
                 ),
               ),
               child: const Text('清空筛选'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LoadError extends StatelessWidget {
+  const _LoadError({
+    required this.dark,
+    required this.tracking,
+    required this.message,
+    required this.onRetry,
+  });
+
+  final bool dark;
+  final double tracking;
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      key: const ValueKey<String>('downloaded-load-error'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(AppIcons.cloudOff, size: 48, color: MeiloSkin.faint(dark)),
+            const SizedBox(height: 16),
+            Text(
+              '读取已下载列表失败',
+              textAlign: TextAlign.center,
+              style: MeiloType.title3(tracking)
+                  .copyWith(color: MeiloSkin.text(dark)),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: MeiloType.footnote(tracking)
+                  .copyWith(color: MeiloSkin.sub(dark)),
+            ),
+            const SizedBox(height: 20),
+            FilledButton(
+              key: const ValueKey<String>('downloaded-load-retry'),
+              onPressed: onRetry,
+              style: FilledButton.styleFrom(
+                backgroundColor: MeiloSkin.card(dark),
+                foregroundColor: MeiloSkin.text(dark),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
+                ),
+              ),
+              child: const Text('重试'),
             ),
           ],
         ),
