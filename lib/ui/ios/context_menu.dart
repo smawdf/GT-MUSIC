@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import '../../core/app_colors.dart';
 import '../../core/meilo_skin.dart';
 import '../../core/meilo_type.dart';
+import '../../core/motion.dart';
 import '../../library_store.dart';
 import '../../music_feed.dart';
 import '../common.dart' show CoverArt;
@@ -435,19 +436,21 @@ class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
             child: AnimatedBuilder(
               animation: widget.animation,
               builder: (context, child) {
+                final raw = widget.animation.value.clamp(0.0, 1.0);
                 final double scale = reduced
                     ? 1.0
-                    : 0.92 +
-                          0.08 * Curves.easeOutCubic.transform(
-                            widget.animation.value.clamp(0.0, 1.0),
-                          );
+                    : 0.88 + 0.12 * Motion.springSettle.transform(raw);
+                final double viewportW = MediaQuery.sizeOf(context).width;
+                final double ax = viewportW > 0
+                    ? (((_offset.dx + 120) / viewportW) * 2 - 1).clamp(-0.85, 0.85)
+                    : 0.0;
                 return FadeTransition(
                   opacity: reduced
                       ? const AlwaysStoppedAnimation<double>(1)
                       : widget.animation,
                   child: Transform.scale(
                     scale: scale,
-                    alignment: Alignment.topCenter,
+                    alignment: Alignment(ax, -0.8),
                     child: child,
                   ),
                 );
@@ -486,17 +489,17 @@ class _ContextMenuCard extends StatelessWidget {
           key: const ValueKey<String>('ios-context-menu'),
           width: 240,
           decoration: BoxDecoration(
-            color: MeiloSkin.card(dark).withValues(alpha: 0.92),
-            borderRadius: BorderRadius.circular(14),
+            color: MeiloSkin.card(dark).withValues(alpha: dark ? 0.78 : 0.84),
+            borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: MeiloSkin.hairline(dark),
+              color: Colors.white.withValues(alpha: dark ? 0.14 : 0.58),
               width: 0.5,
             ),
             boxShadow: const <BoxShadow>[
               BoxShadow(
                 color: Color(0x33000000),
-                blurRadius: 24,
-                offset: Offset(0, 10),
+                blurRadius: 28,
+                offset: Offset(0, 12),
               ),
             ],
           ),
@@ -512,7 +515,9 @@ class _ContextMenuCard extends StatelessWidget {
                     ),
                     child: SizedBox(
                       height: IosKit.hairline,
-                      child: ColoredBox(color: MeiloSkin.hairline(dark)),
+                      child: ColoredBox(
+                        color: MeiloSkin.hairline(dark).withValues(alpha: 0.45),
+                      ),
                     ),
                   ),
                 _ContextMenuRow(

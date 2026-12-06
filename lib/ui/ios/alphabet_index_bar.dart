@@ -5,11 +5,14 @@
 /// 360×640 这种矮屏也不会把 27 行撑出 RenderFlex overflow。
 library;
 
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lpinyin/lpinyin.dart';
 
 import '../../core/meilo_skin.dart';
+import '../../core/motion.dart';
 
 /// 常量字母表：A–Z + '#'（数字、符号、空串都归到 '#'，排在 Z 之后）。
 const List<String> kAlphabetLetters = <String>[
@@ -85,6 +88,7 @@ class AlphabetIndexBar extends StatefulWidget {
 class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
   /// null = 不在拖擦，气泡隐藏。
   String? _active;
+  String _shownLetter = '';
 
   /// 每个字母格的中心 Y（相对索引条自身），拖擦时按 Y 找最近的字母。
   double _slotHeight = 12;
@@ -105,7 +109,10 @@ class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
     final letter = kAlphabetLetters[index];
     if (!widget.availableLetters.contains(letter)) return;
     if (!force && _active == letter) return;
-    setState(() => _active = letter);
+    setState(() {
+      _active = letter;
+      _shownLetter = letter;
+    });
     HapticFeedback.selectionClick();
     widget.onSelectLetter(letter);
   }
@@ -194,40 +201,77 @@ class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
                   child: const SizedBox.expand(),
                 ),
               ),
-              if (_active != null)
-                Positioned(
-                  right: _barWidth + 8,
-                  top: 0,
-                  bottom: 0,
-                  child: IgnorePointer(
-                    child: Center(
-                      child: Container(
-                        width: 46,
-                        height: 46,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: (widget.dark ? Colors.black : Colors.white)
-                              .withValues(alpha: 0.72),
-                          borderRadius: BorderRadius.circular(12),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.12),
-                              blurRadius: 8,
-                            ),
-                          ],
-                        ),
-                        child: Text(
-                          _active!,
-                          style: TextStyle(
-                            fontSize: 28,
-                            fontWeight: FontWeight.w700,
-                            color: accent,
-                          ),
-                        ),
+              Positioned(
+                right: _barWidth + 10,
+                top: 0,
+                bottom: 0,
+                child: IgnorePointer(
+                  child: Center(
+                    child: AnimatedOpacity(
+                      opacity: _active != null ? 1.0 : 0.0,
+                      duration: Motion.of(context, Motion.fast),
+                      curve: Curves.easeOutCubic,
+                      child: AnimatedScale(
+                        scale: _active != null || Motion.reduced(context)
+                            ? 1.0
+                            : 0.78,
+                        duration: Motion.of(context, Motion.fast),
+                        curve: _active != null
+                            ? Motion.springSettle
+                            : Curves.easeOutCubic,
+                        child: _shownLetter.isEmpty
+                            ? const SizedBox.shrink()
+                            : ClipRRect(
+                                borderRadius: BorderRadius.circular(24),
+                                child: BackdropFilter(
+                                  filter: ImageFilter.blur(
+                                    sigmaX: 16,
+                                    sigmaY: 16,
+                                  ),
+                                  child: Container(
+                                    width: 48,
+                                    height: 48,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: (widget.dark
+                                              ? Colors.black
+                                              : Colors.white)
+                                          .withValues(
+                                            alpha: widget.dark ? 0.56 : 0.78,
+                                          ),
+                                      borderRadius: BorderRadius.circular(24),
+                                      border: Border.all(
+                                        color: Colors.white.withValues(
+                                          alpha: widget.dark ? 0.16 : 0.65,
+                                        ),
+                                        width: 0.5,
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(
+                                            alpha: 0.16,
+                                          ),
+                                          blurRadius: 12,
+                                          offset: const Offset(0, 4),
+                                        ),
+                                      ],
+                                    ),
+                                    child: Text(
+                                      _shownLetter,
+                                      style: TextStyle(
+                                        fontSize: 26,
+                                        fontWeight: FontWeight.w700,
+                                        color: accent,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
                       ),
                     ),
                   ),
                 ),
+              ),
             ],
           ),
         );

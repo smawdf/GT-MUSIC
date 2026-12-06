@@ -1,10 +1,12 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/meilo_skin.dart';
 import '../../core/meilo_type.dart';
+import '../../core/motion.dart';
 import 'app_icons.dart';
 
 /// 触发一次动作所需的最小水平位移。
@@ -61,18 +63,21 @@ class AppleSwipeTrackRow extends StatefulWidget {
 
 class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
     with SingleTickerProviderStateMixin {
-  /// 回弹动画时长。220ms + easeOutCubic：离开手指后快速、无过冲地归位。
-  static const Duration _reboundDuration = Duration(milliseconds: 220);
-
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: _reboundDuration,
+  /// Apple 物理回弹弹簧（response 0.28s, dampingRatio 0.88）：松手自然弹性归位，
+  /// 再次触摸可直接打断并无缝接管当前位置。
+  static final SpringDescription _reboundSpring = Motion.spring(
+    response: 0.28,
+    dampingRatio: 0.88,
   );
 
-  Animation<double>? _rebound;
+  late final AnimationController _controller = AnimationController.unbounded(
+    vsync: this,
+    value: 0,
+  )..addListener(_onRebound);
+
   void _onRebound() {
     if (!mounted) return;
-    setState(() => _offset = _rebound!.value);
+    setState(() => _offset = _controller.value);
   }
 
   double _offset = 0;
@@ -97,8 +102,6 @@ class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
     // 手指再次按下 / 拖动时从当前画面值接管，不等待回弹动画结束。
     if (_controller.isAnimating) {
       _controller.stop();
-      _rebound?.removeListener(_onRebound);
-      _rebound = null;
     }
     var next = _damped(raw);
     if (next > 0 && _rightAction == null) next = 0;
@@ -147,24 +150,30 @@ class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
       action = _leftAction;
     }
 
-    final curved = CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic);
-    final animation = Tween<double>(begin: from, end: 0).animate(curved);
-    // 上一轮回弹的监听先摘干净：每次都 new 一个 CurvedAnimation 并加监听，
-    // 不摘就会随滑动次数一路累积（旧动画对象还被 _rebound 引用着）。
-    _rebound?.removeListener(_onRebound);
-    _rebound = animation;
-    animation.addListener(_onRebound);
-    _controller
-      ..reset()
-      ..forward(from: 0);
+    if (Motion.reduced(context)) {
+      _controller.stop();
+      _controller.value = 0;
+      setState(() => _offset = 0);
+      if (action != null) action();
+      return;
+    }
+
+    _controller.animateWith(
+      SpringSimulation(
+        _reboundSpring,
+        from,
+        0.0,
+        _controller.velocity,
+        tolerance: const Tolerance(distance: 0.1, velocity: 1.0),
+        snapToEnd: true,
+      ),
+    );
     if (action != null) action();
   }
 
   @override
   void dispose() {
-    // 无条件摘监听：无论当前在不在动画中，_rebound 都可能还挂着 _onRebound。
-    _rebound?.removeListener(_onRebound);
-    _rebound = null;
+    _controller.removeListener(_onRebound);
     _controller.dispose();
     super.dispose();
   }

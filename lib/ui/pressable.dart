@@ -115,38 +115,46 @@ class AppleCardPressable extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final reduced = Motion.reduced(context);
-    final duration = reduced
-        ? Duration.zero
-        : const Duration(milliseconds: 130);
     return Pressable(
       onTap: onTap,
       onLongPress: onLongPress,
-      builder: (context, pressed) => AnimatedScale(
-        scale: pressed && !reduced ? pressedScale : 1.0,
-        duration: duration,
-        curve: Curves.easeOutCubic,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(borderRadius),
-          child: Stack(
-            children: [
-              child,
-              if (enableDimOverlay && !reduced)
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: AnimatedOpacity(
-                      opacity: pressed ? 1.0 : 0.0,
-                      duration: duration,
-                      curve: Curves.easeOutCubic,
-                      child: ColoredBox(
-                        color: pressHighlight(context, dark: 0.10, light: 0.08),
+      builder: (context, pressed) {
+        // Apple 非对称按压手感：按下 90ms 即时下沉，抬手 200ms 弹性回位。
+        final duration = reduced
+            ? Duration.zero
+            : (pressed ? Motion.press : Motion.base);
+        final curve = pressed ? Curves.easeOutCubic : Motion.springSettle;
+        return AnimatedScale(
+          scale: pressed && !reduced ? pressedScale : 1.0,
+          duration: duration,
+          curve: curve,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(borderRadius),
+            child: Stack(
+              children: [
+                child,
+                if (enableDimOverlay && !reduced)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: AnimatedOpacity(
+                        opacity: pressed ? 1.0 : 0.0,
+                        duration: duration,
+                        curve: Curves.easeOutCubic,
+                        child: ColoredBox(
+                          color: pressHighlight(
+                            context,
+                            dark: 0.10,
+                            light: 0.08,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

@@ -1061,18 +1061,14 @@ class MusicSearchViewState extends State<MusicSearchView> {
   }
 
   Widget _closeButton(bool dark) {
-    return Semantics(
-      label: '关闭搜索',
-      button: true,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onClose,
-        child: Padding(
-          padding: const EdgeInsets.all(11),
-          // 与听书页同一枚 ✕（AppIcons.close）：两页的关闭动作要长得一样。
-          child: Icon(AppIcons.close, size: 20, color: MeiloSkin.faint(dark)),
-        ),
-      ),
+    return IosGlassPillButton(
+      semanticLabel: '关闭搜索',
+      dark: dark,
+      width: 38,
+      height: 38,
+      onTap: widget.onClose,
+      // 与听书页同一枚 ✕（AppIcons.close）：两页的关闭动作要长得一样。
+      child: Icon(AppIcons.close, size: 19, color: MeiloSkin.text(dark)),
     );
   }
 

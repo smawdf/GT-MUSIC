@@ -5,7 +5,10 @@
 /// [visibleSongs] 负责过滤与稳定排序，Widget 只管画，方便单测。
 library;
 
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:lpinyin/lpinyin.dart';
 
 import '../core/meilo_skin.dart';
@@ -144,19 +147,29 @@ class _PlaylistFilterBarState extends State<PlaylistFilterBar> {
       // TextField 必须有 Material 祖先，这里补一层透明的，颜色交给外层胶囊。
       child: Material(
         type: MaterialType.transparency,
-        child: Container(
-        height: 42,
-        decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.24),
+        child: ClipRRect(
           borderRadius: BorderRadius.circular(21),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => _focus.requestFocus(),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+            child: Container(
+              height: 42,
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.24),
+                borderRadius: BorderRadius.circular(21),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.16),
+                  width: 0.5,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _focus.requestFocus();
+                      },
                 child: SizedBox(
                   height: double.infinity,
                   child: Row(
@@ -205,7 +218,10 @@ class _PlaylistFilterBarState extends State<PlaylistFilterBar> {
               label: '排序：${widget.mode.label}',
               child: Pressable(
                 key: widget.sortKey,
-                onTap: () => widget.onModeChanged(widget.mode.next),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  widget.onModeChanged(widget.mode.next);
+                },
                 builder: (context, pressed) => Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   child: Row(
@@ -230,7 +246,9 @@ class _PlaylistFilterBarState extends State<PlaylistFilterBar> {
             ),
           ],
         ),
-        ),
+      ),
+    ),
+  ),
       ),
     );
   }

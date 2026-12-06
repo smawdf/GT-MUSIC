@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/motion.dart';
 import 'common.dart';
 import 'ios/kit.dart';
 import 'ios/sheet.dart';
@@ -20,20 +21,17 @@ Future<int?> showSleepSheet({
   required BuildContext context,
   required int minutes,
 }) {
-  return showModalBottomSheet<int>(
+  return showIosModalSheet<int>(
     context: context,
-    backgroundColor: Colors.transparent,
     barrierColor: Colors.black.withValues(alpha: 0.35),
-    isScrollControlled: true,
-    useRootNavigator: false,
     builder: (ctx) => AnimatedPadding(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOut,
+      duration: Motion.of(ctx, const Duration(milliseconds: 180)),
+      curve: Curves.easeOutCubic,
       // 键盘弹起时把整张表顶上去，避免在固定高度 SizedBox 内被压扁塌陷。
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
       child: SizedBox(
         height: playerSheetHeight(ctx),
-        child: SheetPlate(
+        child: IosSheetPlate(
           dark: iosIsDark(ctx),
           child: Theme(
             data: sheetTheme(iosIsDark(ctx)),

@@ -78,10 +78,16 @@ void main() {
       expect(find.byType(BackdropFilter), findsOneWidget);
       final filter = tester.widget<BackdropFilter>(find.byType(BackdropFilter));
       expect(filter.filter, isNotNull);
+      expect(find.byType(ShaderMask), findsOneWidget);
       final box = tester.widget<DecoratedBox>(
         find.byKey(const ValueKey('topbar-backdrop')),
       );
-      expect((box.decoration as BoxDecoration).color!.a, closeTo(0.78, 1e-9));
+      final deco = box.decoration as BoxDecoration;
+      expect(deco.border, isNull);
+      expect(deco.gradient, isA<LinearGradient>());
+      final grad = deco.gradient! as LinearGradient;
+      expect(grad.colors.first.a, closeTo(0.72, 1e-9));
+      expect(grad.colors.last.a, 0.0);
     });
   });
 

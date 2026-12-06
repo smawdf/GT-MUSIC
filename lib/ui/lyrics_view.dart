@@ -1733,8 +1733,12 @@ class _LyricsPaneState extends State<LyricsPane>
     );
 
     _lastCentered = index;
-    if (animate) {
-      _scroll.animateTo(target, duration: duration, curve: Curves.easeOutCubic);
+    if (animate && !Motion.reduced(context)) {
+      _scroll.animateTo(
+        target,
+        duration: duration,
+        curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+      );
     } else {
       _scroll.jumpTo(target);
     }

@@ -21,12 +21,9 @@ Future<void> showSongCreditsSheet({
   required SongCredits credits,
   required bool dark,
 }) {
-  return showModalBottomSheet<void>(
+  return showIosModalSheet<void>(
     context: context,
-    backgroundColor: Colors.transparent,
     barrierColor: Colors.black.withValues(alpha: 0.35),
-    isScrollControlled: true,
-    useRootNavigator: false,
     builder: (ctx) => ConstrainedBox(
       constraints: BoxConstraints(maxHeight: iosSheetHeight(ctx)),
       child: IosSheetPlate(

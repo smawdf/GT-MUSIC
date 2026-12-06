@@ -28,6 +28,7 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../ui/ios/kit.dart';
+import '../ui/ios/nav.dart';
 import 'account_platform.dart';
 
 /// 打开某个平台的登录页。登录成功返回 cookie 串，取消返回 null。
@@ -304,15 +305,22 @@ class AccountLoginPageState extends State<AccountLoginPage> {
         child: Column(
           children: <Widget>[
             Padding(
-              padding: const EdgeInsets.fromLTRB(4, 4, 10, 2),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
               child: Row(
                 children: <Widget>[
-                  IconButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(AppIcons.close),
-                    color: MeiloSkin.text(isDark),
-                    tooltip: '关闭',
+                  IosGlassPillButton(
+                    semanticLabel: '关闭',
+                    dark: isDark,
+                    width: 38,
+                    height: 38,
+                    onTap: () => Navigator.of(context).pop(),
+                    child: Icon(
+                      AppIcons.close,
+                      size: 19,
+                      color: MeiloSkin.text(isDark),
+                    ),
                   ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -333,8 +341,13 @@ class AccountLoginPageState extends State<AccountLoginPage> {
                       ],
                     ),
                   ),
-                  TextButton(
-                    onPressed: _reading ? null : _finish,
+                  const SizedBox(width: 8),
+                  IosGlassPillButton(
+                    semanticLabel: '完成',
+                    dark: isDark,
+                    height: 36,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    onTap: _reading ? null : _finish,
                     child: _reading
                         ? SizedBox(
                             width: 16,
@@ -347,6 +360,7 @@ class AccountLoginPageState extends State<AccountLoginPage> {
                         : Text(
                             '完成',
                             style: MeiloType.body(tracking).copyWith(
+                              fontSize: 15,
                               color: iosAccent(context),
                               fontWeight: FontWeight.w600,
                             ),
@@ -356,11 +370,25 @@ class AccountLoginPageState extends State<AccountLoginPage> {
               ),
             ),
             if (_progress < 1)
-              LinearProgressIndicator(
-                value: _progress == 0 ? null : _progress,
-                minHeight: 2,
-                backgroundColor: MeiloSkin.page(isDark),
-                valueColor: AlwaysStoppedAnimation<Color>(iosAccent(context)),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(2),
+                  child: SizedBox(
+                    height: 2.5,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: AnimatedFractionallySizedBox(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        widthFactor: _progress <= 0
+                            ? 0.18
+                            : _progress.clamp(0.05, 1.0),
+                        child: ColoredBox(color: iosAccent(context)),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             if (_error != null)
               Container(

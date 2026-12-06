@@ -268,40 +268,39 @@ class _LocalMusicPageState extends State<LocalMusicPage> {
                       onPressed: widget.onClose,
                     ),
                     actions: <Widget>[
-                      IconButton(
+                      IosGlassPillButton(
                         key: const ValueKey<String>('local-music-scan-btn'),
-                        onPressed: widget.store.scanning ? null : _scan,
-                        tooltip: '扫描',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: MeiloSkin.iconButton,
-                          minHeight: MeiloSkin.iconButton,
-                        ),
-                        // 扫描口用刷新/重扫图标（放大镜是「搜索」，语义不对）。
-                        icon: Icon(
+                        semanticLabel: '扫描',
+                        dark: dark,
+                        width: 38,
+                        height: 38,
+                        onTap: widget.store.scanning ? null : _scan,
+                        child: Icon(
                           AppIcons.refresh,
-                          size: 20,
-                          color: iosAccent(context),
+                          size: 19,
+                          color: widget.store.scanning
+                              ? MeiloSkin.faint(dark)
+                              : iosAccent(context),
                         ),
                       ),
-                      if (widget.onImport != null)
-                        IconButton(
+                      if (widget.onImport != null) ...<Widget>[
+                        const SizedBox(width: 8),
+                        IosGlassPillButton(
                           key: const ValueKey<String>('local-music-import-btn'),
-                          onPressed: _importing ? null : _import,
-                          tooltip: '选文件夹/文件',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(
-                            minWidth: MeiloSkin.iconButton,
-                            minHeight: MeiloSkin.iconButton,
-                          ),
-                          icon: Icon(
+                          semanticLabel: '选文件夹/文件',
+                          dark: dark,
+                          width: 38,
+                          height: 38,
+                          onTap: _importing ? null : _import,
+                          child: Icon(
                             AppIcons.folderMusic,
-                            size: 20,
+                            size: 19,
                             color: _importing
                                 ? MeiloSkin.faint(dark)
                                 : iosAccent(context),
                           ),
                         ),
+                      ],
                     ],
                   ),
                 ),

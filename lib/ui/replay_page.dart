@@ -224,16 +224,24 @@ class _ReplayPageState extends State<ReplayPage> {
                 backgroundColor: MeiloSkin.pageTop(dark),
                 leading: IosBackButton(label: '资料库', onPressed: widget.onClose),
                 actions: [
-                  IconButton(
+                  IosGlassPillButton(
                     key: const ValueKey<String>('replay-share-btn'),
+                    semanticLabel: '分享',
+                    dark: dark,
+                    width: 38,
+                    height: 38,
                     // 账本还在读、或这一期一次都没播时没有可分享的内容：
-                    // 按钮置灰（onPressed: null），别让它复制出一段空的「0 次」。
-                    onPressed: _loaded && _error == null && !summary.isEmpty
+                    // 按钮置灰（onTap: null），别让它复制出一段空的「0 次」。
+                    onTap: _loaded && _error == null && !summary.isEmpty
                         ? () => _copyReport(summary)
                         : null,
-                    tooltip: '分享',
-                    icon: Icon(AppIcons.share, size: 20, color: accent),
-                    disabledColor: MeiloSkin.faint(dark),
+                    child: Icon(
+                      AppIcons.share,
+                      size: 19,
+                      color: _loaded && _error == null && !summary.isEmpty
+                          ? accent
+                          : MeiloSkin.faint(dark),
+                    ),
                   ),
                 ],
               ),

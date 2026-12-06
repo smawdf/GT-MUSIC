@@ -28,6 +28,7 @@ import '../core/theme_preset.dart';
 import '../state.dart';
 import 'common.dart' show kAmbientBreath;
 import 'ios/kit.dart';
+import 'ios/nav.dart';
 import 'liquid_reveal_preview.dart';
 import 'pressable.dart';
 import 'toast.dart';
@@ -516,30 +517,26 @@ class _AppearancePageState extends State<AppearancePage> {
       child: AnimatedBuilder(
         animation: _progress,
         builder: (context, _) {
+          final reduced = Motion.reduced(context);
           final p = _progress.value;
           return SizedBox(
             height: toolbar,
             child: Stack(
+              clipBehavior: Clip.none,
               children: [
-                // 渐进遮罩：只有滚起来才上色，静止时纸面保持干净。不叠模糊 ——
-                // 半透明 + 模糊会让滚上来的正文变成一团灰影，直接走到不透明页色
-                // 才能把字干净遮住（1.6 倍提前量，p≈0.63 之后即实心）。
-                //
-                // 它只是视觉层，不参与命中：内容本来就会滑到它底下，一旦这里
-                // 吸收点击，滚到顶部的行就再也点不到（真机上「点了没反应」，
-                // 测试里是行被顶栏盖住）。可交互的返回钮与折叠标题各有自己的
-                // 命中区，不需要这层代劳。
-                if (p > 0)
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: ColoredBox(
-                        // 与画布最顶端同色（纯色风格 = page，渐变风格 = 渐变起点）：
-                        // 顶栏渐显时不会出现一条比背景深/浅一档的横带。
-                        color: MeiloSkin.pageTop(dark)
-                            .withValues(alpha: (p * 1.6).clamp(0.0, 1.0)),
-                      ),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: -16,
+                  child: IgnorePointer(
+                    child: IosScrollEdgeBackdrop(
+                      progress: p,
+                      color: MeiloSkin.pageTop(dark),
+                      dark: dark,
                     ),
                   ),
+                ),
                 Positioned(
                   top: statusBar,
                   left: 0,
@@ -552,7 +549,7 @@ class _AppearancePageState extends State<AppearancePage> {
                         Opacity(
                           opacity: p,
                           child: Transform.scale(
-                            scale: 0.92 + 0.08 * p,
+                            scale: reduced ? 1.0 : (0.92 + 0.08 * p),
                             child: Text(
                               '外观',
                               style: MeiloType.headline(tracking)
@@ -576,40 +573,17 @@ class _AppearancePageState extends State<AppearancePage> {
     );
   }
 
-  /// 返回圆钮保持不透明：它是按钮，不是玻璃（docs/ui-design.md:3 只给三处）。
-  Widget _backButton(bool dark) => Semantics(
-    button: true,
-    label: '返回设置',
-    child: Pressable(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        Navigator.of(context).maybePop();
-      },
-      builder: (context, pressed) => Container(
-        width: MeiloSkin.iconButton,
-        height: MeiloSkin.iconButton,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: dark
-              ? MeiloSkin.elevated(true).withValues(alpha: pressed ? 0.8 : 1)
-              : MeiloSkin.card(false).withValues(alpha: pressed ? 0.86 : 1),
-          shape: BoxShape.circle,
-          boxShadow: dark
-              ? null
-              : [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.06),
-                    blurRadius: 10,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-        ),
-        child: Icon(
-          AppIcons.chevronLeft,
-          size: 24,
-          color: MeiloSkin.text(dark),
-        ),
-      ),
+  /// iOS 26 悬浮液态玻璃返回圆钮（复用全站统一的 [IosGlassPillButton]）。
+  Widget _backButton(bool dark) => IosGlassPillButton(
+    semanticLabel: '返回设置',
+    dark: dark,
+    width: MeiloSkin.iconButton,
+    height: MeiloSkin.iconButton,
+    onTap: () => Navigator.of(context).maybePop(),
+    child: Icon(
+      AppIcons.chevronLeft,
+      size: 22,
+      color: MeiloSkin.text(dark),
     ),
   );
 

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import 'common.dart';
 import 'ios/kit.dart';
+import 'ios/sheet.dart';
 
 /// 破坏性动作的确认表：一张说明卡 + 一张动作卡。
 ///
@@ -19,11 +21,10 @@ Future<bool> confirmDestructive(
   String? message,
   required String action,
 }) async {
-  final ok = await showModalBottomSheet<bool>(
+  final ok = await showIosModalSheet<bool>(
     context: context,
-    backgroundColor: Colors.transparent,
+    isScrollControlled: false,
     barrierColor: Colors.black.withValues(alpha: 0.35),
-    useRootNavigator: false,
     builder: (ctx) =>
         _ConfirmSheet(title: title, message: message, action: action),
   );
@@ -106,12 +107,18 @@ class _ConfirmSheet extends StatelessWidget {
                 _SheetAction(
                   label: action,
                   color: MeiloSkin.destructive(dark),
-                  onTap: () => Navigator.of(context).pop(true),
+                  onTap: () {
+                    HapticFeedback.mediumImpact();
+                    Navigator.of(context).pop(true);
+                  },
                 ),
                 _SheetAction(
                   label: '取消',
                   color: MeiloSkin.text(dark),
-                  onTap: () => Navigator.of(context).pop(false),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    Navigator.of(context).pop(false);
+                  },
                 ),
               ],
             ),

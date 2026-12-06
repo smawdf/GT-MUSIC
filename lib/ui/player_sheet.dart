@@ -15,6 +15,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../core/motion.dart';
+
 /// 弹簧刚度（PlayerSheetMotion.kt:20）。
 const double kPlayerSheetStiffness = 300;
 
@@ -349,6 +351,34 @@ bool playerDragOpens({
   if (lastDeltaY < 0) return true;
   if (lastDeltaY > 0) return false;
   return originOpen;
+}
+
+/// Apple 动量投影版的播放器展开/收起判定：
+/// 用松手瞬时速度经指数衰减投影到自然落点，再与开/关阈值比较，
+/// 轻拂与慢拖中途反悔都更跟手自然。
+bool playerDragShouldOpenProjected({
+  required double progress,
+  required double velocityY,
+  required double lastDeltaY,
+  required double dragSpan,
+  required bool startedOpen,
+}) {
+  if (velocityY < -420) return true;
+  if (velocityY > 420) return false;
+  final span = dragSpan <= 0 ? 1.0 : dragSpan;
+  // velocityY 向上为负，对应进度 p 增大。
+  final projectedP =
+      progress + Motion.projectMomentum(-velocityY) / span;
+  if (startedOpen) {
+    return projectedP >= 0.78;
+  }
+  return projectedP >= 0.22 ||
+      (playerDragOpens(
+            velocityY: velocityY,
+            lastDeltaY: lastDeltaY,
+            originOpen: false,
+          ) &&
+          progress > 0.08);
 }
 
 /// 拖拽位移（PlayerSheetMotion.kt:113-114），按密度换算回逻辑像素。

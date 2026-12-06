@@ -117,16 +117,8 @@ class _AllBooksViewState extends State<AllBooksView> {
                 pinned: true,
                 delegate: _TopBarDelegate(
                   progress: _progress,
-                  leading: IconButton(
+                  leading: IosBackButton(
                     onPressed: widget.onClose,
-                    tooltip: '返回',
-                    // 44dp 触控区、18dp 图标：返回是点一下就走的东西，做大只会挤掉标题。
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: MeiloSkin.iconButton,
-                      minHeight: MeiloSkin.iconButton,
-                    ),
-                    icon: const Icon(AppIcons.backIos, size: 18),
                     color: MeiloSkin.text(dark),
                   ),
                   actions: [

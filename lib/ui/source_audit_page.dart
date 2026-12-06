@@ -270,11 +270,30 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
                       padding: const EdgeInsets.only(top: 6),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(3),
-                        child: LinearProgressIndicator(
-                          value: _svc.progress <= 0 ? null : _svc.progress,
-                          minHeight: 4,
-                          backgroundColor: MeiloSkin.segmentTrack(dark),
-                          valueColor: AlwaysStoppedAnimation<Color>(accent),
+                        child: SizedBox(
+                          height: 5,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: MeiloSkin.segmentTrack(dark),
+                            ),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: AnimatedFractionallySizedBox(
+                                duration: const Duration(milliseconds: 200),
+                                curve: Curves.easeOutCubic,
+                                widthFactor: (_svc.progress <= 0
+                                        ? 0.16
+                                        : _svc.progress)
+                                    .clamp(0.0, 1.0),
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: accent,
+                                    borderRadius: BorderRadius.circular(3),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),

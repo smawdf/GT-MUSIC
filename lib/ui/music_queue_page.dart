@@ -1,10 +1,9 @@
 // Apple Music / MeiloX 风格的待播队列页组件。
 
-import 'dart:ui' show ImageFilter;
-
 import 'package:flutter/material.dart' hide RepeatMode;
 
 import 'ios/app_icons.dart';
+import 'ios/nav.dart';
 import '../core/am_layout.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
@@ -227,6 +226,13 @@ class _MusicQueuePageState extends State<MusicQueuePage>
 
   void _animateHeaderTo(double to) {
     _headerFade.stop();
+    if (mounted && Motion.reduced(context)) {
+      _headerFadeFrom = to;
+      _headerFadeTo = to;
+      _lastHeaderOffset = to;
+      widget.onHeaderOffsetChanged?.call(to);
+      return;
+    }
     _headerFadeFrom = _lastHeaderOffset;
     _headerFadeTo = to;
     _headerFade.forward(from: 0);
@@ -1059,32 +1065,34 @@ class _MusicQueuePageState extends State<MusicQueuePage>
 
   /// 吸顶控制条（Sticky Controls）：模式三胶囊 + 「即将播放」标题行。
   ///
-  /// 有明确的不透明底与发丝边，滚到它下面的曲目行不会与按钮文字混读；
-  /// 复用同一套 [_buildModeControls] / [_buildUpcomingTitleRow]，
-  /// 所以原地与吸顶态按钮的语义、高亮样式、点击回调完全一致。
+  /// 采用 iOS 26 柔边渐隐遮罩（无底部硬发丝边线），滚到下面的曲目行柔和虚化淡出。
   Widget _buildStickyControls(
     BuildContext context,
     Color accent,
     int upcomingCount,
   ) {
-    return ClipRect(
+    return Stack(
       key: const ValueKey<String>('queue-sticky-controls'),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: Container(
-          key: const ValueKey<String>('queue-sticky-glass'),
-          decoration: BoxDecoration(
-            // 半透明微压底：深色透出背后的流体网格，浅色保留足够对比。
-            color: (widget.dark ? Colors.black : Colors.white).withValues(
-              alpha: widget.dark ? 0.24 : 0.72,
-            ),
-            border: Border(
-              bottom: BorderSide(
-                color: MeiloSkin.hairline(widget.dark),
-                width: 0.5,
-              ),
+      clipBehavior: Clip.none,
+      children: [
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: -14,
+          child: IgnorePointer(
+            child: IosScrollEdgeBackdrop(
+              surfaceKey: const ValueKey<String>('queue-sticky-glass'),
+              progress: 1.0,
+              color: widget.dark ? Colors.black : Colors.white,
+              dark: widget.dark,
+              maxTint: widget.dark ? 0.34 : 0.72,
+              featherStart: 0.68,
+              featherMid: 0.88,
             ),
           ),
+        ),
+        Padding(
           padding: const EdgeInsets.fromLTRB(
             AmLayout.lyricHeaderInset,
             8,
@@ -1105,28 +1113,33 @@ class _MusicQueuePageState extends State<MusicQueuePage>
             ],
           ),
         ),
-      ),
+      ],
     );
   }
 
-  /// 历史视图下的磨砂顶栏：只有「播放历史」标题与一键切回待播的胶囊。
+  /// 历史视图下的柔边顶栏：只有「播放历史」标题与一键切回待播的胶囊。
   Widget _buildBrowseControls(BuildContext context, Color accent) {
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: Container(
-          key: const ValueKey<String>('queue-sticky-controls'),
-          decoration: BoxDecoration(
-            color: (widget.dark ? Colors.black : Colors.white).withValues(
-              alpha: widget.dark ? 0.24 : 0.72,
-            ),
-            border: Border(
-              bottom: BorderSide(
-                color: MeiloSkin.hairline(widget.dark),
-                width: 0.5,
-              ),
+    return Stack(
+      key: const ValueKey<String>('queue-sticky-controls'),
+      clipBehavior: Clip.none,
+      children: [
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: -14,
+          child: IgnorePointer(
+            child: IosScrollEdgeBackdrop(
+              progress: 1.0,
+              color: widget.dark ? Colors.black : Colors.white,
+              dark: widget.dark,
+              maxTint: widget.dark ? 0.34 : 0.72,
+              featherStart: 0.68,
+              featherMid: 0.88,
             ),
           ),
+        ),
+        Padding(
           padding: const EdgeInsets.fromLTRB(
             AmLayout.lyricHeaderInset,
             10,
@@ -1153,7 +1166,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
             ],
           ),
         ),
-      ),
+      ],
     );
   }
 

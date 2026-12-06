@@ -869,8 +869,11 @@ class IosSegmented extends StatelessWidget {
           return Stack(
             children: [
               AnimatedPositioned(
-                duration: Motion.fast,
-                curve: Motion.standard,
+                duration: Motion.of(
+                  context,
+                  const Duration(milliseconds: 240),
+                ),
+                curve: const Cubic(0.22, 1.08, 0.36, 1.0),
                 left: cell * selected,
                 top: 0,
                 bottom: 0,
@@ -879,11 +882,17 @@ class IosSegmented extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: thumb,
                     borderRadius: BorderRadius.circular(_thumbRadius),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: dark ? 0.16 : 0.72),
+                      width: 0.5,
+                    ),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.12),
-                        blurRadius: 4,
-                        offset: const Offset(0, 1),
+                        color: Colors.black.withValues(
+                          alpha: dark ? 0.28 : 0.10,
+                        ),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
                       ),
                     ],
                   ),

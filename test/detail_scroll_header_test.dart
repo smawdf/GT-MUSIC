@@ -285,9 +285,13 @@ void main() {
       final partialBg = tester.widget<DecoratedBox>(
         find.byKey(const ValueKey('direct-backdrop')),
       );
-      // Task 37：顶栏换成真毛玻璃后底色透明度从 p * 0.92 降到 p * 0.78，
-      // 让滚过的封面与列表从玻璃层里隐约透出（与 ArtistPage._topBar 统一）。
-      expect((partialBg.decoration as BoxDecoration).color!.a, closeTo(0.39, 1e-9));
+      // iOS 26 柔边滚动顶栏：无硬底边线，采用从上到下羽化到 0 的渐变遮罩。
+      final partialDeco = partialBg.decoration as BoxDecoration;
+      expect(partialDeco.border, isNull);
+      expect(partialDeco.gradient, isA<LinearGradient>());
+      final grad = partialDeco.gradient! as LinearGradient;
+      expect(grad.colors.first.a, closeTo(0.36, 1e-9));
+      expect(grad.colors.last.a, 0.0);
 
       offset.value = 300.0;
       await tester.pump();

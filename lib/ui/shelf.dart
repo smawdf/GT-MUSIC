@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'ios/app_icons.dart';
 import 'ios/kit.dart';
+import 'ios/nav.dart';
 
 import 'package:flutter/cupertino.dart' show CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
@@ -39,11 +39,6 @@ const double _kTopBarHeight = 62;
 /// 折叠距离 56dp（同上文件的 collapseThreshold）：滚过这 56dp，
 /// 大标题就该被顶栏的中心标题完全接管。
 const double _kCollapseDistance = 56;
-
-/// 顶栏渐进模糊：10dp 高斯 + tintIntensity 0.78（同 `IosPinnedListPage`）。
-/// 只糊这一条 62dp 的带子：大面积内容区放 blur 会把正文对比度交给「滚到哪一行」，
-/// docs/ui-design.md 第 13 行那条铁律说的就是这件事。
-const double _kTopTint = 0.82;
 
 /// 列表行：`LibraryMobileLayout.kt:696-737` 封面 54dp、圆角 9dp、与文字间距 12dp。
 const double _kRowCover = 54;
@@ -1424,43 +1419,27 @@ class _TopBar extends StatelessWidget {
   final VoidCallback? onEdit;
   final Color accent;
 
-  /// 固定的顶栏毛玻璃滤镜：不再按进度每帧新建 `ImageFilter.blur`（那会让
-  /// 模糊管线随滚动逐像素重建）。渐显交给外层 [Opacity]。
-  static final ui.ImageFilter _blur18 = ui.ImageFilter.blur(
-    sigmaX: 18,
-    sigmaY: 18,
-  );
-
   @override
   Widget build(BuildContext context) {
-    // tint 比进度先到位（1.6 倍提前量）：否则半透明阶段正文透上来，
-    // 读起来像页头漏了块补丁。p≈0.63 之后就是实心页色。
-    final tint = _kTopTint * (progress * 1.6).clamp(0.0, 1.0);
     // 中心标题在折叠过半后才淡入（.92 + .08p 的缩放同 IosPinnedListPage）。
     final titleAlpha = ((progress - 0.35) / 0.65).clamp(0.0, 1.0);
+    final reduced = Motion.reduced(context);
     // 骨架必须始终是满高（62dp）：pinned header 的 layoutExtent 由 delegate
     // 固定，子节点若在未滚动时缩成 0 高，渲染层会直接抛
     // 「layoutExtent exceeds paintExtent」。
-    Widget background = ColoredBox(
-      color: MeiloSkin.page(dark).withValues(alpha: tint),
-    );
-    if (tint > 0.005) {
-      background = ClipRect(
-        child: Opacity(
-          // 渐显用外层透明度，滤镜本身恒为 18：管线只建一次。
-          opacity: (tint / (_kTopTint)).clamp(0.0, 1.0),
-          child: BackdropFilter(filter: _blur18, child: background),
-        ),
-      );
-    }
-    final bar = Stack(
+    // 顶部采用 iOS 26 柔边渐隐遮罩（无底边发丝线），底色与渐变顶部同源。
+    return Stack(
       fit: StackFit.expand,
       children: [
-        background,
+        IosScrollEdgeBackdrop(
+          progress: progress,
+          color: MeiloSkin.pageTop(dark),
+          dark: dark,
+        ),
         if (titleAlpha > 0.01 && title.isNotEmpty)
           Center(
             child: Transform.scale(
-              scale: 0.92 + 0.08 * progress,
+              scale: reduced ? 1.0 : (0.92 + 0.08 * progress),
               child: Opacity(
                 opacity: titleAlpha,
                 child: Text(
@@ -1472,45 +1451,32 @@ class _TopBar extends StatelessWidget {
             ),
           ),
         // 顶栏右侧「编辑 / 完成」：音乐模式才有，仅在大标题滚出（折叠过半）
-        // 后才挂载，避免与大标题行那颗同 key 造成双按钮。
+        // 后才挂载，升级为 iOS 26 悬浮液态玻璃胶囊。
         if (editLabel != null && onEdit != null && progress > 0.5)
           Positioned(
             right: MeiloSkin.pagePad,
             top: 0,
             bottom: 0,
             child: Center(
-              child: TextButton(
+              child: IosGlassPillButton(
                 key: const ValueKey<String>('library-edit-btn-collapsed'),
-                onPressed: onEdit,
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
+                dark: dark,
+                height: 34,
+                padding: const EdgeInsets.symmetric(horizontal: 13),
+                onTap: onEdit,
                 child: Text(
                   editLabel!,
-                  style: MeiloType.body(tracking)
-                      .copyWith(fontWeight: FontWeight.w600, color: accent),
+                  style: MeiloType.footnote(tracking).copyWith(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: accent,
+                  ),
                 ),
               ),
             ),
           ),
-        // 底边发丝线跟着 tint 一起加深，压住滚动中的封面边缘。
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          child: Container(
-            height: IosKit.hairline,
-            color: MeiloSkin.hairline(dark).withValues(alpha: progress),
-          ),
-        ),
       ],
     );
-    return bar;
   }
 }
 

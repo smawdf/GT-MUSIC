@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'ios/app_icons.dart';
+import 'ios/nav.dart';
 import 'ios/sheet.dart';
 import 'ios/subpage_stack.dart';
 import '../account/account_store.dart';
@@ -19,6 +19,7 @@ import '../audio_output.dart';
 import '../core/lyric_style.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/motion.dart';
 import '../core/player_log_formatter.dart';
 import '../app_mode.dart';
 import '../audio_eq.dart';
@@ -2155,37 +2156,39 @@ class _SettingsLayerPageState extends State<_SettingsLayerPage> {
                 builder: (context, offset, _) {
                   final progress = (offset / 36).clamp(0.0, 1.0);
                   if (progress <= 0.01) return const SizedBox.shrink();
-                  return ClipRect(
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                      child: Container(
-                        height: 44,
-                        decoration: BoxDecoration(
-                          // 用渐变的第一站而不是中性的 page 色：顶栏浮在页面
-                          // 渐变之上，取 page 会在两者之间留一条比上边更深的
-                          // 接缝（主题越彩越明显）。
-                          color: MeiloSkin.pageTop(
-                            isDark,
-                          ).withValues(alpha: 0.82 * progress),
-                          border: Border(
-                            bottom: BorderSide(
-                              color: MeiloSkin.hairline(
-                                isDark,
-                              ).withValues(alpha: progress),
-                              width: IosKit.hairline,
+                  final reduced = Motion.reduced(context);
+                  return SizedBox(
+                    height: 44,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          bottom: -14,
+                          child: IgnorePointer(
+                            child: IosScrollEdgeBackdrop(
+                              progress: progress,
+                              color: MeiloSkin.pageTop(isDark),
+                              dark: isDark,
                             ),
                           ),
                         ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          '设置',
-                          style: MeiloType.headline(tracking).copyWith(
-                            color: MeiloSkin.text(
-                              isDark,
-                            ).withValues(alpha: progress),
+                        Center(
+                          child: Transform.scale(
+                            scale: reduced ? 1.0 : (0.92 + 0.08 * progress),
+                            child: Text(
+                              '设置',
+                              style: MeiloType.headline(tracking).copyWith(
+                                color: MeiloSkin.text(
+                                  isDark,
+                                ).withValues(alpha: progress),
+                              ),
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ),
                   );
                 },
@@ -2314,27 +2317,16 @@ class _GroupHeaderContent extends StatelessWidget {
       padding: EdgeInsets.fromLTRB(16, topPad, 16, 16),
       child: Row(
         children: [
-          Semantics(
-            button: true,
-            label: '返回设置',
-            child: Pressable(
-              onTap: onBack,
-              builder: (context, pressed) => Container(
-                width: MeiloSkin.iconButton,
-                height: MeiloSkin.iconButton,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color:
-                      (dark ? MeiloSkin.elevated(true) : MeiloSkin.card(false))
-                          .withValues(alpha: pressed ? 0.8 : 1),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  AppIcons.chevronLeft,
-                  size: 24,
-                  color: MeiloSkin.text(dark),
-                ),
-              ),
+          IosGlassPillButton(
+            semanticLabel: '返回设置',
+            dark: dark,
+            width: MeiloSkin.iconButton,
+            height: MeiloSkin.iconButton,
+            onTap: onBack,
+            child: Icon(
+              AppIcons.chevronLeft,
+              size: 22,
+              color: MeiloSkin.text(dark),
             ),
           ),
           const SizedBox(width: 10),
@@ -2351,23 +2343,19 @@ class _GroupHeaderContent extends StatelessWidget {
       ),
     );
     if (!frosted) return header;
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18 * progress, sigmaY: 18 * progress),
-        child: Container(
-          decoration: BoxDecoration(
-            // 同目录页顶栏：吸顶栏取页面渐变的第一站，接缝才消失。
-            color: MeiloSkin.pageTop(dark).withValues(alpha: 0.82 * progress),
-            border: Border(
-              bottom: BorderSide(
-                color: MeiloSkin.hairline(dark).withValues(alpha: progress),
-                width: IosKit.hairline,
-              ),
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: IosScrollEdgeBackdrop(
+              progress: progress,
+              color: MeiloSkin.pageTop(dark),
+              dark: dark,
             ),
           ),
-          child: header,
         ),
-      ),
+        header,
+      ],
     );
   }
 }

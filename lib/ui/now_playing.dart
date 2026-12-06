@@ -550,6 +550,11 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   Timer? _pendingSeekTimer;
 
   void _pressScrubber() {
+    HapticFeedback.selectionClick();
+    if (Motion.reduced(context)) {
+      _scrubPress.value = 1;
+      return;
+    }
     _scrubPress.animateWith(
       AmMotion.scrubSimulation(
         _scrubPress.value,
@@ -560,6 +565,10 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   }
 
   void _releaseScrubber() {
+    if (Motion.reduced(context)) {
+      _scrubPress.value = 0;
+      return;
+    }
     _scrubPress.animateWith(
       AmMotion.scrubSimulation(
         _scrubPress.value,

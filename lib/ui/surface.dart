@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
@@ -367,12 +368,13 @@ class SurfaceSegmented extends StatelessWidget {
           final alignX = count == 1
               ? 0.0
               : (selectedIndex / (count - 1)) * 2 - 1;
+          final reduced = Motion.reduced(context);
           return Stack(
             children: [
               AnimatedAlign(
                 alignment: Alignment(alignX, 0),
-                duration: _slide,
-                curve: Curves.easeOutCubic,
+                duration: Motion.of(context, _slide),
+                curve: Motion.springSettle,
                 child: Container(
                   width: slot,
                   height: height - _inset * 2,
@@ -382,13 +384,19 @@ class SurfaceSegmented extends StatelessWidget {
                       (height - _inset * 2) / 2,
                     ),
                     color: pillColor,
+                    border: Border.all(
+                      color: Colors.white.withValues(
+                        alpha: isDark ? 0.16 : 0.72,
+                      ),
+                      width: 0.5,
+                    ),
                     boxShadow: [
                       BoxShadow(
                         color: isDark
-                            ? const Color(0x66000000)
+                            ? const Color(0x52000000)
                             : const Color(0x1A000000),
-                        blurRadius: 3,
-                        offset: const Offset(0, 1),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
                       ),
                     ],
                   ),
@@ -402,14 +410,19 @@ class SurfaceSegmented extends StatelessWidget {
                         button: true,
                         selected: i == selectedIndex,
                         child: Pressable(
-                          onTap: () => onSelected(i),
+                          onTap: () {
+                            if (i != selectedIndex) {
+                              HapticFeedback.selectionClick();
+                            }
+                            onSelected(i);
+                          },
                           builder: (context, pressed) => AnimatedScale(
-                            scale: pressed ? 0.94 : 1,
-                            duration: Motion.fast,
-                            curve: Curves.easeOut,
+                            scale: pressed && !reduced ? 0.94 : 1,
+                            duration: Motion.of(context, Motion.press),
+                            curve: Curves.easeOutCubic,
                             child: Center(
                               child: AnimatedDefaultTextStyle(
-                                duration: Motion.base,
+                                duration: Motion.of(context, Motion.base),
                                 curve: Curves.easeOut,
                                 style:
                                     (i == selectedIndex

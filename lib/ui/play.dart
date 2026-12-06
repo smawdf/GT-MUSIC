@@ -374,27 +374,43 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
     if (_closing) return;
     final h = _viewportHeight <= 0 ? 640.0 : _viewportHeight;
     final v = d.velocity.pixelsPerSecond.dy;
-    // 拉过屏高 18%，或者甩得够快（700dp/s）—— 都算要退出。
-    final past = _pullCtl.value * h > h * 0.18;
+    // Apple 动量投影：结合当前位置与松手初速预测惯性落点，超过屏高 18% 即关闭。
+    final projectedY = _pullCtl.value * h + Motion.projectMomentum(v);
+    final past = projectedY > h * 0.18;
+    final vNorm = (v / h).clamp(-8.0, 8.0);
     if (v > 700 || past) {
       HapticFeedback.mediumImpact();
       _closing = true;
       // whenCompleteOrCancel，不是 whenComplete：退场动画随时可能被
       // dispose 或外部的 stop() 打断，那时动画 future 以 TickerCanceled
-      // 结束 —— 用 whenComplete 既拿不到取消这一次，还会把异常漏成一条
-      // 未捕获错误。推出请求必须无论如何都发出去。
+      // 结束 —— 推出请求必须无论如何都发出去。
+      final dismissSpring = Motion.spring(response: 0.26, dampingRatio: 1.0);
       _pullCtl
-          .animateTo(1, duration: Motion.fast, curve: Curves.easeOut)
+          .animateWith(
+            SpringSimulation(
+              dismissSpring,
+              _pullCtl.value,
+              1.0,
+              math.max(vNorm, 1.5),
+              snapToEnd: true,
+            ),
+          )
           .whenCompleteOrCancel(() {
-            // 这里也不再复位 _pullCtl：层一撤这个 State 就没了，下次进来
-            // 是全新的控制器。复位只会让页面在退出前一帧弹回原位，看着
-            // 就是「拉下去了又自己弹回来」。
             if (mounted) widget.onClose();
           });
       return;
     }
     _pullBase = 0;
-    _pullCtl.animateBack(0, duration: Motion.slow, curve: Curves.easeOutCubic);
+    final returnSpring = Motion.spring(response: 0.34, dampingRatio: 0.92);
+    _pullCtl.animateWith(
+      SpringSimulation(
+        returnSpring,
+        _pullCtl.value,
+        0.0,
+        vNorm,
+        snapToEnd: true,
+      ),
+    );
   }
 
   /// 进度条粗细（7 ↔ 12dp）。源码用 spring(dampingRatio 0.6, stiffness 200)
@@ -1348,10 +1364,10 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
         );
         final art = AnimatedScale(
           scale: _st.playing ? _artScalePlaying : _artScalePaused,
-          // 系统开了「减少动态效果」就直接到位：缩放 15% 对前庭敏感的人
-          // 是最难受的那类动效。
+          // 系统开了「减少动态效果」就直接到位：缩放对前庭敏感的人最易不适；
+          // 播放恢复走弹性舒展曲线，暂停收敛利落落位。
           duration: Motion.of(ctx, _artScaleDuration),
-          curve: Curves.easeOutCubic,
+          curve: _st.playing ? Motion.springSettle : Curves.easeOutCubic,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             // 点封面进歌词、再点回封面：整块封面就是那一下的命中区，

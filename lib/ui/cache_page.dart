@@ -397,12 +397,26 @@ class _DownloadTasksCardState extends State<DownloadTasksCard> {
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 2),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(2),
-        child: LinearProgressIndicator(
-          value: value,
-          minHeight: 4,
-          backgroundColor: track,
-          valueColor: AlwaysStoppedAnimation<Color>(accent),
+        borderRadius: BorderRadius.circular(3),
+        child: SizedBox(
+          height: 5,
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: track),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: AnimatedFractionallySizedBox(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                widthFactor: (value ?? 0.25).clamp(0.0, 1.0),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: accent,
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

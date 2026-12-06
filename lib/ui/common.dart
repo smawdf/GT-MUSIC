@@ -7,6 +7,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
@@ -1560,9 +1561,6 @@ class _MiniSwipeContentState extends State<_MiniSwipeContent>
   /// 触发出场：滑出 → 从反侧弹回，总长约 240ms。
   static const Duration _kFlyDuration = Duration(milliseconds: 240);
 
-  /// 未过阈值：弹簧回弹归零。
-  static const Duration _kSpringDuration = Duration(milliseconds: 280);
-
   late final AnimationController _settle;
 
   _SwipeAnim _anim = _SwipeAnim.idle;
@@ -1572,7 +1570,6 @@ class _MiniSwipeContentState extends State<_MiniSwipeContent>
 
   /// 手指累计位移：阈值只看它，不受阻尼影响。
   double _rawDx = 0;
-  double _springFrom = 0;
   double _flyFrom = 0;
   double _flyExit = 0;
   double _flyEntry = 0;
@@ -1584,7 +1581,7 @@ class _MiniSwipeContentState extends State<_MiniSwipeContent>
   @override
   void initState() {
     super.initState();
-    _settle = AnimationController(vsync: this)
+    _settle = AnimationController.unbounded(vsync: this)
       ..addListener(_onTick)
       ..addStatusListener(_onStatus);
   }
@@ -1663,7 +1660,7 @@ class _MiniSwipeContentState extends State<_MiniSwipeContent>
     }
     final double velocity = details.velocity.pixelsPerSecond.dx;
     if (!_shouldTrigger(_rawDx, velocity)) {
-      _springBack();
+      _springBack(velocity: velocity);
       return;
     }
     if (!_hapticSent) {
@@ -1685,8 +1682,8 @@ class _MiniSwipeContentState extends State<_MiniSwipeContent>
     _springBack();
   }
 
-  /// 未过阈值：带一点过冲地弹回 0。
-  void _springBack() {
+  /// 未过阈值：承接松手速度，通过真实物理弹簧自然弹回 0。
+  void _springBack({double velocity = 0}) {
     if (_reduceMotion) {
       _settle.stop();
       setState(() {
@@ -1695,10 +1692,18 @@ class _MiniSwipeContentState extends State<_MiniSwipeContent>
       });
       return;
     }
-    _springFrom = _offset;
     _anim = _SwipeAnim.spring;
-    _settle.duration = _kSpringDuration;
-    _settle.forward(from: 0);
+    final spring = Motion.spring(response: 0.28, dampingRatio: 0.72);
+    _settle.animateWith(
+      SpringSimulation(
+        spring,
+        _offset,
+        0.0,
+        velocity.clamp(-1200.0, 1200.0),
+        tolerance: const Tolerance(distance: 0.1, velocity: 1.0),
+        snapToEnd: true,
+      ),
+    );
   }
 
   /// 已切歌：内容从拖动方向滑出，再从反侧短暂入场、弹回居中。
@@ -1718,8 +1723,8 @@ class _MiniSwipeContentState extends State<_MiniSwipeContent>
     // 反侧入场只露一小截（0.32 × 内容区宽），再落回居中。
     _flyEntry = -sign * width * 0.32;
     _anim = _SwipeAnim.fly;
-    _settle.duration = _kFlyDuration;
-    _settle.forward(from: 0);
+    _settle.value = 0;
+    _settle.animateTo(1, duration: _kFlyDuration);
   }
 
   void _onTick() {
@@ -1728,16 +1733,16 @@ class _MiniSwipeContentState extends State<_MiniSwipeContent>
       case _SwipeAnim.idle:
         break;
       case _SwipeAnim.spring:
-        final double eased = Curves.easeOutBack.transform(t);
-        setState(() => _offset = _springFrom * (1 - eased));
+        setState(() => _offset = t);
         break;
       case _SwipeAnim.fly:
+        final double u = t.clamp(0.0, 1.0);
         final double next;
-        if (t < 0.46) {
-          final double k = Curves.easeIn.transform(t / 0.46);
+        if (u < 0.46) {
+          final double k = Curves.easeIn.transform(u / 0.46);
           next = _flyFrom + (_flyExit - _flyFrom) * k;
         } else {
-          final double k = Curves.easeOutCubic.transform((t - 0.46) / 0.54);
+          final double k = Curves.easeOutCubic.transform((u - 0.46) / 0.54);
           next = _flyEntry * (1 - k);
         }
         setState(() => _offset = next);

@@ -25,12 +25,9 @@ Future<void> showAddToPlaylistSheet({
   required MusicSong song,
 }) {
   final dark = iosIsDark(context);
-  return showModalBottomSheet<void>(
+  return showIosModalSheet<void>(
     context: context,
-    backgroundColor: Colors.transparent,
     barrierColor: Colors.black.withValues(alpha: 0.35),
-    isScrollControlled: true,
-    useRootNavigator: false,
     builder: (ctx) => SafeArea(
       top: false,
       child: ConstrainedBox(

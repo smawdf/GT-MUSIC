@@ -43,7 +43,7 @@ void main() {
   Future<void> settle(WidgetTester tester) async {
     await tester.pump();
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 350));
   }
 
   /// toast 带 2100ms 定时器，测试结束前要走完，否则报 pending timer。

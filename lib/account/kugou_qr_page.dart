@@ -28,6 +28,7 @@ import 'package:kugou_api/kugou_api.dart' as kg;
 
 import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
+import '../ui/ios/nav.dart';
 import '../core/motion.dart';
 import '../core/meilo_type.dart';
 import '../ui/ios/app_icons.dart';
@@ -291,14 +292,22 @@ class _KugouLoginPageState extends State<KugouLoginPage> {
           child: Column(
             children: <Widget>[
               Padding(
-                padding: const EdgeInsets.fromLTRB(4, 4, 10, 2),
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
                 child: Row(
                   children: <Widget>[
-                    IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(AppIcons.close),
-                      tooltip: '关闭',
+                    IosGlassPillButton(
+                      semanticLabel: '关闭',
+                      dark: dark,
+                      width: 38,
+                      height: 38,
+                      onTap: () => Navigator.of(context).pop(),
+                      child: Icon(
+                        AppIcons.close,
+                        size: 19,
+                        color: MeiloSkin.text(dark),
+                      ),
                     ),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,

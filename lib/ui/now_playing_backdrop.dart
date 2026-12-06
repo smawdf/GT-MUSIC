@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
+import '../core/motion.dart';
 import '../core/net_image.dart';
 import '../music_platform.dart';
 import '../models.dart';
@@ -79,7 +80,7 @@ class NowPlayingBackdrop extends StatelessWidget {
         if (cover.isNotEmpty)
           // 换歌时交叉淡入：同一首歌重进页面不该闪，换歌才过渡。
           AnimatedSwitcher(
-            duration: const Duration(milliseconds: 480),
+            duration: Motion.of(context, const Duration(milliseconds: 480)),
             // 展开/收起形变期间把模糊整个摘掉（σ0 在 Skia 里退化成恒等）：
             // 一张整屏底图被每帧重采样一次，再叠上过渡自己的缩放与裁剪，
             // 就是用户说的「点展开很卡」。静止时挂回去，看不出区别。

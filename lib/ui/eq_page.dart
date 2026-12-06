@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../audio_eq.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/motion.dart';
 import '../core/skin_controller.dart';
 import '../state.dart';
 import 'ios/app_icons.dart';
@@ -366,11 +367,12 @@ class _EqNumberAxisConsoleState extends State<_EqNumberAxisConsole>
     super.dispose();
   }
 
-  /// 当前显示的 5 段：在起点与终点之间做 easeOut 插值。
+  /// 当前显示的 5 段：在起点与终点之间做 Apple 弹性归位插值。
   List<double> get _shown => List<double>.generate(
     kEqBandCount,
     (i) =>
-        _from[i] + (_to[i] - _from[i]) * Curves.easeOut.transform(_morph.value),
+        _from[i] +
+        (_to[i] - _from[i]) * Motion.springSettle.transform(_morph.value),
     growable: false,
   );
 
@@ -381,8 +383,7 @@ class _EqNumberAxisConsoleState extends State<_EqNumberAxisConsole>
     // 从「此刻显示的位置」接着走：连续点两支预设时不会跳回上一支的终点。
     _from = _shown;
     _to = List<double>.of(widget.bands);
-    final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-    if (_dragging || reduced) {
+    if (_dragging || Motion.reduced(context)) {
       _morph.value = 1;
     } else {
       _morph.forward(from: 0);

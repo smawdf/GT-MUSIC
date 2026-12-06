@@ -50,15 +50,12 @@ Future<TunePick?> showTuneSheet({
   // 换源目录是一次性用品：表关掉连 HttpClient 一起释放，不在页面上养连接池。
   final owned = search == null ? MusicSongSearch() : null;
   try {
-    return await showModalBottomSheet<TunePick>(
+    return await showIosModalSheet<TunePick>(
       context: context,
-      backgroundColor: Colors.transparent,
       barrierColor: Colors.black.withValues(alpha: 0.35),
-      isScrollControlled: true,
-      useRootNavigator: false,
       builder: (ctx) => SizedBox(
         height: playerSheetHeight(ctx),
-        child: SheetPlate(
+        child: IosSheetPlate(
           dark: dark,
           child: TuneSheetContent(
             seed: seed,

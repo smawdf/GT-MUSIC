@@ -1955,6 +1955,7 @@ class _ListTopBar extends SliverPersistentHeaderDelegate {
         actions: [?trailing],
         dark: dark,
         includeStatusBar: includeStatusBar,
+        softEdgeExtend: 0.0,
       ),
     );
   }

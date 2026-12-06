@@ -2119,23 +2119,13 @@ class _ShellState extends State<Shell>
     final gen = ++_playAnimGen;
     final span = _playDragSpan();
     final p = _playEnter.value;
-    final bool shouldOpen;
-    if (velocityY < -420) {
-      shouldOpen = true;
-    } else if (velocityY > 420) {
-      shouldOpen = false;
-    } else if (_playDragStartedOpen) {
-      shouldOpen = p >= 0.78;
-    } else {
-      shouldOpen =
-          p >= 0.22 ||
-          playerDragOpens(
-                velocityY: velocityY,
-                lastDeltaY: _playDragLastDy,
-                originOpen: false,
-              ) &&
-              p > 0.08;
-    }
+    final bool shouldOpen = playerDragShouldOpenProjected(
+      progress: p,
+      velocityY: velocityY,
+      lastDeltaY: _playDragLastDy,
+      dragSpan: span,
+      startedOpen: _playDragStartedOpen,
+    );
     final vNorm = (-velocityY / span).clamp(-9.0, 9.0);
     if (!shouldOpen && p <= 0.01) {
       _playEnter.value = 0;

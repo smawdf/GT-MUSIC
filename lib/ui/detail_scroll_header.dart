@@ -6,16 +6,16 @@
 /// 直接验算。
 library;
 
-import 'dart:ui' show ImageFilter;
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
 import 'ios/app_icons.dart';
 import 'ios/kit.dart';
+import 'ios/nav.dart';
 import 'pressable.dart';
 import 'tint_face.dart';
 
@@ -97,23 +97,26 @@ class DetailScrollTopBar extends StatelessWidget {
         final mounted = p > 0.02;
         final reduced = Motion.reduced(context);
 
-        // 真正的毛玻璃折叠顶栏：与 ArtistPage._topBar 同一张配方 —— 滚过的封面
-        // 与列表隐约透出来，sigma 跟着 p 走；p <= 0.02 时根本不创建 BackdropFilter
-        // （零静态开销），底色也降到 p * 0.78 让玻璃层透得进来。
-        final Widget bar = DecoratedBox(
+        // iOS 26 柔边滚动顶栏：统一复用静态 `_blur18` + 底部羽化渐隐遮罩
+        // （不再每滚 1px 重建 sigma 模糊管线，也不画 0.5dp 硬底边线），
+        // 下方封面与曲目列表向上滑过时柔和虚化淡出。
+        final Color baseTone = tintFace.tone(0.30);
+        final Widget foreground = DecoratedBox(
           key: backdropKey,
           decoration: BoxDecoration(
-            color: tintFace.tone(0.30).withValues(alpha: p * 0.78),
-            // 静止态连发丝线都不画，避免和测试里「专辑名 findsOneWidget」
-            // 以及静止截图的干净底色打架。
-            border: mounted
-                ? Border(
-                    bottom: BorderSide(
-                      color: Colors.white.withValues(alpha: p * 0.14),
-                      width: 0.5,
-                    ),
+            gradient: mounted
+                ? LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: <Color>[
+                      baseTone.withValues(alpha: p * 0.72),
+                      baseTone.withValues(alpha: p * 0.52),
+                      baseTone.withValues(alpha: 0.0),
+                    ],
+                    stops: const <double>[0.0, 0.68, 1.0],
                   )
                 : null,
+            color: mounted ? null : baseTone.withValues(alpha: 0.0),
           ),
           child: Padding(
             padding: EdgeInsets.fromLTRB(
@@ -160,13 +163,26 @@ class DetailScrollTopBar extends StatelessWidget {
             ),
           ),
         );
-        // p <= 0.02 直接返回裸 DecoratedBox：静止态不付一次离屏模糊的代价。
-        if (!mounted) return bar;
-        return ClipRect(
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 18 * p, sigmaY: 18 * p),
-            child: bar,
-          ),
+        if (!mounted) return foreground;
+        return Stack(
+          clipBehavior: Clip.none,
+          children: <Widget>[
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: -16,
+              child: IgnorePointer(
+                child: IosScrollEdgeBackdrop(
+                  progress: p,
+                  color: baseTone,
+                  dark: true,
+                  maxTint: 0.68,
+                ),
+              ),
+            ),
+            foreground,
+          ],
         );
       },
     );
@@ -243,12 +259,22 @@ class DetailPlayShuffleBar extends StatelessWidget {
       label: label,
       child: Pressable(
         key: key,
-        onTap: onTap,
-        builder: (context, pressed) => AnimatedScale(
-          scale: pressed ? 0.97 : 1,
-          duration: Motion.fast,
-          curve: Curves.easeOut,
-          child: Container(
+        onTap: onTap == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onTap();
+              },
+        builder: (context, pressed) {
+          final reduced = Motion.reduced(context);
+          return AnimatedScale(
+            scale: pressed && !reduced ? 0.97 : 1,
+            duration: Motion.of(
+              context,
+              pressed ? Motion.press : Motion.base,
+            ),
+            curve: pressed ? Curves.easeOutCubic : Motion.springSettle,
+            child: Container(
             height: height,
             decoration: BoxDecoration(
               color: Colors.white.withValues(alpha: pressed ? 0.28 : 0.18),
@@ -282,7 +308,8 @@ class DetailPlayShuffleBar extends StatelessWidget {
               ],
             ),
           ),
-        ),
+          );
+        },
       ),
     );
   }

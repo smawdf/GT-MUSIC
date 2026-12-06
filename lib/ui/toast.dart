@@ -101,19 +101,24 @@ class _ToastLayerState extends State<ToastLayer> {
         // 于是入场是「从上方小一号滑入」，退场是「缩回上方」。
         final offset = visible || reduced ? Offset.zero : const Offset(0, -0.35);
         final scale = visible || reduced ? 1.0 : 0.92;
+        final curve = visible ? Motion.springSettle : Curves.easeOutCubic;
+        final animDuration = Motion.of(
+          context,
+          visible ? Motion.base : Motion.fast,
+        );
         return IgnorePointer(
           child: AnimatedOpacity(
             duration: Motion.fast,
             curve: Curves.easeOutCubic,
             opacity: visible ? 1 : 0,
             child: AnimatedSlide(
-              duration: Motion.fast,
+              duration: animDuration,
               offset: offset,
-              curve: Curves.easeOutCubic,
+              curve: curve,
               child: AnimatedScale(
-                duration: Motion.fast,
+                duration: animDuration,
                 scale: scale,
-                curve: Curves.easeOutCubic,
+                curve: curve,
                 child: Align(
                   alignment: Alignment.topCenter,
                   child: SafeArea(

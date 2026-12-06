@@ -300,6 +300,10 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
     );
     final maxScroll = _scrollController.position.maxScrollExtent;
     final clamped = targetOffset.clamp(0.0, maxScroll);
+    if (Motion.reduced(context)) {
+      _scrollController.jumpTo(clamped);
+      return;
+    }
     _scrollController.animateTo(
       clamped,
       duration: Motion.slow,
@@ -721,8 +725,8 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
                     showToast('播放模式：${player.modeLabel}');
                   },
                   child: AnimatedContainer(
-                    duration: Motion.fast,
-                    curve: Curves.easeOut,
+                    duration: Motion.of(context, Motion.fast),
+                    curve: Motion.springSettle,
                     decoration: BoxDecoration(
                       // 选中块得比 12% 白的轨道明显亮一档，用 elevated 只差
                       // 2/255 —— 实机上三个模式看着一模一样。

@@ -17,10 +17,14 @@ import 'dart:ui' as ui;
 import 'package:flutter/cupertino.dart' show CupertinoTextField;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../../core/meilo_skin.dart';
 import '../../core/meilo_type.dart';
 import '../../core/motion.dart';
+import '../../core/nav_glass_shell.dart';
+import '../../core/skin_controller.dart';
+import '../pressable.dart';
 import 'app_icons.dart';
 import 'kit.dart';
 
@@ -64,7 +68,114 @@ class IosCollapseTracker extends ChangeNotifier {
   }
 }
 
-/// 顶栏本体：一条 tint 渐显的底 + 居中小标题。
+/// iOS 26 柔边滚动顶栏遮罩（Scroll Edge Effect）。
+///
+/// 替代旧版「硬矩形实底 + 底部 0.5dp 发丝分割线」：
+/// - 静止态（`progress <= 0.005`）：不挂 `ShaderMask` / `BackdropFilter`，零离屏开销；
+/// - 滚动态：复用单一静态 `_blur18` 滤镜（不随滚动重建管线）+ 半透明页色底衬，
+///   外层通过 [ShaderMask]（`BlendMode.dstIn`）从顶向下平滑羽化至完全透明，
+///   卡片向上滑过顶栏时自然虚化淡出，视觉上没有硬切的底边与分割线；
+/// - 系统高对比度下退回无模糊的渐隐可读底衬，保证无障碍清晰度。
+class IosScrollEdgeBackdrop extends StatelessWidget {
+  const IosScrollEdgeBackdrop({
+    super.key,
+    required this.progress,
+    required this.color,
+    required this.dark,
+    this.maxTint,
+    this.blurAlphaScale = 1.0,
+    this.featherStart = 0.56,
+    this.featherMid = 0.82,
+    this.surfaceKey,
+  });
+
+  final double progress;
+  final Color color;
+  final bool dark;
+
+  /// 叠在模糊上的最大不透明度；null 时亮色 0.68 / 暗色 0.72。
+  final double? maxTint;
+
+  /// 模糊层整体透明度系数，便于详情页等场景按需收敛。
+  final double blurAlphaScale;
+
+  /// 羽化起始与中段停止点（0..1，沿竖向从顶到底）。
+  final double featherStart;
+  final double featherMid;
+
+  /// 可选挂在内层半透明底衬上的 Key（位于 `BackdropFilter` 之内）。
+  final Key? surfaceKey;
+
+  /// 固定 18dp 滤镜：全站共用一条静态模糊管线，滚动零重建、零抖动。
+  static final ui.ImageFilter _blur18 = ui.ImageFilter.blur(
+    sigmaX: 18,
+    sigmaY: 18,
+  );
+
+  static const double defaultMaxTintLight = 0.68;
+  static const double defaultMaxTintDark = 0.72;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = progress.clamp(0.0, 1.0);
+    if (p <= 0.005) {
+      return ColoredBox(color: color.withValues(alpha: 0.0));
+    }
+
+    final highContrast = MediaQuery.maybeHighContrastOf(context) ?? false;
+    final cap = maxTint ?? (dark ? defaultMaxTintDark : defaultMaxTintLight);
+    final tint = (cap * (p * 1.25).clamp(0.0, 1.0)).clamp(0.0, 0.96);
+
+    if (highContrast) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: <Color>[
+              color.withValues(alpha: (0.94 * p).clamp(0.0, 0.96)),
+              color.withValues(alpha: (0.86 * p).clamp(0.0, 0.92)),
+              color.withValues(alpha: 0.0),
+            ],
+            stops: <double>[0.0, featherStart, 1.0],
+          ),
+        ),
+      );
+    }
+
+    final double layerAlpha = (p * blurAlphaScale).clamp(0.0, 1.0);
+    final Widget glassLayer = ClipRect(
+      child: Opacity(
+        opacity: layerAlpha,
+        child: BackdropFilter(
+          filter: _blur18,
+          child: ColoredBox(
+            key: surfaceKey,
+            color: color.withValues(alpha: tint),
+          ),
+        ),
+      ),
+    );
+
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (Rect bounds) => LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: const <Color>[
+          Colors.white,
+          Color(0xF2FFFFFF),
+          Color(0x66FFFFFF),
+          Colors.transparent,
+        ],
+        stops: <double>[0.0, featherStart, featherMid, 1.0],
+      ).createShader(bounds),
+      child: glassLayer,
+    );
+  }
+}
+
+/// 顶栏本体：iOS 26 柔边滚动渐隐遮罩 + 居中小标题。
 class IosTopBar extends StatelessWidget {
   const IosTopBar({
     super.key,
@@ -75,6 +186,7 @@ class IosTopBar extends StatelessWidget {
     this.dark,
     this.backgroundColor,
     this.includeStatusBar = false,
+    this.softEdgeExtend = 16.0,
   });
 
   /// 折叠进度 0..1。
@@ -96,38 +208,26 @@ class IosTopBar extends StatelessWidget {
   /// 是否把状态栏那一段也算进顶栏。
   ///
   /// 首页 / 发现页把顶栏直接挂在 `Stack` 的 `top: 0` 上（不是 sliver 头），
-  /// 此时 `SizedBox(height: toolbarContent)` 只从状态栏底下开始 —— 状态栏
-  /// 那 24-59dp 是**没有底衬**的：渐变主题下顶栏下面压着正文、滚动时正文
-  /// 从状态栏底下穿过去，看起来就是「顶栏是浮的一条」。
-  ///
-  /// 置真后：总高度 = `MediaQuery.paddingOf(context).top + toolbarContent`，
-  /// 底衬（含模糊与发丝线）铺满整块、一直延伸到 `y = 0`，只有内部那行控件
-  /// 下移 `safeTop`。
+  /// 置真后总高度 = `MediaQuery.paddingOf(context).top + toolbarContent`，
+  /// 柔边遮罩一直铺到 `y = 0`，内部控件下移 `safeTop`。
   final bool includeStatusBar;
 
-  /// 叠在模糊上的页色最大不透明度（Apple 大标题栏的 0.82）。
-  static const double _maxTint = 0.82;
+  /// 柔边羽化层向顶栏下方额外延伸的距离（dp）。
+  ///
+  /// 浮层顶栏默认向下延出 16dp 做无边界渐隐过渡；pinned sliver 头传入 0，
+  /// 避免绘制越出 sliver 边界。
+  final double softEdgeExtend;
 
   /// 标题开始淡入的进度；0.35 之前一律透明。
   static const double _titleFrom = 0.35;
-
-  /// 顶栏毛玻璃的**固定**滤镜。
-  ///
-  /// 过去每滚 1px 就新建一条 `ImageFilter.blur(sigmaX: 18 * p, …)`：sigma 每帧
-  /// 都是新值，Impeller 只能每帧重建整条模糊管线，滚动时逐像素重算。改成
-  /// 一条静态滤镜 + 外层 [Opacity] 渐显，管线只建一次、零抖动。
-  static final ui.ImageFilter _blur18 = ui.ImageFilter.blur(
-    sigmaX: 18,
-    sigmaY: 18,
-  );
 
   @override
   Widget build(BuildContext context) {
     final isDark = dark ?? iosIsDark(context);
     final p = progress.clamp(0.0, 1.0);
-    final tint = _maxTint * (p * 1.6).clamp(0.0, 1.0);
     final titleAlpha = ((p - _titleFrom) / (1 - _titleFrom)).clamp(0.0, 1.0);
     final tracking = iosTracking(context);
+    final reduced = Motion.reduced(context);
     final hasTitle = (title ?? '').isNotEmpty;
     final canvas = backgroundColor ?? MeiloSkin.pageTop(isDark);
     // 状态栏那一段（见 [includeStatusBar]）：底衬铺到 y = 0，控件整体下移。
@@ -135,35 +235,22 @@ class IosTopBar extends StatelessWidget {
         ? MediaQuery.paddingOf(context).top
         : 0.0;
 
-    // 静止态不建 BackdropFilter（零离屏开销）；滚起来才是真毛玻璃。
-    //
-    // 滤镜常量固定为 18，渐显全部交给外层 [Opacity] —— 原来 sigma 跟着 p
-    // 每帧变，等于每滚 1px 重新分配/重建一次模糊管线（Issue #2 的滚动杀手）。
-    Widget background = ColoredBox(color: canvas.withValues(alpha: tint));
-    if (p > 0.005) {
-      background = ClipRect(
-        child: Opacity(
-          opacity: p,
-          child: BackdropFilter(filter: _blur18, child: background),
-        ),
-      );
-    }
-
     final Widget bar = Stack(
+      clipBehavior: Clip.none,
       children: [
-        Positioned.fill(child: background),
-        if (p > 0.01)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: SizedBox(
-              height: IosKit.hairline,
-              child: ColoredBox(
-                color: MeiloSkin.hairline(isDark).withValues(alpha: p),
-              ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: -softEdgeExtend,
+          child: IgnorePointer(
+            child: IosScrollEdgeBackdrop(
+              progress: p,
+              color: canvas,
+              dark: isDark,
             ),
           ),
+        ),
         Positioned.fill(
           child: Padding(
             padding: EdgeInsets.only(top: safeTop),
@@ -178,7 +265,7 @@ class IosTopBar extends StatelessWidget {
                       ? Opacity(
                           opacity: titleAlpha,
                           child: Transform.scale(
-                            scale: 0.92 + 0.08 * p,
+                            scale: reduced ? 1.0 : (0.92 + 0.08 * p),
                             child: Text(
                               title!,
                               maxLines: 1,
@@ -215,12 +302,86 @@ class IosTopBar extends StatelessWidget {
   }
 }
 
-/// Apple Music iOS 的品牌红返回键：`‹ 资料库`。
+/// iOS 26 顶栏悬浮液态玻璃按钮（胶囊或正圆），与底部 Dock 共用 [navGlassShell]。
 ///
-/// 二级页统一用它替换 Material 的 [IconButton]：
-/// - 字形与父级标题一律走 [MeiloSkin.musicBrandAccent]（默认 Apple Music 绯红）；
-/// - 点击区只有字形 + 标题那一条（高度铺满 62dp 顶栏，方便点中），
-///   不像 44dp 圆钮那样把标题往右顶出一大截。
+/// - 静止态呈现真实折射 / 高光描边（跟随外观设置里的折射与透明度）；
+/// - 按下时瞬时缩至 0.94 并触发 `navGlassPress` 光学增厚提亮；
+/// - 减少动态效果下关闭缩放动画，高对比度下由 [navGlassShell] 自动切回实心胶囊。
+class IosGlassPillButton extends StatelessWidget {
+  const IosGlassPillButton({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.semanticLabel,
+    this.dark,
+    this.width,
+    this.height = 38,
+    this.padding = const EdgeInsets.symmetric(horizontal: 12),
+    this.haptic = true,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final String? semanticLabel;
+  final bool? dark;
+  final double? width;
+  final double height;
+  final EdgeInsetsGeometry padding;
+  final bool haptic;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = dark ?? iosIsDark(context);
+    final reduced = Motion.reduced(context);
+    final skin = SkinScope.maybeOf(context);
+    final radius = BorderRadius.circular(height / 2);
+
+    final Widget interactive = Pressable(
+      onTap: onTap == null
+          ? null
+          : () {
+              if (haptic) HapticFeedback.selectionClick();
+              onTap!();
+            },
+      builder: (context, pressed) {
+        final double targetScale = pressed && !reduced ? 0.94 : 1.0;
+        final Widget shell = navGlassShell(
+          dark: isDark,
+          refraction: skin?.glassRefraction,
+          transparency: skin?.glassTransparency,
+          radius: radius,
+          width: width,
+          height: height,
+          press: pressed ? 1.0 : 0.0,
+          child: Padding(
+            padding: width != null ? EdgeInsets.zero : padding,
+            child: Center(widthFactor: width != null ? null : 1.0, child: child),
+          ),
+        );
+        return AnimatedScale(
+          scale: targetScale,
+          duration: Motion.of(context, const Duration(milliseconds: 160)),
+          curve: const Cubic(0.22, 1.08, 0.36, 1.0),
+          child: shell,
+        );
+      },
+    );
+
+    if (semanticLabel == null) return interactive;
+    return Tooltip(
+      message: semanticLabel!,
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        label: semanticLabel,
+        excludeSemantics: true,
+        child: interactive,
+      ),
+    );
+  }
+}
+
+/// iOS 26 悬浮液态玻璃返回键：无标题时为正圆玻璃钮，带父级标题时为玻璃胶囊 `‹ 资料库`。
 class IosBackButton extends StatelessWidget {
   const IosBackButton({super.key, this.label, this.onPressed, this.color});
 
@@ -228,37 +389,38 @@ class IosBackButton extends StatelessWidget {
   final String? label;
   final VoidCallback? onPressed;
 
-  /// 覆盖品牌色（少数深色取色页需要纯白）；默认品牌红。
+  /// 覆盖前景色（少数深色取色页需要纯白）；默认品牌强调色。
   final Color? color;
 
   @override
   Widget build(BuildContext context) {
     final accent = color ?? MeiloSkin.musicBrandAccent(context);
     final text = (label ?? '').trim();
-    return Semantics(
-      button: true,
-      label: text.isEmpty ? '返回' : '返回$text',
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onPressed,
-        child: SizedBox(
-          height: IosKit.toolbarContent,
+    final bool compact = text.isEmpty;
+    return SizedBox(
+      height: IosKit.toolbarContent,
+      child: Center(
+        widthFactor: 1.0,
+        child: IosGlassPillButton(
+          semanticLabel: compact ? '返回' : '返回$text',
+          onTap: onPressed,
+          width: compact ? 38 : null,
+          height: 38,
+          padding: const EdgeInsets.fromLTRB(9, 0, 12, 0),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              const SizedBox(width: 2),
-              Icon(AppIcons.backIos, size: 18, color: accent),
-              if (text.isNotEmpty) ...<Widget>[
+              Icon(AppIcons.backIos, size: 17, color: accent),
+              if (!compact) ...<Widget>[
                 const SizedBox(width: 3),
                 Text(
                   text,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: MeiloType.body(iosTracking(context))
-                      .copyWith(color: accent, fontWeight: FontWeight.w500),
+                      .copyWith(color: accent, fontWeight: FontWeight.w600),
                 ),
               ],
-              const SizedBox(width: 6),
             ],
           ),
         ),
@@ -613,6 +775,7 @@ class IosTopBarDelegate extends SliverPersistentHeaderDelegate {
         dark: dark,
         backgroundColor: backgroundColor,
         includeStatusBar: includeStatusBar,
+        softEdgeExtend: 0.0,
       ),
     );
   }
