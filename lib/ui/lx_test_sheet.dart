@@ -440,7 +440,7 @@ class _LxTestSheetState extends State<_LxTestSheet> {
                                 Text('测试音源', style: MeiloType.headline(tracking)),
                                 const SizedBox(height: 6),
                                 Text(
-                                  '挑一首歌或 B 站视频，逐条脚本试一次直链。只测不播，不改任何设置。',
+                                  '选择曲目逐条测试音源可用性，仅检测不播放、不更改设置。',
                                   textAlign: TextAlign.center,
                                   style: MeiloType.footnote(tracking)
                                       .copyWith(color: MeiloSkin.sub(dark)),

@@ -603,7 +603,7 @@ void main() {
 
     expect(find.text('暂无歌词'), findsOneWidget);
     expect(find.textContaining('有声书'), findsNothing);
-    expect(find.textContaining('还没拿到这首歌的音源信息'), findsOneWidget);
+    expect(find.textContaining('正在匹配曲目信息'), findsOneWidget);
   });
 
   testWidgets('歌词键选中态：实心字形 + 提亮（行 α 0.5，选中 1.0）', (tester) async {

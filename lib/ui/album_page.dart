@@ -324,7 +324,7 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
     } catch (_) {
       if (mounted) setState(() => _favorite = !next);
       // 写盘失败不能接着报「已收藏」：把文案改成实情。
-      msg = '收藏没写成，稍后再试';
+      msg = '收藏失败，请稍后重试';
     } finally {
       if (mounted) setState(() => _accountBusy = false);
       showToast(msg);
@@ -469,7 +469,7 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
                                     padding: EdgeInsets.symmetric(
                                       horizontal: MeiloSkin.pagePad,
                                     ),
-                                    child: IosFooterText('这家没给曲目'),
+                                    child: IosFooterText('暂无曲目'),
                                   ),
                               ],
                             ),

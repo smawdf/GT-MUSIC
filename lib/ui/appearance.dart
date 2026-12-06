@@ -447,7 +447,7 @@ class _AppearancePageState extends State<AppearancePage> {
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 2),
                       child: Text(
-                        '一键搭配玻璃通透感与播放页动效，不影响上方配色',
+                        '快捷调整玻璃通透感与播放页动效，不影响当前配色',
                         style: MeiloType.caption1(tracking).copyWith(
                           color: MeiloSkin.sub(dark),
                           height: 1.35,

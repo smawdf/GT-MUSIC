@@ -196,7 +196,7 @@ class CacheBudgetRow extends StatelessWidget {
         IosListRow(
           leading: const IosGlyph(AppIcons.download),
           title: '音频缓存上限',
-          subtitle: current <= 0 ? '不做自动淘汰，占多少留多少' : '超出后按最近最少使用的顺序自动淘汰旧缓存',
+          subtitle: current <= 0 ? '不限制空间，保留全部已缓存音频' : '超出上限后自动清理较久未播的缓存',
           trailing: IosPopUpButton<int>(
             options: choices,
             selected: current,

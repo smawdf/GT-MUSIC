@@ -209,7 +209,7 @@ class AccountPageState extends State<AccountPage> {
       final ok = await confirmDestructive(
         context,
         title: '退出${p.short}？',
-        message: '退出后「我喜欢」「我的歌单」这些要登录才有的内容会从库里消失，重新登录才能拿回来。',
+        message: '退出后需登录的「我喜欢」与个人歌单将暂时移除，重新登录即可恢复。',
         action: '退出登录',
       );
       if (!ok || !mounted) return;
@@ -372,7 +372,7 @@ class AccountPageState extends State<AccountPage> {
             : p.qrLogin
             ? () => _login(p)
             : p.webLoginBlocked
-            ? () => showToast('${p.short}的网页登录被站方风控拦截，暂时登不上')
+            ? () => showToast('${p.short}暂不支持网页登录，请稍后再试')
             : () => _login(p),
       );
     }

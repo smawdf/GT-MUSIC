@@ -1589,8 +1589,8 @@ class _DiscoverViewState extends State<DiscoverView> {
     _stateCard(
       context,
       dark,
-      title: '没能取到今日书目',
-      body: '网络或源站在打盹，点一下重试。',
+      title: '未能加载今日书目',
+      body: '网络暂时不可用，请轻点重试。',
       action: '重试',
       onTap: _retry,
     ),
@@ -1602,8 +1602,8 @@ class _DiscoverViewState extends State<DiscoverView> {
     _stateCard(
       context,
       dark,
-      title: '源站今天没有回书目',
-      body: '换个时间再来，或者去书库看看已经入库的书。',
+      title: '今日书目暂为空',
+      body: '请稍后再来，或先前往书库收听已收藏内容。',
       action: '去书库',
       onTap: widget.onOpenLibrary,
     ),

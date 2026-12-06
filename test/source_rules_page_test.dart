@@ -42,7 +42,7 @@ void main() {
 
     expect(find.text('规则源'), findsOneWidget);
     expect(find.text('v2'), findsOneWidget);
-    expect(find.text('随包资产 assets/sources/rules.json'), findsOneWidget);
+    expect(find.text('应用内置默认规则'), findsOneWidget);
     expect(find.text('1 条'), findsOneWidget);
     expect(find.text('echo.example.com'), findsOneWidget);
     // 规则来的那条链路要能被一眼认出来。
@@ -83,7 +83,7 @@ void main() {
       ),
     );
 
-    expect(find.text('远程下发（已缓存到 SharedPreferences）'), findsOneWidget);
+    expect(find.text('云端同步规则（已缓存在本地）'), findsOneWidget);
     expect(find.textContaining('白名单外的 evil.example.com'), findsOneWidget);
   });
 

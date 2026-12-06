@@ -268,7 +268,7 @@ void main() {
     await tester.pumpWidget(auditHost(state, svc));
     await tester.pumpAndSettle();
 
-    expect(find.text('清理托管死链'), findsOneWidget);
+    expect(find.text('清理失效公益源'), findsOneWidget);
     await tester.tap(find.text('清理'));
     await tester.pumpAndSettle();
 

@@ -377,7 +377,7 @@ class SubsonicPageState extends State<SubsonicPage> {
             ),
           ],
         ),
-        IosFooterText('只存本机私有目录，用来换一次 md5 token。'),
+        IosFooterText('密码仅安全保存在本机，用于生成服务器认证凭证。'),
         const SizedBox(height: MeiloSkin.gapCard),
         IosPlainList(
           dark: dark,
@@ -626,9 +626,9 @@ class SubsonicPageState extends State<SubsonicPage> {
       return [
         IosEmpty(
           icon: AppIcons.library,
-          title: '还没读过这台服务器',
-          message: '点一下读一遍。',
-          action: _ActionRow(label: '读一遍曲库', onTap: () => _loadAlbums()),
+          title: '尚未同步此服务器曲库',
+          message: '轻点下方按钮即可拉取服务器中的专辑与曲目。',
+          action: _ActionRow(label: '同步曲库', onTap: () => _loadAlbums()),
         ),
       ];
     }

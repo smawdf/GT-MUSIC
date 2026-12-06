@@ -683,7 +683,7 @@ void main() {
       );
       // 有记录时报条数，而不是「暂无」。
       expect(
-        find.text('共 1 条听歌记录，清空后音乐回忆将重新累计。'),
+        find.text('共 1 条记录，清空后将重新统计'),
         findsOneWidget,
       );
 
@@ -698,7 +698,7 @@ void main() {
 
       // 账本真的空了，并且那一行退回置灰的「暂无」。
       expect(await ListeningStatsStore().load(), isEmpty);
-      expect(find.text('暂无听歌统计记录。'), findsOneWidget);
+      expect(find.text('暂无听歌统计记录'), findsOneWidget);
 
       await tester.pump(const Duration(seconds: 3));
     });

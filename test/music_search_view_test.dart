@@ -561,7 +561,7 @@ void main() {
     expect(find.text('没有找到「Adele」'), findsNothing);
     expect(find.text('歌曲（0）'), findsNothing);
     // B 站不吃类型分段，页面必须把这点写在脸上，否则分段就成了哑按钮。
-    expect(find.textContaining('B 站只有视频，点一行现拉分 P 再播'), findsOneWidget);
+    expect(find.textContaining('轻点条目即可解析章节并播放'), findsOneWidget);
   });
 
   testWidgets('B 站排序切换：点「最新」按 pubdate 重问一次', (tester) async {

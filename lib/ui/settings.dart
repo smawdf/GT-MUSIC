@@ -557,9 +557,9 @@ class SettingsViewState extends State<SettingsView> {
       await Clipboard.setData(ClipboardData(text: body));
       if (!mounted) return;
       showToast('设置与数据已复制到剪贴板');
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
-      showToast('导出失败：$e');
+      showToast('导出失败，请稍后重试');
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
@@ -606,10 +606,10 @@ class SettingsViewState extends State<SettingsView> {
       );
       if (!mounted) return;
       showToast(uri == null ? '已取消导出' : '备份已导出到文件');
-    } on Object catch (e) {
+    } on Object catch (_) {
       if (!mounted) return;
       // 桌面 / 部分机型没有文件选择器实现：别让用户以为备份成了。
-      showToast('导出失败：$e');
+      showToast('导出失败，当前设备暂不支持写入文件');
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
@@ -643,9 +643,9 @@ class SettingsViewState extends State<SettingsView> {
         body: utf8.decode(bytes, allowMalformed: true),
         emptyError: '备份文件是空的',
       );
-    } on Object catch (e) {
+    } on Object catch (_) {
       if (!mounted) return;
-      showToast('导入失败：$e');
+      showToast('导入失败，请确认备份文件完整有效');
     } finally {
       if (mounted) setState(() => _restoring = false);
     }
@@ -776,7 +776,7 @@ class SettingsViewState extends State<SettingsView> {
         TimeoutException _ => '请求超时',
         _ => '网络不可用',
       };
-      showToast('检查更新失败：$reason');
+      showToast('检查更新失败：$reason，请稍后重试');
       return;
     }
     // 已是最新时也弹：需求要的是「明确提示当前已是最新版本」，点完没反应

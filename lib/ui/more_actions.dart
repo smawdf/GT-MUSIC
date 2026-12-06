@@ -719,7 +719,7 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
             key: const ValueKey<String>('more-lyric-simplified'),
             leading: IosIconTile(icon: AppIcons.textSize, color: _ink),
             title: '歌词自动转简体',
-            subtitle: '关闭后按源站原文显示（繁体照旧）',
+            subtitle: '关闭后保留歌词原有繁简字形',
             trailing: _switch(
               value: _lyricSimplified,
               onChanged: _setLyricSimplified,

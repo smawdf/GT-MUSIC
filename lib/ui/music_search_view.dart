@@ -695,8 +695,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
     });
     try {
       await opener(book);
-    } catch (e) {
-      if (mounted) _notify('《${book.title}》打不开：$e');
+    } catch (_) {
+      if (mounted) _notify('无法打开《${book.title}》，请稍后重试');
     } finally {
       if (mounted) {
         setState(() {
@@ -851,7 +851,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
     }
     final playlist = row.detailPlaylist();
     if (playlist == null) {
-      _notify('${row.source.label}的${row.kind.label}没有曲目接口');
+      _notify('暂不支持查看该${row.kind.label}的曲目列表');
       return;
     }
     HapticFeedback.selectionClick();
@@ -1600,10 +1600,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
           child: _aboveDock(
             IosEmpty(
               icon: AppIcons.library,
-              title: '搜收藏歌曲、自建歌单、本地音乐与收藏夹',
+              title: '搜索你的音乐库',
               message: total > 0
-                  ? '搜收藏歌曲、自建歌单、本地音乐与收藏夹 · 库内共 $total 项'
-                  : '搜收藏歌曲、自建歌单、本地音乐与收藏夹',
+                  ? '支持检索收藏歌曲、自建歌单与本地音乐 · 共 $total 项'
+                  : '支持检索收藏歌曲、自建歌单与本地音乐',
             ),
           ),
         ),
@@ -2031,7 +2031,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
             0,
           ),
           child: Text(
-            'B 站只有视频，点一行现拉分 P 再播。',
+            '轻点条目即可解析章节并播放',
             style: MeiloType.caption1(tracking)
                 .copyWith(color: MeiloSkin.sub(dark)),
           ),
@@ -2130,7 +2130,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
             child: Text(
-              'B站这次没答上来，点重试再问一次',
+              'B站搜索暂时无响应，请轻点重试',
               style: MeiloType.caption1(tracking)
                   .copyWith(color: MeiloSkin.faint(dark)),
             ),

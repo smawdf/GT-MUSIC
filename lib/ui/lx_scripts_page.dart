@@ -208,7 +208,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
   Future<void> _openTest() async {
     final hub = widget.hub;
     if (hub == null) {
-      showToast('音源容器还没起来，稍后再试');
+      showToast('音源服务初始化中，请稍后再试');
       return;
     }
     HapticFeedback.selectionClick();
@@ -244,7 +244,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
     if (_checkingUpdates || _applyingAll) return;
     final hub = widget.hub;
     if (hub == null) {
-      showToast('音源容器还没起来，稍后再试');
+      showToast('音源服务初始化中，请稍后再试');
       return;
     }
     final textFetcher = widget.fetchUrlScript ??
@@ -362,7 +362,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
     if (_syncingCatalog) return;
     final hub = widget.hub;
     if (hub == null) {
-      showToast('音源容器还没起来，稍后再试');
+      showToast('音源服务初始化中，请稍后再试');
       return;
     }
     HapticFeedback.selectionClick();
@@ -443,7 +443,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
     if (_applyingAll) return;
     final hub = widget.hub;
     if (hub == null) {
-      showToast('音源容器还没起来，稍后再试');
+      showToast('音源服务初始化中，请稍后再试');
       return;
     }
     final liveIds = <String>{for (final s in _scripts) s.id};
@@ -1115,7 +1115,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
             importRow(
               icon: AppIcons.hub,
               title: _syncingCatalog ? '同步中…' : '同步公益音源',
-              subtitle: '拉取内置公益目录，只导免费源；同名手动源不会被动。',
+              subtitle: '拉取内置免费音源列表，保留已有同名手动源',
               onTap: _syncCatalog,
             ),
           ],
@@ -1127,13 +1127,13 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
             importRow(
               icon: AppIcons.hub,
               title: '测试音源',
-              subtitle: '拿一首歌逐条试，看哪条现在真能给链。',
+              subtitle: '逐条检测当前音源的可用性与解析速度',
               onTap: _openTest,
             ),
             importRow(
               icon: AppIcons.refresh,
               title: _checkingUpdates ? '检查中…' : '检查更新',
-              subtitle: '问脚本自带的更新口，看有几条有新版本（只查不改）。',
+              subtitle: '检测已导入音源是否有新版本，不自动覆盖',
               enabled: !_checkingUpdates && !_applyingAll,
               onTap: (_checkingUpdates || _applyingAll) ? null : _checkUpdates,
             ),

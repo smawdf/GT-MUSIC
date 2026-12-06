@@ -389,9 +389,9 @@ class _SearchViewState extends State<SearchView> {
       }
       if (!mounted) return;
       await widget.onOpenBook(book.id);
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
-      showToast('《${rb.title}》打不开：$e');
+      showToast('无法打开《${rb.title}》，请稍后重试');
     } finally {
       if (mounted) setState(() => _openingRemoteId = null);
     }
@@ -639,7 +639,7 @@ class _SearchViewState extends State<SearchView> {
           child: IosSearchField(
             controller: _controller,
             focusNode: _focusNode,
-            placeholder: '搜书名、演播者，空格分词，也能打拼音',
+            placeholder: '搜索书名、演播者或拼音',
             // 按分类进来（点发现页题材胶囊）不自动弹键盘：键盘一占就是半屏，
             // 刚打开的类目列表只剩两三行可看。
             autofocus: (widget.initialCategory ?? '').trim().isEmpty,
@@ -845,12 +845,11 @@ class _SearchViewState extends State<SearchView> {
                   : selectedCategory != null
                   ? '这个题材还没有结果'
                   : '搜点什么',
-              // 文案里留着「源站」：用户得知道搜的是外部源，不是本地书库。
               message: hasKeyword
-                  ? '源站里没搜到与「$_keyword」相关的歌或书'
+                  ? '未找到与「$_keyword」相关的内容'
                   : selectedCategory != null
-                  ? '源站里没找到「$selectedCategory」'
-                  : '输入书名、演播者或题材，直接搜源站',
+                  ? '暂无「$selectedCategory」相关内容'
+                  : '输入书名、演播者或题材开始搜索',
             ),
           ),
         ),

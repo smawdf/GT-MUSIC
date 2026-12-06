@@ -669,7 +669,7 @@ class _FilterEmpty extends StatelessWidget {
             Icon(AppIcons.magnifierOff, size: 48, color: MeiloSkin.faint(dark)),
             const SizedBox(height: 16),
             Text(
-              '没有找到与「$filter」匹配的已下载内容',
+              '未找到「$filter」相关的已下载内容',
               textAlign: TextAlign.center,
               style: MeiloType.title3(tracking)
                   .copyWith(color: MeiloSkin.text(dark)),

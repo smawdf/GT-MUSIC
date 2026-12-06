@@ -223,7 +223,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
       }
     } catch (_) {
       if (mounted) setState(() => _favorite = !next);
-      msg = '收藏没写成，稍后再试';
+      msg = '收藏失败，请稍后重试';
     } finally {
       if (mounted) setState(() => _accountBusy = false);
       showToast(msg);

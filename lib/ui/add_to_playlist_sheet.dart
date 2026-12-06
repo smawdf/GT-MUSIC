@@ -96,7 +96,7 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
       Navigator.of(context).pop();
       showToast('已添加到「${pl.name}」');
     } catch (_) {
-      if (mounted) showToast('歌单没建成，稍后再试');
+      if (mounted) showToast('创建歌单失败，请稍后重试');
     } finally {
       if (!popped && mounted) setState(() => _creating = false);
     }
@@ -117,7 +117,7 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
             : '已在「${playlist.name}」中',
       );
     } catch (_) {
-      if (mounted) showToast('没写进去，稍后再试');
+      if (mounted) showToast('添加失败，请稍后重试');
     } finally {
       if (!popped && mounted) setState(() => _submitting = false);
     }

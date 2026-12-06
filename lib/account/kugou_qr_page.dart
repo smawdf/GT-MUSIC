@@ -116,12 +116,12 @@ class _KugouLoginPageState extends State<KugouLoginPage> {
                   _qrHint = '用酷狗 App 扫一扫';
                 });
               case kg.QrCodeState.scanned:
-                setState(() => _qrHint = '已扫码，在手机上点一下确认');
+                setState(() => _qrHint = '已扫描，请在手机上确认登录');
               case kg.QrCodeState.confirmed:
                 final token = _api.login.token;
                 final userid = _api.login.userid;
                 if (token == null || token.isEmpty) {
-                  setState(() => _error = '扫码成功但没拿到 token，再试一次');
+                  setState(() => _error = '未能获取登录凭证，请重新扫码');
                   return;
                 }
                 _qrDone = true;
@@ -213,26 +213,26 @@ class _KugouLoginPageState extends State<KugouLoginPage> {
   String _captchaError(int? code, String? msg) {
     switch (code ?? _codeOf(msg)) {
       case 20010:
-        return '这个手机号酷狗不认，换一个试';
+        return '该手机号无法用于登录，请核对后重试';
       case 20015:
-        return '这个号码今天发得太多了，明天再试';
+        return '今日验证码次数已达上限，请明天再试';
       case 20016:
-        return '刚发过，等一分钟再发';
+        return '发送过于频繁，请 1 分钟后重试';
       case 20017:
-        return '手机号格式不对';
+        return '手机号格式不正确';
       default:
-        return msg ?? '验证码没发出去，稍后再试';
+        return msg ?? '验证码发送失败，请稍后重试';
     }
   }
 
   Future<void> _loginByCode() async {
     if (_logging) return;
     if (!_phoneOk) {
-      setState(() => _error = '手机号要 11 位，且以 1 开头');
+      setState(() => _error = '请输入 11 位有效手机号');
       return;
     }
     if (_code.text.trim().length < 4) {
-      setState(() => _error = '先填手机收到的验证码');
+      setState(() => _error = '请输入收到的短信验证码');
       return;
     }
     HapticFeedback.selectionClick();
@@ -253,25 +253,25 @@ class _KugouLoginPageState extends State<KugouLoginPage> {
         return;
       }
       setState(() => _error = _loginError(r.message));
-    } catch (e) {
-      if (mounted) setState(() => _error = '登录失败：$e');
+    } catch (_) {
+      if (mounted) setState(() => _error = '登录失败，请检查网络后重试');
     } finally {
       if (mounted) setState(() => _logging = false);
     }
   }
 
   /// byCaptcha 失败时把异常折进 message（形如 KuGouApiException(… code: 20021 …)），
-  /// 从里面把 code 抠出来翻成人话；抠不到就给一句兜底。
+  /// 从里面把 code 抠出来翻成可读提示；抠不到就给一句通用提示。
   String _loginError(String? msg) {
     switch (_codeOf(msg)) {
       case 20021:
-        return '验证码不对或者已过期，重新获取一个';
+        return '验证码错误或已过期，请重新获取';
       case 20028:
-        return '酷狗要求换一种方式登录，改用扫码吧';
+        return '请切换至二维码扫码登录';
       case 20010:
-        return '手机号无效，检查一下';
+        return '手机号无效，请核对后重试';
       default:
-        return '登录没成功，再试一次';
+        return '登录失败，请稍后重试';
     }
   }
 
@@ -551,7 +551,7 @@ class _KugouLoginPageState extends State<KugouLoginPage> {
           ),
           const SizedBox(height: 14),
           Text(
-            '验证码由酷狗下发，本 App 不保存手机号，只存登录后的 token。',
+            '验证码由酷狗官方发送，本应用不会保存你的手机号，仅存储登录凭证。',
             textAlign: TextAlign.center,
             style: MeiloType.footnote(tracking)
                 .copyWith(color: MeiloSkin.faint(dark)),

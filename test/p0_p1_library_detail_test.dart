@@ -422,7 +422,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
-      expect(find.textContaining('这个歌单还没有歌'), findsOneWidget);
+      expect(find.textContaining('暂无歌曲'), findsOneWidget);
       // 再次打开菜单应显示「整理歌曲」而非卡在「完成排序」。
       await tester.tap(find.byKey(const ValueKey<String>('custom-playlist-more')));
       await tester.pump();
@@ -686,7 +686,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('replay-load-retry')));
       await tester.pump();
       await tester.pump();
-      expect(find.text('还没有听歌统计'), findsOneWidget);
+      expect(find.text('暂无听歌统计'), findsOneWidget);
     });
   });
 }

@@ -565,7 +565,7 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
                                       horizontal: MeiloSkin.pagePad,
                                     ),
                                     child: IosFooterText(
-                                      '这个歌单还没有歌。在播放页或歌曲的「⋯」里选「添加到歌单」。',
+                                      '暂无歌曲，可在任意曲目的更多菜单中选择「添加到歌单」。',
                                     ),
                                   ),
                               ],

@@ -341,8 +341,8 @@ class _ReplayPageState extends State<ReplayPage> {
                 child: Center(
                   child: IosEmpty(
                     icon: AppIcons.sparkle,
-                    title: '还没有听歌统计',
-                    message: '听几首歌，这里就会生成你的音乐回忆',
+                    title: '暂无听歌统计',
+                    message: '播放几首歌曲后，这里将为你生成音乐回忆',
                   ),
                 ),
               )

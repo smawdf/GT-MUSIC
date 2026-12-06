@@ -181,7 +181,7 @@ void main() {
       await settle(tester);
 
       expect(find.byType(SnackBar), findsNothing);
-      expect(toastMsg.value, contains('《打不开的书》打不开'));
+      expect(toastMsg.value, contains('无法打开《打不开的书》'));
       await drainToast(tester);
     });
 
@@ -205,7 +205,7 @@ void main() {
 
       expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(find.byType(CupertinoActivityIndicator), findsOneWidget);
-      expect(find.text('正在问五家听书源站…'), findsOneWidget);
+      expect(find.text('正在搜索各平台内容…'), findsOneWidget);
     });
   });
 

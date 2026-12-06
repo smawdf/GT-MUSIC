@@ -371,7 +371,7 @@ void main() {
     expect(find.text('搜歌名、艺术家、专辑'), findsNothing);
     expect(find.text('全部'), findsNothing);
     expect(find.text('在音乐库中搜索'), findsOneWidget);
-    expect(find.text('搜收藏歌曲、自建歌单、本地音乐与收藏夹'), findsOneWidget);
+    expect(find.text('搜索你的音乐库'), findsOneWidget);
 
     // 输入关键词：即时本地过滤，零网络延迟。
     await tester.enterText(find.byType(EditableText), '晴天');

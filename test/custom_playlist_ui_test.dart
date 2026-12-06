@@ -200,7 +200,7 @@ void main() {
 
       final after = await CustomPlaylistStore.byId(pl.id);
       expect(after!.trackCount, 0);
-      expect(find.textContaining('这个歌单还没有歌'), findsOneWidget);
+      expect(find.textContaining('暂无歌曲'), findsOneWidget);
       await drainToast(tester);
     });
 

@@ -147,7 +147,7 @@ void main() {
     const notes = <String>[
       '母带级音质',
       '沉浸式空间音频',
-      '高解析度/高清环绕音质',
+      '高解析度无损音频',
       '24 Bit 无损音质',
       '无损音质',
       '高品质音频',
@@ -174,7 +174,7 @@ void main() {
     const notes = <String>[
       '母带级音质',
       '沉浸式空间音频',
-      '高解析度/高清环绕音质',
+      '高解析度无损音频',
       '24 Bit 无损音质',
       '无损音质',
       '高品质音频',
@@ -269,7 +269,7 @@ void main() {
     await probe.open();
 
     expect(find.text('QQ音乐 · 没搜到'), findsOneWidget);
-    expect(find.textContaining('这家没搜到这一首'), findsOneWidget);
+    expect(find.textContaining('未在该平台找到此曲目'), findsOneWidget);
     // 搜不到也不能把音质那半区拖下水。
     expect(find.text('播放音质 · QQ音乐'), findsOneWidget);
   });

@@ -313,8 +313,8 @@ void main() {
       await _pumpReplay(tester, state: state, store: store, now: _testNow);
 
       expect(find.byKey(const ValueKey<String>('replay-hero-card')), findsNothing);
-      expect(find.text('还没有听歌统计'), findsOneWidget);
-      expect(find.text('听几首歌，这里就会生成你的音乐回忆'), findsOneWidget);
+      expect(find.text('暂无听歌统计'), findsOneWidget);
+      expect(find.text('播放几首歌曲后，这里将为你生成音乐回忆'), findsOneWidget);
     });
 
     testWidgets('有数据：渲染时长卡、Top 歌曲、Top 艺人并切换周期', (tester) async {

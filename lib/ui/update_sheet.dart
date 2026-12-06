@@ -364,8 +364,8 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
         _NoticeCard(
           dark: dark,
           icon: AppIcons.inbox,
-          title: '还没有发布记录',
-          message: 'GitHub 上暂时没有可用的正式版本，可稍后再试。',
+          title: '暂无发布记录',
+          message: '当前暂无可用的正式版本，请稍后再试。',
         ),
         const SizedBox(height: 14),
         _SheetButton(
@@ -488,10 +488,8 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
           const SizedBox(height: 6),
           Text(
             _file != null
-                ? 'Android 8.0 起，应用内安装 APK 要你在系统设置里为本应用打开这一开关。'
-                      '开启后回到这里点「立即安装」即可，安装包已经下载好了。'
-                : 'Android 8.0 起，应用内安装 APK 要你在系统设置里为本应用打开这一开关。'
-                      '开启后回到这里点「立即安装」，下载完会自动拉起安装器。',
+                ? '请在系统设置中允许安装未知应用，返回后轻点「立即安装」即可。'
+                : '请在系统设置中允许安装未知应用，返回后轻点「立即安装」开始更新。',
             style: MeiloType.footnote(tracking)
                 .copyWith(height: 1.5, color: MeiloSkin.sub(dark)),
           ),
@@ -605,7 +603,7 @@ class _AppChangelogSheetState extends State<AppChangelogSheet> {
                                 .copyWith(color: MeiloSkin.text(dark)),
                           ),
                           Text(
-                            'GitHub Releases 历史版本记录 · 下拉刷新',
+                            '历史版本记录 · 下拉刷新',
                             style: MeiloType.caption1(tracking)
                                 .copyWith(color: MeiloSkin.sub(dark)),
                           ),
@@ -699,8 +697,8 @@ class _AppChangelogSheetState extends State<AppChangelogSheet> {
         _NoticeCard(
           dark: dark,
           icon: AppIcons.inbox,
-          title: '还没有发布记录',
-          message: '这个仓库暂时没有可展示的 Release。',
+          title: '暂无发布记录',
+          message: '当前暂无可展示的历史版本。',
         ),
       ];
     }
@@ -737,10 +735,10 @@ class _AppChangelogSheetState extends State<AppChangelogSheet> {
 String _friendlyError(Object error) {
   final text = switch (error) {
     AppUpdateException e => e.message,
-    TimeoutException _ => '请求超时，请稍后再试',
+    TimeoutException _ => '请求超时，请稍后重试',
     SocketException _ => '网络连接失败，请检查网络',
-    HttpException e => '网络请求失败：${e.message}',
-    _ => '$error',
+    HttpException _ => '网络请求失败，请稍后重试',
+    _ => '操作未能完成，请稍后重试',
   };
   return text.replaceFirst('更新失败：', '');
 }

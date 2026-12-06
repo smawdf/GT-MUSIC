@@ -1260,7 +1260,7 @@ class _ShellState extends State<Shell>
     }
     if (tracks.isEmpty) {
       // 一条都取不到：索引还在、文件已经被清掉了。
-      showToast('已下载缓存不可用');
+      showToast('离线音频文件不可用，请重新下载');
       return;
     }
     if (!chosenReady) {
@@ -2238,7 +2238,7 @@ class _ShellState extends State<Shell>
         });
       }
     }
-    if (!ok) showToast('这本的曲目没取回来，换一本试试');
+    if (!ok) showToast('加载曲目失败，请稍后重试');
     return ok;
   }
 
@@ -2440,7 +2440,7 @@ class _ShellState extends State<Shell>
         if (s.source != MusicPlatform.migu) s,
     ];
     if (downloadable.isEmpty) {
-      showToast('咪咕没有试听地址，下载不了');
+      showToast('咪咕音源暂不支持下载');
       return;
     }
     final books = <BookAudio>[for (final s in downloadable) musicBook(s)];
@@ -3677,7 +3677,7 @@ class _ShellState extends State<Shell>
     final rid = ep.rid;
     final title = ep.displayTitle.isEmpty ? book.title : ep.displayTitle;
     if (await _downloads.episodeCached(book.id, rid)) {
-      showToast('本曲/本回已下载');
+      showToast('当前内容已下载');
       return;
     }
     unawaited(_downloads.startSingle(bookId: book.id, rid: rid, title: title));

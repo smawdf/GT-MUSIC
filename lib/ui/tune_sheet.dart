@@ -443,7 +443,7 @@ class _TuneSheetContentState extends State<TuneSheetContent> {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
         child: Text(
-          '这家没搜到这一首。换个关键词（只留歌名，或歌手换个写法）再试试。',
+          '未在该平台找到此曲目，可尝试精简关键词后重新搜索。',
           style: MeiloType.footnote(tracking)
               .copyWith(color: MeiloSkin.sub(dark), height: 1.45),
         ),
@@ -532,7 +532,7 @@ class _TuneSheetContentState extends State<TuneSheetContent> {
     return switch (q) {
       MusicQuality.master => '母带级音质',
       MusicQuality.atmos => '沉浸式空间音频',
-      MusicQuality.hires => '高解析度/高清环绕音质',
+      MusicQuality.hires => '高解析度无损音频',
       MusicQuality.flac24bit => '24 Bit 无损音质',
       MusicQuality.flac => '无损音质',
       MusicQuality.k320 => '高品质音频',

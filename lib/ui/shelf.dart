@@ -800,7 +800,7 @@ class _ShelfViewState extends State<ShelfView>
           child: _EmptyState(
             icon: AppIcons.history,
             title: '暂无收听历史',
-            hint: '随便点开一本，听到哪儿都会记在这里',
+            hint: '开始播放后，你的收听进度会自动记录在这里',
             dark: isDark,
             tracking: tracking,
             accent: accent,
@@ -996,7 +996,7 @@ class _ShelfViewState extends State<ShelfView>
             : syncing
             ? () => showToast('正在同步账号…')
             : !loggedIn
-            ? () => showToast('在设置 → 账号 登录音乐账号')
+            ? () => showToast('请前往「设置 · 账号」登录音乐账号')
             : open == null
             ? null
             : () => open(MusicListRequest(MusicListKind.liked, liked: liked)),

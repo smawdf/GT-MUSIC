@@ -245,7 +245,7 @@ class ClearHistoryRow extends StatelessWidget {
     final ok = await confirmDestructive(
       context,
       title: '清空收听历史？',
-      message: '$count 条记录会一起删掉，删了不会自己长回来。收藏、缓存与断点不受影响。',
+      message: '将移除全部 $count 条收听记录，此操作无法撤销。收藏、缓存与进度不受影响。',
       action: '清空收听历史',
     );
     if (!context.mounted) return;
@@ -293,7 +293,7 @@ class ClearListeningStatsRow extends StatelessWidget {
     final ok = await confirmDestructive(
       context,
       title: '清空听歌统计？',
-      message: '会清空「音乐回忆」里的累计听歌时长、常听曲目与艺人记录；收藏与歌单不受影响。',
+      message: '将清空「音乐回忆」中的时长与常听记录，收藏和歌单不受影响。',
       action: '清空统计',
     );
     if (!context.mounted) return;
@@ -313,8 +313,8 @@ class ClearListeningStatsRow extends StatelessWidget {
             leading: const IosGlyph(AppIcons.equalizer),
             title: '清空听歌统计',
             subtitle: empty
-                ? '暂无听歌统计记录。'
-                : '共 $count 条听歌记录，清空后音乐回忆将重新累计。',
+                ? '暂无听歌统计记录'
+                : '共 $count 条记录，清空后将重新统计',
             trailing: IosRowAction(
               // 空账本时行尾只说「无记录」而不是挂一个灰掉的「清空」：
               // 「数据与存储」里已经有「清空收听历史」那颗同名按钮，两个

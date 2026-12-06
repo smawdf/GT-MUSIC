@@ -251,7 +251,7 @@ class _LyricShareSheetState extends State<LyricShareSheet> {
       final name = 'lyric-${DateTime.now().millisecondsSinceEpoch}.png';
       final file = File('${dir.path}${Platform.pathSeparator}$name');
       await file.writeAsBytes(bytes, flush: true);
-      showToast('歌词海报已保存：${file.path}');
+      showToast('歌词海报已保存到相册目录');
     } catch (_) {
       showToast('歌词海报保存失败，请重试');
     } finally {
@@ -281,7 +281,7 @@ class _LyricShareSheetState extends State<LyricShareSheet> {
         final name = 'lyric-${DateTime.now().millisecondsSinceEpoch}.png';
         final file = File('${dir.path}${Platform.pathSeparator}$name');
         await file.writeAsBytes(bytes, flush: true);
-        if (mounted) showToast('歌词海报已保存：${file.path}');
+        if (mounted) showToast('歌词海报已保存');
       }
     } catch (_) {
       if (mounted) showToast('歌词海报分享失败，请重试');

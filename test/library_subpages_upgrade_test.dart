@@ -130,7 +130,7 @@ void main() {
         find.byKey(const ValueKey<String>('downloaded-filter-empty')),
         findsOneWidget,
       );
-      expect(find.textContaining('没有找到与'), findsOneWidget);
+      expect(find.textContaining('未找到'), findsOneWidget);
       // 真·空态文案不能出现。
       expect(find.text('还没有已下载的音频'), findsNothing);
 

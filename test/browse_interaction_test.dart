@@ -337,8 +337,8 @@ void main() {
       expect(find.text('岳飞传'), findsNothing);
       expect(find.textContaining('刘兰芳 · 199'), findsNothing);
 
-      // 测试环境无网络：应落到「源站没响应」这类状态文案，而不是本地书。
-      expect(find.textContaining('源站'), findsWidgets);
+      // 测试环境无网络：应落到未找到/空态文案，而不是本地书。
+      expect(find.textContaining('未找到'), findsWidgets);
 
       await tester.enterText(searchField, '不存在的内容xyz');
       await tester.pump(const Duration(milliseconds: 400));

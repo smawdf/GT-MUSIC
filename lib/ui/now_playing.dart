@@ -2685,8 +2685,8 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     final actual = widget.player.qualityFor(_ep?.rid ?? '')?.label;
     showToast(
       actual == null || actual == label
-          ? '已切到 $label'
-          : '已切到 $label，平台只给到 $actual',
+          ? '已切换为 $label'
+          : '已切换为 $label（当前最高可用 $actual）',
     );
   }
 

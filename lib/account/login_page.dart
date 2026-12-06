@@ -282,9 +282,9 @@ class AccountLoginPageState extends State<AccountLoginPage> {
         Navigator.of(context).pop(cookie);
         return;
       }
-      setState(() => _error = '还没读到 ${widget.platform.short} 的登录凭证，先在网页里完成登录');
-    } catch (e) {
-      if (mounted) setState(() => _error = '读 cookie 失败：$e');
+      setState(() => _error = '尚未检测到 ${widget.platform.short} 登录状态，请先在下方网页中完成登录');
+    } catch (_) {
+      if (mounted) setState(() => _error = '读取登录状态失败，请稍后重试');
     } finally {
       if (mounted) setState(() => _reading = false);
     }

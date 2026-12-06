@@ -156,8 +156,8 @@ class SourceRulesPage extends StatelessWidget {
               IosListRow(
                 title: '来源',
                 subtitle: rules.remote
-                    ? '远程下发（已缓存到 SharedPreferences）'
-                    : '随包资产 assets/sources/rules.json',
+                    ? '云端同步规则（已缓存在本地）'
+                    : '应用内置默认规则',
               ),
               IosListRow(
                 title: '条数',
@@ -182,7 +182,7 @@ class SourceRulesPage extends StatelessWidget {
               : '链路（共 ${specs.length} 条 · 已隐藏 $hiddenCount 条从未成功）',
         ),
         if (specs.isEmpty)
-          IosEmpty(icon: AppIcons.linkOff, title: '一条链路都没有')
+          IosEmpty(icon: AppIcons.linkOff, title: '暂无可用音源线路')
         else
           IosPlainList(
             dark: dark,

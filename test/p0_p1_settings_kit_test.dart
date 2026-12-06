@@ -397,7 +397,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 读取曲库，拿到「旧服专辑」。本地 HTTP 是真实 I/O，与 pump 交替推进。
-      await tester.tap(find.text('读一遍曲库'));
+      await tester.tap(find.text('同步曲库'));
       for (var i = 0;
           i < 30 && find.text('旧服专辑').evaluate().isEmpty;
           i++) {

@@ -301,7 +301,7 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
                 IosListRow(
                   leading: IosGlyph(AppIcons.speed),
                   title: running ? '正在体检…' : (rep == null ? '开始体检' : '重新体检'),
-                  subtitle: '全部平台 × 全部档位，逐条链路实测；可以退出这一页，后台照跑。',
+                  subtitle: '实测各平台与音质的可用性，离开此页后仍在后台运行',
                   trailing: IosRowAction(
                     label: running ? '停止' : '开始',
                     onTap: running ? _cancel : _start,
@@ -312,7 +312,7 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
                   IosListRow(
                     leading: IosGlyph(AppIcons.copyAll),
                     title: '复制报告',
-                    subtitle: '纯文本，带每条链路的状态与原因。',
+                    subtitle: '以纯文本复制各音源的检测状态与详情',
                     trailing: IosRowAction(
                       label: '复制',
                       onTap: () => _copy(rep),
@@ -324,8 +324,8 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
                     leading: IosGlyph(AppIcons.tune),
                     title: '按体检结果排序',
                     subtitle: widget.router.manualOrder.isEmpty
-                        ? '一条音源一行比成绩：成功率高的排前面，下次换源就按这个顺序试；随时能还原。'
-                        : '已启用：${rep.sourceScores.length} 条音源按体检成绩排（脚本表也照排）。再点一次重排。',
+                        ? '将成功率更高的音源排在前面，可随时还原'
+                        : '已按体检结果为 ${rep.sourceScores.length} 条音源排序，轻点可重新排序',
                     trailing: IosRowAction(
                       label: '排序',
                       onTap: () => _applySort(rep),
@@ -335,8 +335,8 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
                 if (rep != null && rep.complete && widget.state != null)
                   IosListRow(
                     leading: IosGlyph(AppIcons.close, color: danger),
-                    title: '清理托管死链',
-                    subtitle: '体检里一条都没成功的「公益托管源」删掉；手动导入的一律不碰。',
+                    title: '清理失效公益源',
+                    subtitle: '移除本次体检全部失败的公益托管源，保留手动导入音源',
                     trailing: IosRowAction(
                       label: '清理',
                       onTap: () => _pruneDead(rep),
@@ -347,7 +347,7 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
                   IosListRow(
                     leading: IosGlyph(AppIcons.close, color: danger),
                     title: '还原自动排序',
-                    subtitle: '退回「明示优先级 → 学来的权重 → 种子」那三层。',
+                    subtitle: '恢复系统默认的智能优先级排序',
                     trailing: IosRowAction(
                       label: '还原',
                       onTap: _restoreAuto,

@@ -1317,7 +1317,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
             _playItem(item);
           } else {
             // 本地库还没有这首歌（冷启动后的历史）：不能悄悄什么都不做。
-            showToast('「${h.title}」还不在曲库中，先搜索或打开这本书再播放');
+            showToast('「${h.title}」暂不在曲库中，请先搜索后再播放');
           }
         },
         builder: (context, pressed) => AnimatedScale(
@@ -1403,7 +1403,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
                 // 多回目书按「回」计数：一本 300 回的书写成「299 首」很怪。
                 _multiEpisode
                     ? (upcomingCount <= 0
-                          ? '即将播放 · 队列是空的'
+                          ? '即将播放 · 暂无待播内容'
                           : '即将播放 · $upcomingCount 回')
                     : AmLayout.upcomingLabel(upcomingCount),
                 // 360dp 屏 + 1.3× 字号时这一行会折成两行，把「来自 …」挤下去、

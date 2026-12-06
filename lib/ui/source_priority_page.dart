@@ -180,7 +180,7 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
                 leading: IosGlyph(AppIcons.speed),
                 title: '按体检结果排序已启用',
                 subtitle:
-                    '${widget.router.manualOrder.length} 条调度链路按最近一轮体检的成绩排先后；脚本表按每条脚本各自的成绩排。',
+                    '已按最近一次体检的可用性为 ${widget.router.manualOrder.length} 条音源线路排序。',
                 trailing: IosRowAction(
                   label: '还原',
                   color: MeiloSkin.destructive(dark),

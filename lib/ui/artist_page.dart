@@ -562,7 +562,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     } catch (_) {
       if (mounted) setState(() => _favorite = !next);
       // 写盘失败不能接着报「已收藏」。
-      msg = '收藏没写成，稍后再试';
+      msg = '收藏失败，请稍后重试';
     } finally {
       if (mounted) setState(() => _accountBusy = false);
       showToast(msg);
@@ -1087,7 +1087,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                                   padding: EdgeInsets.symmetric(
                                     horizontal: MeiloSkin.pagePad,
                                   ),
-                                  child: IosFooterText('这家没给曲目'),
+                                  child: IosFooterText('暂无曲目'),
                                 ),
                             ],
                           ),
@@ -2822,7 +2822,7 @@ class _AllAlbumsSheetState extends State<_AllAlbumsSheet> {
                   child: albums.isEmpty
                       ? Center(
                           child: Text(
-                            '这一类里没有专辑',
+                            '当前分类暂无专辑',
                             style: MeiloType.footnote(tracking).copyWith(
                               color: Colors.white.withValues(alpha: 0.55),
                             ),

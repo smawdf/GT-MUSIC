@@ -208,7 +208,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('歌词没取到'), findsOneWidget);
+    expect(find.text('暂未获取到歌词'), findsOneWidget);
     expect(find.text('暂无歌词'), findsNothing);
   });
 
@@ -230,15 +230,15 @@ void main() {
     await tester.pumpWidget(host(loader: (id) => pending.future));
     await tester.pump();
     // 前 150ms 一个字都不摆：读盘命中的那一次加载本来就在这一窗里结束。
-    expect(find.text('正在取歌词…'), findsNothing);
+    expect(find.text('正在加载歌词…'), findsNothing);
 
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('正在取歌词…'), findsOneWidget);
+    expect(find.text('正在加载歌词…'), findsOneWidget);
 
     pending.complete(lrc);
     await tester.pumpAndSettle();
     expect(find.text('第一句'), findsOneWidget);
-    expect(find.text('正在取歌词…'), findsNothing);
+    expect(find.text('正在加载歌词…'), findsNothing);
   });
 
   testWidgets('离当前行越远越淡：只靠模糊远行会糊成一块灰砖', (tester) async {
@@ -506,7 +506,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('暂无歌词'), findsOneWidget);
-    expect(find.textContaining('网易云、lrclib、酷狗都没收录'), findsOneWidget);
+    expect(find.textContaining('当前曲目暂未收录歌词'), findsOneWidget);
   });
 
   testWidgets('audiobook rid does not hit chain', (tester) async {
@@ -528,7 +528,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(fetcher.calls, 0);
     expect(find.text('暂无歌词'), findsOneWidget);
-    expect(find.textContaining('有声书没有配套歌词'), findsOneWidget);
+    expect(find.textContaining('有声内容暂无配套歌词'), findsOneWidget);
   });
 
   testWidgets('长按歌词行：原文 + 译文一起进剪贴板，并提示「已复制歌词」', (tester) async {

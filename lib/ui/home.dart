@@ -1038,8 +1038,8 @@ class _HomeViewState extends State<HomeView> {
             ? _errorState(
                 context,
                 isDark,
-                title: '没能取到今日书目',
-                body: '源站暂时没有回话，稍后再试一次。',
+                title: '未能加载今日书目',
+                body: '网络暂时不可用，请稍后重试。',
                 onRetry: _load,
               )
             : _skeleton(context, isDark);
@@ -1048,8 +1048,8 @@ class _HomeViewState extends State<HomeView> {
         rawBody = _errorState(
           context,
           isDark,
-          title: '源站今天没有回书目',
-          body: '过一会儿重试，或者去书库听已经存下来的。',
+          title: '今日书目暂为空',
+          body: '请稍后重试，或先前往书库收听已收藏内容。',
           onRetry: _load,
         );
       } else {
@@ -1561,8 +1561,8 @@ class _HomeViewState extends State<HomeView> {
   Widget _musicError(BuildContext context, bool isDark) => _errorState(
     context,
     isDark,
-    title: '没能取到今日推荐',
-    body: '网络或源站暂时没有回话，点一下重试。',
+    title: '未能加载今日推荐',
+    body: '网络暂时不可用，请轻点重试。',
     onRetry: _retryMusic,
   );
 

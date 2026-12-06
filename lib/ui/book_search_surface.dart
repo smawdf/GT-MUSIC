@@ -199,7 +199,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
         _shown = 30;
         _loading = false;
         _networkFailed = false;
-        _error = hits.books.isEmpty ? '源站没找到「$kw」' : null;
+        _error = hits.books.isEmpty ? '未找到与「$kw」相关的内容' : null;
       });
     } catch (_) {
       if (!mounted || seq != _seq) return;
@@ -207,7 +207,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
         _hits = const <RemoteBook>[];
         _loading = false;
         _networkFailed = true;
-        _error = '源站没有响应，稍后再试';
+        _error = '网络响应超时，请稍后重试';
       });
     }
   }
@@ -237,9 +237,9 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
       remember(widget.keyword);
       if (!mounted) return;
       await widget.onOpenBook(book.id);
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
-      showToast('《${rb.title}》打不开：$e');
+      showToast('无法打开《${rb.title}》，请稍后重试');
     } finally {
       if (mounted) setState(() => _openingId = null);
     }
@@ -287,7 +287,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
             ),
             const SizedBox(width: 8),
             Text(
-              '正在问五家听书源站…',
+              '正在搜索各平台内容…',
               style: MeiloType.caption1(tracking)
                   .copyWith(color: MeiloSkin.faint(dark)),
             ),

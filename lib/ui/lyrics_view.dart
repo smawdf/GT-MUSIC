@@ -1761,30 +1761,24 @@ class _LyricsPaneState extends State<LyricsPane>
         // 白闪一下这句话，看着像每次都在重新取。
         _Phase.idle || _Phase.loading =>
           _showLoadingHint
-              ? _hint('正在取歌词…', '轻点封面回到专辑图')
+              ? _hint('正在加载歌词…', '轻点封面返回专辑图')
               : const SizedBox.expand(),
-        _Phase.failed => _hint('歌词没取到', '轻点封面回到专辑图，再进一次重试'),
+        _Phase.failed => _hint('暂未获取到歌词', '轻点封面返回专辑图，再次打开可重试'),
         _ => _emptyHint(),
       },
     );
   }
 
-  /// 空态说三句实话，按内容模式分开：
-  /// - 音乐页、且知道 rid：三家都查过，确实没收录；
-  /// - 音乐页、但 rid 还没解析出来（冷启动恢复队列时常见）：别冒充「查过了」；
-  /// - 有声书：本来就没有配套歌词。
-  ///
-  /// 以前只按 rid 前缀反推，rid 一空就落进「有声书没有配套歌词」—— 用户点的
-  /// 是一首歌，这句话是错的（YG 2026-11-07 在歌词态抓到）。
+  /// 空态说明按内容模式分开。
   Widget _emptyHint() {
     final isMusic = widget.music || MusicPlatform.fromRid(widget.rid) != null;
     if (!isMusic) {
-      return _hint('暂无歌词', '有声书没有配套歌词 · 轻点封面回到专辑图');
+      return _hint('暂无歌词', '有声内容暂无配套歌词 · 轻点封面返回');
     }
     if (widget.rid.trim().isEmpty) {
-      return _hint('暂无歌词', '还没拿到这首歌的音源信息 · 轻点封面回到专辑图');
+      return _hint('暂无歌词', '正在匹配曲目信息 · 轻点封面返回');
     }
-    return _hint('暂无歌词', '网易云、lrclib、酷狗都没收录 · 轻点封面回到专辑图');
+    return _hint('暂无歌词', '当前曲目暂未收录歌词 · 轻点封面返回');
   }
 
   Widget _hint(String main, String sub) {
