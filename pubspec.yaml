@@ -1,7 +1,7 @@
 name: gt_listen
 description: "无广告评书播放器 —— 液态玻璃界面，封面取色，酷我畅听音源。"
 publish_to: 'none'
-version: 1.0.0+4055
+version: 1.0.0+4056
 
 environment:
   sdk: ^3.13.2
