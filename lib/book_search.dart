@@ -10,7 +10,6 @@ import 'music_netease.dart';
 import 'qtfm_catalog.dart';
 import 'query.dart';
 import 'remote_catalog.dart';
-import 't78_catalog.dart';
 
 /// 一次「听书面」检索的产物。
 class BookSearchHits {
@@ -31,7 +30,7 @@ class BookSearchHits {
   final List<String> terms;
 }
 
-/// 六路并行检索：网易云（歌）+ 回声 / 酷我听书 / 蜻蜓 / B 站 / 七八听书（书）。
+/// 五路并行检索：网易云（歌）+ 回声 / 酷我听书 / 蜻蜓 / B 站（书）。
 ///
 /// 为什么抽成一处：听书那一页（SearchView）和音乐搜索页里的「听书」结果面
 /// （ui/book_search_surface.dart）要的是同一份取数 —— 拆词、拼音回填、去重键、
@@ -43,29 +42,26 @@ class BookSearchService {
     KuwoCatalog? kuwo,
     QtfmCatalog? qtfm,
     BiliCatalog? bili,
-    T78Catalog? t78,
     NeteaseCatalog? netease,
   }) : remote = remote ?? RemoteCatalog(HttpClient()),
        kuwo = kuwo ?? KuwoCatalog(HttpClient()),
        qtfm = qtfm ?? QtfmCatalog(HttpClient()),
        bili = bili ?? BiliCatalog(HttpClient()),
-       t78 = t78 ?? T78Catalog(HttpClient()),
        netease = netease ?? NeteaseCatalog(NeteaseClient());
 
   final RemoteCatalog remote;
   final KuwoCatalog kuwo;
   final QtfmCatalog qtfm;
   final BiliCatalog bili;
-  final T78Catalog t78;
   final NeteaseCatalog netease;
 
-  /// 已经收过口没有。收口只该发生一次：六个 catalog 各自握着一个 HttpClient，
+  /// 已经收过口没有。收口只该发生一次：五个 catalog 各自握着一个 HttpClient，
   /// 重复关在部分替身实现上会抛（真机上是 keep-alive 连接池重复 close）。
   bool _disposed = false;
 
-  /// 关掉六路 catalog 的连接池。
+  /// 关掉五路 catalog 的连接池。
   ///
-  /// 为什么要显式收：这六个客户端是**长活**的（HttpClient 默认带 keep-alive，
+  /// 为什么要显式收：这五个客户端是**长活**的（HttpClient 默认带 keep-alive，
   /// 不会因为一次 [search] 结束就自己断开），而听书面每换一次词都只调 search、
   /// 从不碰它们。没有这个方法，页面关掉之后连接一直挂到进程结束 ——
   /// 搜索页反复开关就是反复漏连接池。
@@ -83,7 +79,6 @@ class BookSearchService {
     kuwo.dispose();
     qtfm.dispose();
     bili.dispose();
-    t78.dispose();
     netease.dispose();
   }
 
@@ -123,11 +118,6 @@ class BookSearchService {
       // 蜻蜓并进主查询词这一路：它的接口最稳（无签名无登录），回声或酷我
       // 哪边抽风时，用户至少还能搜到东西。
       qtfm.search(head, limit: 8).catchError((_) => const <RemoteBook>[]),
-      // 七八听书：搜索走站方 RSS 本地索引。索引还没下完时这一路先返回空，
-      // 后台继续下；其它四家不受影响。按 queries 全部搜一遍，拼音扩展词
-      // （sxj → 三侠剑）也能命中，不只认主词。
-      for (final q in queries)
-        t78.search(q, limit: 8).catchError((_) => const <RemoteBook>[]),
       // B 站单独一路：它要先过标题/时长过滤，能留下的本来就不多。翻满是串行
       // 请求（一页 50 条），limit 给到 1000 等于把 20 页全扫一遍，整张表会被它
       // 拖到十几秒 —— 所以只翻前 4 页、封顶 2.5s；风控或没搜到都不影响其它源。

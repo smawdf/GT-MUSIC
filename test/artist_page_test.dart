@@ -10,6 +10,7 @@ import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/artist_page.dart';
 import 'package:gt_listen/ui/common.dart';
 import 'package:gt_listen/ui/ios/app_icons.dart';
+import 'package:gt_listen/ui/ios/nav.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _row = MusicSearchRow(
@@ -113,8 +114,9 @@ void main() {
     await tester.pumpWidget(_host(state: state, opened: [], played: []));
     await tester.pump();
 
-    // 顶栏标题与大图上的名字是同一个字：顶栏那份滚过大图才淡入，但两处都在树上。
-    expect(find.text('周杰伦'), findsNWidgets(2));
+    // iOS 26 静止态只保留身份区一处名字；顶栏标题滚过头图后才挂载。
+    expect(find.text('周杰伦'), findsOneWidget);
+    expect(find.byKey(const ValueKey('artist-topbar-title')), findsNothing);
     expect(find.text('Jay Chou / 周董 · 网易云 · 591 首歌曲 · 48 张专辑'), findsOneWidget);
     expect(find.text('专辑'), findsOneWidget);
     expect(find.text('太阳之子'), findsOneWidget);
@@ -437,36 +439,49 @@ void main() {
       expect(find.text('范特西'), findsOneWidget);
     });
 
-    testWidgets('顶栏转实色后收藏键卸掉嵌套 BackdropFilter（返回键保留）', (
+    testWidgets('顶栏三键统一使用 IosGlassPillButton 液态玻璃材质', (
       tester,
     ) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(
         _host(state: AppState(), opened: [], played: []),
       );
       await tester.pump();
       await tester.pump();
 
-      final back = find.byKey(const ValueKey('artist-back'));
-      final favorite = find.byKey(const ValueKey('artist-favorite'));
-      expect(back, findsOneWidget);
-      expect(favorite, findsOneWidget);
-      expect(
-        find.descendant(of: back, matching: find.byType(BackdropFilter)),
-        findsOneWidget,
+      for (final key in <String>['artist-back', 'artist-favorite', 'artist-more']) {
+        final finder = find.byKey(ValueKey(key));
+        expect(finder, findsOneWidget);
+        expect(find.ancestor(
+          of: finder,
+          matching: find.byType(IosGlassPillButton),
+        ), findsOneWidget);
+      }
+    });
+
+    testWidgets('滚过头图后顶栏标题严格水平居中', (tester) async {
+      tester.view.physicalSize = const Size(800, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _host(state: AppState(), opened: [], played: []),
       );
-      // Issue #2：实色顶栏上的收藏 / 更多圆钮不再各自叠一层嵌套模糊
-      // （滚动时每帧多开一次离屏管线）。
-      expect(
-        find.descendant(of: favorite, matching: find.byType(BackdropFilter)),
-        findsNothing,
+      await tester.pump();
+      await tester.pump();
+
+      await tester.drag(
+        find.byType(CustomScrollView),
+        const Offset(0, -700),
       );
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('artist-more')),
-          matching: find.byType(BackdropFilter),
-        ),
-        findsNothing,
-      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final title = find.byKey(const ValueKey('artist-topbar-title'));
+      expect(title, findsOneWidget);
+      final titleCenter = tester.getCenter(title).dx;
+      final pageCenter = tester.getSize(find.byType(MaterialApp)).width / 2;
+      expect((titleCenter - pageCenter).abs(), lessThanOrEqualTo(2.0));
     });
 
     testWidgets('相似艺人用 88×88 圆形 CoverArt 头像', (tester) async {

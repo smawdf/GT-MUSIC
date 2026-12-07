@@ -676,7 +676,6 @@ class SourceAuditService extends ChangeNotifier {
       RemoteBook.kuwo: '酷我专辑',
       RemoteBook.qtfm: '蜻蜓 FM',
       RemoteBook.bili: '哔哩哔哩',
-      RemoteBook.t78: '七八听书',
     };
     if (_cancelRequested) {
       await _finish(report, cancelled: true);

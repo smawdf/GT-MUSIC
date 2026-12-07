@@ -9,19 +9,19 @@ import '../state.dart';
 import 'ios/app_icons.dart';
 import 'ios/kit.dart';
 
-/// 设置 →「音源优先级」。
+/// 设置 →「音源优先级」（音乐扩展音源）。
 ///
+/// 这一页只管在线听歌的扩展音源先后顺序，听书源与自建库都不在这里出现。
 /// 换源顺序是三层叠出来的，这一页只给人动**第一层**（明示），另外两层原样
 /// 摊开当预览，让「这条为什么排在后面」有据可查：
 ///
-/// 1. 明示：社区脚本排在内置链路之前还是之后；脚本之间谁先谁后。
+/// 1. 明示：社区脚本排在内置音乐链路之前还是之后；脚本之间谁先谁后。
 /// 2. 学来的权重：`SourceStat` 的成功率与延迟，每放一次就更新（见
 ///    [SourceRouter.order]）。
 /// 3. 种子：一次都没测过时按装配顺序兜底。
 ///
-/// 刻意不做「把某条链路拖到第一位」：权重层是实测出来的，手拖会在下一次失败
-/// 之后自相矛盾 —— 用户看到它在第一位，实际它一直失败。能表达「我就要这条」
-/// 的手段只有关掉脚本那一个开关，那就够了。
+/// 线上配置没有内置音乐兜底时，「优先使用扩展音源」开关是无意义的，直接隐藏；
+/// 下方预览也只列音乐相关线路（扩展音源 / 内置音乐兜底）。
 class SourcePriorityPage extends StatefulWidget {
   const SourcePriorityPage({
     super.key,
@@ -72,7 +72,17 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
     final dark = iosIsDark(context);
     final tracking = iosTracking(context);
     final muted = MeiloSkin.sub(dark);
-    final order = widget.router.order();
+    // 只有还留着内置音乐兜底时，「扩展音源是否优先」才是一个有意义的问题。
+    final hasMusicBuiltin = widget.router.specs
+        .any((s) => s.id == 'kuwo.music');
+    // 预览只列音乐相关线路：音乐扩展音源 + 内置音乐兜底。听书源与自建库
+    // 跟「听歌先试谁」无关，不能混进这张表误导用户。
+    final musicOrder = widget.router
+        .order()
+        .where(
+          (s) => s.id.startsWith(kLxSpecPrefix) || s.id == 'kuwo.music',
+        )
+        .toList();
     final scripts = widget.state.lxScripts;
     const int preview = 6;
 
@@ -122,10 +132,10 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
         // 「种子是什么种子？」。换成动作本身的说法 —— 手动置顶的优先级，
         // 以及还没实测数据时用的默认顺序。
         if (spec.priority != 0) '手动置顶 ${spec.priority}',
-        '默认顺序 ${spec.seed}',
-        if (measured) '可用性 ${stat.availabilityText}',
+        '默认排第 ${spec.seed} 位',
+        if (measured) '成功率 ${stat.availabilityText}',
         if (measured) '${stat.ok}/${stat.samples} 成功',
-        if (measured && stat.cooling) '冷却中',
+        if (measured && stat.cooling) '暂不可用',
       ];
       return IosListRow(
         title: spec.label,
@@ -142,36 +152,37 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        sectionHeader('先试谁'),
-        IosPlainList(
-          children: <Widget>[
-            Semantics(
-              container: true,
-              toggled: widget.state.scriptsFirst,
-              label: '社区脚本优先',
-              child: MergeSemantics(
-                child: IosListRow(
-                  leading: IosGlyph(AppIcons.tune),
-                  title: '社区脚本优先',
-                  // 副标把「优先」到底改变什么说清楚：开 = 先问社区脚本，
-                  // 关 = 先走内置链路、脚本只在前面的都失败时兜底。
-                  subtitle: widget.state.scriptsFirst
-                      ? '先问社区脚本，取不到再退到内置链路'
-                      : '先走内置链路，社区脚本只在全都失败时兜底',
-                  onTap: () => _setFirst(!widget.state.scriptsFirst),
-                  trailing: ExcludeSemantics(
-                    child: IgnorePointer(
-                      child: IosSwitch(
-                        value: widget.state.scriptsFirst,
-                        onChanged: _setFirst,
+        if (hasMusicBuiltin) ...[
+          sectionHeader('先试谁'),
+          IosPlainList(
+            children: <Widget>[
+              Semantics(
+                container: true,
+                toggled: widget.state.scriptsFirst,
+                label: '优先使用扩展音源',
+                child: MergeSemantics(
+                  child: IosListRow(
+                    leading: IosGlyph(AppIcons.tune),
+                    title: '优先使用扩展音源',
+                    // 副标把「优先」到底改变什么说清楚。
+                    subtitle: widget.state.scriptsFirst
+                        ? '开启后先通过扩展音源播放，失败后再切回内置线路'
+                        : '关闭后先使用内置线路播放，失败后再用扩展音源补救',
+                    onTap: () => _setFirst(!widget.state.scriptsFirst),
+                    trailing: ExcludeSemantics(
+                      child: IgnorePointer(
+                        child: IosSwitch(
+                          value: widget.state.scriptsFirst,
+                          onChanged: _setFirst,
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ],
-        ),
+            ],
+          ),
+        ],
         if (widget.router.manualOrder.isNotEmpty) ...[
           sectionHeader('体检排序'),
           IosPlainList(
@@ -180,7 +191,7 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
                 leading: IosGlyph(AppIcons.speed),
                 title: '按体检结果排序已启用',
                 subtitle:
-                    '已按最近一次体检的可用性为 ${widget.router.manualOrder.length} 条音源线路排序。',
+                    '已按最近一次检测的成功率为 ${widget.router.manualOrder.length} 条音源线路排序。',
                 trailing: IosRowAction(
                   label: '还原',
                   color: MeiloSkin.destructive(dark),
@@ -196,23 +207,36 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
           const SizedBox(height: MeiloSkin.gapTight),
         ],
         const SizedBox(height: MeiloSkin.gapTight),
-        sectionHeader('脚本顺序'),
+        sectionHeader('扩展音源顺序'),
+        IosFooterText('按下面的箭头调整音乐扩展音源的尝试顺序，越靠前越先试。'),
         IosPlainList(
           children: <Widget>[
             if (scripts.isEmpty)
-              const IosListRow(title: '还没有导入脚本', enabled: false),
+              const IosListRow(
+                title: '还没有导入音乐扩展音源',
+                subtitle: '去「扩展音源」导入或启用后即可排序',
+                enabled: false,
+              ),
             for (var i = 0; i < scripts.length; i++) scriptRow(i),
           ],
         ),
         const SizedBox(height: MeiloSkin.gapTight),
-        sectionHeader(
-          '此刻的前 ${order.length > preview ? preview : order.length} 条链路',
-        ),
-        IosPlainList(
-          children: <Widget>[
-            for (final spec in order.take(preview)) chainRow(spec),
-          ],
-        ),
+        if (musicOrder.isEmpty)
+          IosEmpty(
+            icon: AppIcons.hub,
+            title: '暂无已启用的音乐音源',
+            message: '去「扩展音源」导入或启用，之后这里会显示实际尝试顺序。',
+          )
+        else ...[
+          sectionHeader(
+            '当前生效顺序 · 此刻最先尝试 ${musicOrder.length > preview ? preview : musicOrder.length} 条',
+          ),
+          IosPlainList(
+            children: <Widget>[
+              for (final spec in musicOrder.take(preview)) chainRow(spec),
+            ],
+          ),
+        ],
       ],
     );
   }

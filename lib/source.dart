@@ -12,7 +12,6 @@ import 'music_platform.dart';
 import 'music_quality.dart';
 import 'qtfm_catalog.dart';
 import 'source_rules.dart';
-import 't78_catalog.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────────
 /// 音源调度：**权重 = 可用性**（实测，不写死）。
@@ -598,7 +597,6 @@ class SourceRouter {
     _mekui = MekuiEndpoints(c);
     _qtfm = QtfmCatalog(c);
     _bili = BiliEndpoints(c);
-    _t78 = T78Catalog(c);
     // 酷我的链路只认纯数字 rid。库里的回声标识是 `bookId:movieId`，
     // 一旦喂给酷我，anti 口会 200 返回一张 181521 字节的人声提示片
     // （实测 rid=331:1 → 181521B），播放器又把它当成功加载 —— 这就是
@@ -612,13 +610,10 @@ class SourceRouter {
     // 与上面的裸数字严格分开：评书口拿音乐 id 会回人声提示片，音乐口拿
     // 书号也只会 404 —— 互相串味比「少一条链路」糟得多。
     bool kwMusicRid(String rid) => rid.startsWith(kKuwoMusicPrefix);
-    // 七八听书的 rid 是 t78:<bookId>:<page>:<ep>，必须带前缀，
-    // 否则会被回声的 `bookId:movieId` 宽口径抢走。
-    bool t78Rid(String rid) => T78Catalog.accepts(rid);
     // 实测（rid 38545692 · 2026-10-20）：br=128kmp3 / 320kmp3 / 128kaac / flac
     // 四档拿到的是**同一份 24.0MB audio/mpeg**，酷我对评书只放一种母带，
-    // 码率参数被忽略。所以这几条不算「不同音质」，只算四条独立签名出口：
-    // 某条签名的直链失效时换一条能立刻重取 —— 冗余价值在这里，不在音质。
+    // 码率参数被忽略。ant aac 口也回同一份 mp3 —— 这些重复链路已从调度里摘掉，
+    // 只留 car / anti.mp3 / mobile 三条真正独立的入口。
     final baseSpecs =
         customSpecs ??
         <SourceSpec>[
@@ -627,7 +622,7 @@ class SourceRouter {
           SourceSpec(
             id: 'mekui.signed',
             platform: '回声听书',
-            name: '签名口',
+            name: '主线路',
             desc: 'm.mekui.com · mp3.aikeu.com 母带',
             seed: 200,
             trustedMaster: true,
@@ -638,7 +633,7 @@ class SourceRouter {
           SourceSpec(
             id: 'mekui.mirror',
             platform: '回声听书',
-            name: '书音镜像',
+            name: '备用镜像',
             desc: 'm.shuyinfm.com · 同后端备域名',
             seed: 180,
             trustedMaster: true,
@@ -655,7 +650,7 @@ class SourceRouter {
           SourceSpec(
             id: 'qtfm.m4a',
             platform: '蜻蜓FM',
-            name: '官方口',
+            name: '官方线路',
             desc: 'webapi.qtfm.cn · 302 到 vohwod-sign 的 m4a',
             seed: 120,
             accepts: QtfmCatalog.accepts,
@@ -668,7 +663,7 @@ class SourceRouter {
           SourceSpec(
             id: 'bili.playurl',
             platform: '哔哩哔哩',
-            name: 'DASH 音轨',
+            name: '音频线路',
             desc: 'api.bilibili.com · WBI 签名 playurl',
             seed: 90,
             accepts: BiliEndpoints.accepts,
@@ -678,84 +673,34 @@ class SourceRouter {
             trustedMaster: true,
             fetch: _bili.resolveUrl,
           ),
-          // 七八听书：播放页 HTML 里直接给 xmcdn 的 m4a，无签名、无防盗链。
-          // 48K AAC，种子压得比蜻蜓低；只认 t78: 前缀，不抢别的书。
-          SourceSpec(
-            id: 't78.play',
-            platform: '七八听书',
-            name: '播放页',
-            desc: 'ting78.com · 播放页明文 m4a（48K AAC）',
-            seed: 30,
-            accepts: t78Rid,
-            // 播放页给的是整段 m4a，不是试听片；省掉每回一次 16KB 探测，
-            // 后台预取也少一次请求。
-            trustedMaster: true,
-            fetch: _t78.resolveUrl,
-            // m4a 是无过期参数的 CDN 直链，给长一点的缓存窗口。
-            lifetime: const Duration(hours: 12),
-          ),
+          // 酷我畅听只保留三条实测独立的入口；车机 320k/aac/flac 是同一份
+          // 母带，anti.aac 与 anti.mp3 是同一地址，都已从调度里摘掉。
           SourceSpec(
             id: 'kuwo.car',
             platform: '酷我畅听',
-            name: '车机签名',
+            name: '主线路',
             desc: 'mobi.kuwo.cn · 128k 母带签名口',
             seed: 100,
             accepts: kuwoRid,
             fetch: _kuwo.carSign,
           ),
           SourceSpec(
-            id: 'kuwo.car.320',
-            platform: '酷我畅听',
-            name: '车机·320k',
-            desc: 'mobi.kuwo.cn · 320k 请求（同母带）',
-            seed: 35,
-            accepts: kuwoRid,
-            fetch: (rid) => _kuwo.carSign(rid, br: '320kmp3'),
-          ),
-          SourceSpec(
             id: 'kuwo.anti.mp3',
             platform: '酷我畅听',
-            name: 'anti·mp3',
+            name: '应急线路',
             desc: 'antiserver.kuwo.cn · 防盗链直链',
             seed: 80,
             accepts: kuwoRid,
             fetch: (rid) => _kuwo.anti(rid, 'mp3'),
           ),
           SourceSpec(
-            id: 'kuwo.anti.aac',
-            platform: '酷我畅听',
-            name: 'anti·aac',
-            desc: 'antiserver.kuwo.cn · aac 极速口',
-            seed: 60,
-            accepts: kuwoRid,
-            fetch: (rid) => _kuwo.anti(rid, 'aac'),
-          ),
-          SourceSpec(
-            id: 'kuwo.car.aac',
-            platform: '酷我畅听',
-            name: '车机·aac',
-            desc: 'mobi.kuwo.cn · aac 请求（同母带）',
-            seed: 25,
-            accepts: kuwoRid,
-            fetch: (rid) => _kuwo.carSign(rid, br: '128kaac'),
-          ),
-          SourceSpec(
             id: 'kuwo.mobile',
             platform: '酷我畅听',
-            name: '移动端备用',
+            name: '备用线路',
             desc: 'mobi.kuwo.cn · kwplayer 通用口',
             seed: 40,
             accepts: kuwoRid,
             fetch: _kuwo.mobileAlt,
-          ),
-          SourceSpec(
-            id: 'kuwo.car.flac',
-            platform: '酷我畅听',
-            name: '车机·无损',
-            desc: 'mobi.kuwo.cn · flac 请求（同母带）',
-            seed: 15,
-            accepts: kuwoRid,
-            fetch: (rid) => _kuwo.carSign(rid, br: 'flac'),
           ),
           // 酷我「音乐」自己的链路。音乐库跟评书不一样：320k 与无损是真有
           // 区别的（评书那边 br 被忽略，四档回同一份母带），所以按档位挂
@@ -796,7 +741,7 @@ class SourceRouter {
 
   /// 酷我音乐链路的带档位取链：`ladderFor(kuwo, …)` 从高到低试 br。
   ///
-  /// 与听书那七条的区别：那七条是「同一份母带的四个签名出口」，档位无意义；
+  /// 与听书那三条的区别：那三条是「同一份母带的不同签名出口」，档位无意义；
   /// 这里档位是用户偏好，退档顺序必须按 [MusicQuality.ladderFor] 走，不能自己
   /// 决定先给 128K。
   Future<SourceLink> _kwMusicLink(
@@ -868,7 +813,6 @@ class SourceRouter {
   late final MekuiEndpoints _mekui;
   late final QtfmCatalog _qtfm;
   late final BiliEndpoints _bili;
-  late final T78Catalog _t78;
 
   final _stats = <String, SourceStat>{};
   final _cache = <String, _Cached>{};

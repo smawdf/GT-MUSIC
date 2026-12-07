@@ -264,7 +264,7 @@ void main() {
     testWidgets('最新在上、分类胶囊、原文可展开、可清空', (tester) async {
       useTallSurface(tester);
       final state = AppState();
-      state.logEvent('起播 网易云·社区脚本 · 晴天 (无损)');
+      state.logEvent('起播 网易云·扩展音源 · 晴天 (无损)');
       state.logEvent('僵死重建（第 1 次）续听 93s');
 
       await tester.pumpWidget(host(state));
@@ -279,21 +279,21 @@ void main() {
       expect(find.text('清空'), findsOneWidget);
 
       // 通俗说明与分类胶囊都在。
-      expect(find.text('播放器无响应，已自动重启并从 01:33 续播'), findsOneWidget);
-      expect(find.text('从 网易云·社区脚本 开始播放 晴天 (无损)'), findsOneWidget);
-      expect(find.text('自愈'), findsOneWidget);
+      expect(find.text('播放器卡顿，已自动恢复并从 01:33 继续播放'), findsOneWidget);
+      expect(find.text('开始播放 晴天（无损）（来源：网易云·扩展音源）'), findsOneWidget);
+      expect(find.text('恢复'), findsOneWidget);
       expect(find.text('播放'), findsOneWidget);
 
       // 最新一条排在最上：自愈那行在播放那行之上。
-      final healedY = tester.getTopLeft(find.text('自愈')).dy;
+      final healedY = tester.getTopLeft(find.text('恢复')).dy;
       final playbackY = tester.getTopLeft(find.text('播放')).dy;
       expect(healedY, lessThan(playbackY));
 
       // 展开原文能看到技术细节。
-      await tester.tap(find.text('原文').first);
+      await tester.tap(find.text('技术详情').first);
       await tester.pumpAndSettle();
       expect(find.text('僵死重建（第 1 次）续听 93s'), findsOneWidget);
-      expect(find.text('收起原文'), findsOneWidget);
+      expect(find.text('收起详情'), findsOneWidget);
 
       // 清空：内存与弹层同时回到空态。
       await tester.tap(find.text('清空'));

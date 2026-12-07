@@ -3,9 +3,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/app_mode.dart';
 import 'package:gt_listen/audio_cache.dart';
 import 'package:gt_listen/core/theme_controller.dart';
+import 'package:gt_listen/lx_script.dart';
 import 'package:gt_listen/models.dart';
 import 'package:gt_listen/player.dart';
 import 'package:gt_listen/preload.dart';
+import 'package:gt_listen/source.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/settings.dart';
 import 'package:gt_listen/ui/appearance.dart';
@@ -436,8 +438,8 @@ void main() {
 
     for (final pair in <(String, String)>[
       ('连接自建库', '自建库'),
-      ('音源链路', '音源链路'),
-      ('社区音源脚本', '社区音源脚本'),
+      ('听书播放线路', '听书源'),
+      ('扩展音源', '扩展音源'),
       ('音源优先级', '音源优先级'),
     ]) {
       final row = find.text(pair.$1);
@@ -461,6 +463,50 @@ void main() {
     expect(find.text('下载与缓存'), findsOneWidget);
     expect(deep.first, isTrue);
     expect(deep.last, isFalse);
+  });
+
+  testWidgets('无内置音乐兜底时音源优先级行尾不显示内置线路优先', (tester) async {
+    final state = AppState();
+    state.lxScripts = const <LxScript>[
+      LxScript(id: 'wy', name: '扩展音源', raw: 'globalThis.lx = {};', enabled: true),
+    ];
+    final player = PlayerService(
+      state,
+      sources: SourceRouter(
+        customSpecs: const <SourceSpec>[],
+        extraSpecs: <SourceSpec>[
+          SourceSpec(
+            id: '${kLxSpecPrefix}wy',
+            platform: '测试',
+            name: '扩展音源',
+            desc: '',
+            seed: 1,
+            fetch: (rid) async => 'http://test/$rid',
+          ),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SettingsView(
+            state: state,
+            palette: CoverPalette.fallback,
+            player: player,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tapRootEntry(tester, '音源与媒体库');
+
+    expect(find.text('音乐音源'), findsOneWidget);
+    expect(find.text('听书源'), findsOneWidget);
+    expect(find.text('自建媒体库'), findsOneWidget);
+    expect(find.text('可用性检测'), findsOneWidget);
+    expect(find.text('内置线路优先'), findsNothing);
+    expect(find.text('1 个已启用'), findsOneWidget);
   });
 
   group('Shell 与 _TabTree 覆盖优化测试', () {

@@ -701,6 +701,56 @@ void main() {
     });
   });
 
+  group('6b. 音源与媒体库四组分离', () {
+    testWidgets('音乐音源 / 听书源 / 自建媒体库 / 可用性检测各自成组', (tester) async {
+      final state = AppState();
+      final player = PlayerService(state);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SettingsView(
+              state: state,
+              palette: CoverPalette.fallback,
+              player: player,
+              themeController: ThemeController(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.dragUntilVisible(
+        find.text('音源与媒体库').last,
+        find.byType(CustomScrollView),
+        const Offset(0, -160),
+      );
+      await tester.tap(find.text('音源与媒体库').last);
+      await tester.pumpAndSettle();
+
+      for (final section in <String>[
+        '音乐音源',
+        '听书源',
+        '自建媒体库',
+        '可用性检测',
+      ]) {
+        expect(find.text(section), findsOneWidget, reason: section);
+      }
+      expect(find.text('扩展音源'), findsOneWidget);
+      expect(find.text('智能换源'), findsOneWidget);
+      expect(find.text('音源优先级'), findsOneWidget);
+      expect(find.text('听书播放线路'), findsOneWidget);
+      expect(find.text('音源检测'), findsOneWidget);
+      expect(
+        find.text('歌曲播不了时自动切换其他音源或平台'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('检测音乐音源与听书源是否可用'),
+        findsOneWidget,
+      );
+    });
+  });
+
   group('7. account_page.dart', () {
     Future<String> fakeGet(Uri uri, Map<String, String> headers) async => '{}';
     Future<List<String>> noCookies(

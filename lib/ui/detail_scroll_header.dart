@@ -1,9 +1,9 @@
 /// 详情页（专辑 / 歌单 / 自建歌单）共用的滚动折叠顶栏。
 ///
-/// 三张页面都是同一套 Apple Music 形态：顶栏平时只飘几颗玻璃圆，正文滚到
+/// 详情页共享 Apple Music 形态：顶栏平时只飘几颗玻璃圆，正文滚到
 /// 180dp 之后底衬渐显、260dp 之后标题完全落位；向下拽 surplus 时封面从底部
-/// 微微放大。数学抽成纯函数，组件只负责把值画出来，测试可以脱离 Widget 树
-/// 直接验算。
+/// 微微放大。折叠标题放在按钮下层用 Stack 真居中，不随两侧按钮数量偏移。
+/// 数学抽成纯函数，组件只负责把值画出来，测试可以脱离 Widget 树直接验算。
 library;
 
 import 'package:flutter/foundation.dart';
@@ -77,7 +77,7 @@ class DetailScrollTopBar extends StatelessWidget {
   final TintFace tintFace;
   final Widget leading;
 
-  /// 右侧按钮组；为空时放一枚 42dp 占位，让标题严格居中。
+  /// 右侧按钮组；标题在独立层居中，不受这里按钮数量影响。
   final List<Widget> trailing;
 
   final double collapseStart;
@@ -126,38 +126,62 @@ class DetailScrollTopBar extends StatelessWidget {
               8,
             ),
             child: SizedBox(
-              height: 42,
-              child: Row(
+              height: 44,
+              child: Stack(
+                alignment: Alignment.center,
                 children: <Widget>[
-                  leading,
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: mounted && title.isNotEmpty
-                        ? Opacity(
-                            opacity: p.clamp(0.0, 1.0).toDouble(),
-                            child: Transform.scale(
-                              scale: reduced ? 1.0 : (0.92 + 0.08 * p),
-                              child: Text(
-                                title,
-                                key: titleKey,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.center,
-                                style: MeiloType.style(
-                                  size: 16,
-                                  lineHeight: 20,
-                                  weight: FontWeight.w600,
-                                  color: Colors.white,
-                                  tracking: iosTracking(context),
+                  // 标题在按钮下层，锚定整条顶栏的几何中心：外层 Center 居中，
+                  // 内层用对称的 maxWidth 留出避让空间，因此右侧一颗或两颗
+                  // 按钮都不会让标题偏移，也不会与按钮重叠。
+                  Positioned.fill(
+                    child: Center(
+                      child: mounted && title.isNotEmpty
+                          ? Opacity(
+                              opacity: p.clamp(0.0, 1.0).toDouble(),
+                              child: Transform.scale(
+                                scale: reduced ? 1.0 : (0.92 + 0.08 * p),
+                                child: LayoutBuilder(
+                                  builder: (context, boxConstraints) {
+                                    // 右侧最多两颗 42dp 按钮 + 8dp 间距 = 92dp；
+                                    // 左右各预留 92dp，标题居中且不与按钮重叠。
+                                    const reservedEachSide = 92.0;
+                                    return ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxWidth: (boxConstraints.maxWidth -
+                                                2 * reservedEachSide)
+                                            .clamp(0.0, double.infinity)
+                                            .toDouble(),
+                                      ),
+                                      child: Text(
+                                        title,
+                                        key: titleKey,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        textAlign: TextAlign.center,
+                                        style: MeiloType.style(
+                                          size: 16,
+                                          lineHeight: 20,
+                                          weight: FontWeight.w600,
+                                          color: Colors.white,
+                                          tracking: iosTracking(context),
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 ),
                               ),
-                            ),
-                          )
-                        : const SizedBox.shrink(),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
                   ),
-                  const SizedBox(width: 8),
-                  if (trailing.isNotEmpty) ...trailing,
-                  if (trailing.isEmpty) const SizedBox(width: 42),
+                  Row(
+                    children: <Widget>[
+                      leading,
+                      const Spacer(),
+                      if (trailing.isNotEmpty) ...trailing,
+                      if (trailing.isEmpty) const SizedBox(width: 42),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -192,8 +216,9 @@ class DetailScrollTopBar extends StatelessWidget {
 /// Apple Music 详情页共享的双等宽「▶ 播放」「🔀 随机播放」胶囊操作栏。
 ///
 /// 骨架屏 [DetailLoadingSkeleton] 用的是同一组水平内距 / 12dp 间距 / 46dp 高 /
-/// radiusHero 圆角的两块占位，所以数据到了直接换树，不会从「双宽胶囊」跳成
-/// 「三枚圆钮」。两枚按钮各自 [Expanded]，按下走 [Pressable] 的 0.97 微缩反馈。
+/// 全圆角胶囊的两块占位，所以数据到了直接换树，不会从「双宽胶囊」跳成
+/// 「三枚圆钮」。表面是柔光顶缘渐变的半透液态玻璃；两枚按钮各自 [Expanded]，
+/// 按下走 [Pressable] 的 0.97 微缩反馈。
 class DetailPlayShuffleBar extends StatelessWidget {
   const DetailPlayShuffleBar({
     super.key,
@@ -258,7 +283,6 @@ class DetailPlayShuffleBar extends StatelessWidget {
       button: true,
       label: label,
       child: Pressable(
-        key: key,
         onTap: onTap == null
             ? null
             : () {
@@ -275,39 +299,53 @@ class DetailPlayShuffleBar extends StatelessWidget {
             ),
             curve: pressed ? Curves.easeOutCubic : Motion.springSettle,
             child: Container(
-            height: height,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: pressed ? 0.28 : 0.18),
-              borderRadius: BorderRadius.circular(MeiloSkin.radiusHero),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                Icon(
-                  icon,
-                  size: 18,
-                  color: live
-                      ? Colors.white
-                      : Colors.white.withValues(alpha: 0.45),
+              height: height,
+              constraints: const BoxConstraints(maxHeight: height),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: <Color>[
+                    Colors.white.withValues(alpha: pressed ? 0.30 : 0.22),
+                    Colors.white.withValues(alpha: pressed ? 0.22 : 0.14),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: MeiloType.style(
-                    size: 15,
-                    weight: FontWeight.w600,
-                    tracking: tracking,
+                borderRadius: BorderRadius.circular(height / 2),
+                border: Border.all(
+                  width: 0.5,
+                  color: Colors.white.withValues(alpha: 0.22),
+                ),
+              ),
+              child: KeyedSubtree(
+                key: key,
+                child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  Icon(
+                    icon,
+                    size: 18,
                     color: live
                         ? Colors.white
                         : Colors.white.withValues(alpha: 0.45),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: MeiloType.style(
+                      size: 15,
+                      weight: FontWeight.w600,
+                      tracking: tracking,
+                      color: live
+                          ? Colors.white
+                          : Colors.white.withValues(alpha: 0.45),
+                    ),
+                  ),
+                ],
+              ),
+              ),
             ),
-          ),
           );
         },
       ),

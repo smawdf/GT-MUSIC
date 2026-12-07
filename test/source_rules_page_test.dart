@@ -48,8 +48,20 @@ void main() {
     // 规则来的那条链路要能被一眼认出来。
     expect(find.text('规则'), findsOneWidget);
     expect(find.text('回声-r1'), findsOneWidget);
-    // 所有链路（写死 + 规则）都在清单里。
-    expect(find.text('链路（共 ${router.specs.length} 条）'), findsOneWidget);
+    // 所有听书链路（写死 + 规则）都在清单里，音乐 / 自建库链路不混入。
+    final listenCount = router.specs
+        .where(
+          (s) =>
+              !s.id.startsWith(kLxSpecPrefix) &&
+              s.id != 'subsonic' &&
+              s.id != 'kuwo.music',
+        )
+        .length;
+    expect(find.text('听书线路（共 $listenCount 条）'), findsOneWidget);
+    expect(
+      find.textContaining('用于有声书与评书播放'),
+      findsNWidgets(2),
+    );
   });
 
   testWidgets('没有规则源时整张「规则源」卡收起，只留链路清单', (tester) async {
@@ -64,7 +76,7 @@ void main() {
     expect(find.text('未声明（远程规则一律不采用）'), findsNothing);
     expect(find.text('v0'), findsNothing);
     expect(find.text('规则'), findsNothing);
-    expect(find.textContaining('链路（共 '), findsOneWidget);
+    expect(find.textContaining('听书线路（共 '), findsOneWidget);
   });
 
   testWidgets('装载告警照实显示（远程投毒/写错字段都会落在这里）', (tester) async {
@@ -94,12 +106,14 @@ void main() {
       SourceRulesPage(router: router, rules: SourceRuleSet.empty),
     );
 
-    expect(find.text('链路（共 0 条）'), findsOneWidget);
+    expect(find.text('听书线路（共 0 条）'), findsOneWidget);
+    expect(find.text('暂无可用听书线路'), findsOneWidget);
   });
 
   testWidgets('体检判死的链路不再摆出来，清单注明隐藏条数', (tester) async {
     final router = SourceRouter();
-    final dead = router.specs.first;
+    // 内置音乐兜底即便被判死也只影响音乐页；听书清单里不能出现它。
+    final dead = router.specs.firstWhere((s) => s.id == 'kuwo.music');
     await pumpPage(
       tester,
       SourceRulesPage(
@@ -109,9 +123,34 @@ void main() {
       ),
     );
 
+    // 被判死的是内置音乐兜底：听书页完全看不到它，且隐藏数仍为 0。
     expect(find.text(dead.name), findsNothing);
+    final listenCount = router.specs.where(
+      (s) =>
+          !s.id.startsWith(kLxSpecPrefix) &&
+          s.id != 'subsonic' &&
+          s.id != 'kuwo.music',
+    ).length;
+    expect(find.text('听书线路（共 $listenCount 条）'), findsOneWidget);
+    expect(find.textContaining('已隐藏'), findsNothing);
+
+    // 换一条真正的听书线路被判死：清单照实隐藏并注明条数。
+    // 挑名字唯一的链路（「备用镜像」），避免和酷我畅听的「主线路」重名干扰断言。
+    final listenDead = router.specs.firstWhere(
+      (s) => s.id == 'mekui.mirror',
+    );
+    await pumpPage(
+      tester,
+      SourceRulesPage(
+        key: const ValueKey('listen-dead'),
+        router: router,
+        rules: SourceRuleSet.empty,
+        deadSourceIds: <String>{listenDead.id},
+      ),
+    );
+    expect(find.text(listenDead.name), findsNothing);
     expect(
-      find.text('链路（共 ${router.specs.length - 1} 条 · 已隐藏 1 条从未成功）'),
+      find.text('听书线路（共 ${listenCount - 1} 条 · 已隐藏 1 条从未成功）'),
       findsOneWidget,
     );
     expect(find.textContaining('已隐藏 1 条试过多次'), findsOneWidget);

@@ -6,7 +6,6 @@ import 'models.dart';
 import 'qtfm_catalog.dart';
 import 'query.dart';
 import 'remote_catalog.dart';
-import 't78_catalog.dart';
 
 // ── 跨源兜底（换源试试）────────────────────────────────────────────────────
 //
@@ -35,7 +34,7 @@ const int kFailoverDurationToleranceSeconds = 20;
 
 /// 一轮搜索的请求预算与总时限。
 ///
-/// 一次「路径」= 一次搜索 + 一次集表，按 2 次请求记。五家全问正好 10 次；
+/// 一次「路径」= 一次搜索 + 一次集表，按 2 次请求记。四家全问正好 8 次；
 /// 装不下的一路直接不发起 —— 用户点这个按钮时心里等的是一两秒，不是十秒。
 const int kFailoverMaxRequests = 10;
 const Duration kFailoverBudget = Duration(seconds: 10);
@@ -46,7 +45,6 @@ const List<String> kFailoverPlatformOrder = [
   'echo',
   'kwts',
   'qtfm',
-  't78',
   'bili',
 ];
 
@@ -458,12 +456,11 @@ class FailoverService {
   }
 }
 
-/// 线上用的五条链路。顺序即 [kFailoverPlatformOrder]。
+/// 线上用的四条链路。顺序即 [kFailoverPlatformOrder]。
 List<FailoverPath> livePaths() {
   final echo = RemoteCatalog(HttpClient());
   final kuwo = KuwoCatalog(HttpClient());
   final qtfm = QtfmCatalog(HttpClient());
-  final t78 = T78Catalog(HttpClient());
   final bili = BiliCatalog(HttpClient());
   return [
     FailoverPath(
@@ -485,12 +482,6 @@ List<FailoverPath> livePaths() {
       label: '蜻蜓',
       search: (t, e, i) => _qtfmSearch(qtfm, t, e, i),
       dispose: qtfm.dispose,
-    ),
-    FailoverPath(
-      platform: RemoteBook.t78,
-      label: '七八听书',
-      search: (t, e, i) => _t78Search(t78, t, e, i),
-      dispose: t78.dispose,
     ),
     FailoverPath(
       platform: RemoteBook.bili,
@@ -553,25 +544,6 @@ Future<List<FailoverCandidate>> _qtfmSearch(
     audio,
     platform: RemoteBook.qtfm,
     label: '蜻蜓',
-    shownIndex: shownIndex,
-    episodeTitle: episodeTitle,
-  );
-}
-
-Future<List<FailoverCandidate>> _t78Search(
-  T78Catalog catalog,
-  String bookTitle,
-  String episodeTitle,
-  int shownIndex,
-) async {
-  final hits = await catalog.search(bookTitle, limit: 5);
-  final book = pickRemoteBook(hits, bookTitle);
-  if (book == null) return const [];
-  final audio = await catalog.loadBook(book);
-  return episodeCandidates(
-    audio,
-    platform: RemoteBook.t78,
-    label: '七八听书',
     shownIndex: shownIndex,
     episodeTitle: episodeTitle,
   );

@@ -268,15 +268,15 @@ void main() {
     await tester.pumpWidget(auditHost(state, svc));
     await tester.pumpAndSettle();
 
-    expect(find.text('清理失效公益源'), findsOneWidget);
+    expect(find.text('清理失效音源'), findsOneWidget);
     await tester.tap(find.text('清理'));
     await tester.pumpAndSettle();
 
     // 先弹确认表，脚本还在。
-    expect(find.textContaining('条托管死链？'), findsOneWidget);
+    expect(find.textContaining('个失效音源？'), findsOneWidget);
     expect(state.lxScripts.length, 1);
 
-    await tester.tap(find.text('清理死链'));
+    await tester.tap(find.text('清理失效音源').last);
     await tester.pumpAndSettle();
     expect(state.lxScripts, isEmpty);
     expect(find.byType(SnackBar), findsNothing);
@@ -302,16 +302,16 @@ void main() {
     ),
   );
 
-  testWidgets('点「社区脚本优先」文字即可切换', (tester) async {
+  testWidgets('点「优先使用扩展音源」文字即可切换', (tester) async {
     final state = AppState();
     final router = SourceRouter(
       customSpecs: const <SourceSpec>[],
-      extraSpecs: <SourceSpec>[spec('builtin')],
+      extraSpecs: <SourceSpec>[spec('kuwo.music')],
     );
     await tester.pumpWidget(prioHost(state, router));
     expect(state.scriptsFirst, isTrue);
 
-    await tester.tap(find.text('社区脚本优先'));
+    await tester.tap(find.text('优先使用扩展音源'));
     await tester.pumpAndSettle();
     expect(state.scriptsFirst, isFalse);
     expect(router.scriptsFirst, isFalse);
@@ -321,12 +321,12 @@ void main() {
     final state = AppState();
     final router = SourceRouter(customSpecs: const <SourceSpec>[]);
     await tester.pumpWidget(prioHost(state, router));
-    expect(find.text('还没有导入脚本'), findsOneWidget);
+    expect(find.text('还没有导入音乐扩展音源'), findsOneWidget);
 
     state.markLxScripts(<LxScript>[LxScript.parse(_rawA)!]);
     await tester.pumpAndSettle();
 
-    expect(find.text('还没有导入脚本'), findsNothing);
+    expect(find.text('还没有导入音乐扩展音源'), findsNothing);
     expect(find.text('1. 甲源'), findsOneWidget);
   });
 

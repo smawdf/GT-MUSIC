@@ -326,6 +326,67 @@ void main() {
       expect(padding.padding, const EdgeInsets.fromLTRB(16, 55, 16, 8));
       expect(key, isNotNull);
     });
+
+    testWidgets('右侧一颗或两颗按钮时，折叠标题始终严格水平居中', (tester) async {
+      Widget barWithTrailing(List<Widget> trailing) => MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: DetailScrollTopBar(
+              scrollOffset: offset,
+              topInset: 0,
+              title: '测试标题',
+              titleKey: const ValueKey('center-title'),
+              tintFace: const TintFace(Color(0xFF336699)),
+              leading: const SizedBox(width: 42, height: 42),
+              trailing: trailing,
+            ),
+          ),
+        ),
+      );
+
+      for (final trailing in <List<Widget>>[
+        const <Widget>[SizedBox(width: 42, height: 42)],
+        const <Widget>[
+          SizedBox(width: 42, height: 42),
+          SizedBox(width: 8),
+          SizedBox(width: 42, height: 42),
+        ],
+      ]) {
+        offset.value = 300;
+        await tester.pumpWidget(barWithTrailing(trailing));
+        final center = tester.getCenter(find.byKey(const ValueKey('center-title'))).dx;
+        final barWidth = tester.getSize(find.byType(MaterialApp)).width;
+        expect((center - barWidth / 2).abs(), lessThanOrEqualTo(2.0));
+      }
+    });
+
+    testWidgets('DetailPlayShuffleBar 是全圆角液态玻璃胶囊', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Directionality(
+          textDirection: TextDirection.ltr,
+          child: DetailPlayShuffleBar(
+            onPlay: () {},
+            onShuffle: () {},
+            playKey: const ValueKey('glass-play'),
+          ),
+        ),
+      ));
+
+      final playContainer = tester.widget<Container>(
+        find.ancestor(
+          of: find.byKey(const ValueKey('glass-play')),
+          matching: find.byWidgetPredicate(
+            (w) => w is Container && w.constraints?.maxHeight == 46,
+          ),
+        ),
+      );
+      final deco = playContainer.decoration! as BoxDecoration;
+      expect(deco.borderRadius, BorderRadius.circular(23));
+      expect(deco.gradient, isA<LinearGradient>());
+      expect((deco.border! as Border).top.width, 0.5);
+    });
   });
 }
 

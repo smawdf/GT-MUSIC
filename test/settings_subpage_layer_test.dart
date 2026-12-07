@@ -93,8 +93,8 @@ void main() {
       );
     }
 
-    // 三级页同样带背板：从当前「音源与媒体库」页进入「音源链路」深层页。
-    await tester.tap(find.text('音源链路'));
+    // 三级页同样带背板：从当前「音源与媒体库」页进入「听书源」深层页。
+    await tester.tap(find.text('听书播放线路'));
     await tester.pumpAndSettle();
     final deepCanvas = find.byKey(
       const ValueKey<String>('ios-subpage-canvas-settings-deep-src'),

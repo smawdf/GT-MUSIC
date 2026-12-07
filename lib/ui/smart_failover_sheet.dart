@@ -135,7 +135,7 @@ class SmartFailoverSheet extends StatelessWidget {
                 ),
                 _switchRow(
                   key: 'smart-cross-script',
-                  title: '跨脚本尝试',
+                  title: '自动切换其他音源',
                   subtitle: '当前音源失败后，依次尝试其他已启用的备用音源',
                   value: cfg.crossScript,
                   onChanged: (v) => save(cfg.copyWith(crossScript: v)),
@@ -204,7 +204,7 @@ class SmartFailoverSheet extends StatelessWidget {
                 ),
                 _switchRow(
                   key: 'smart-notify-script',
-                  title: '跨脚本换源通知',
+                  title: '切换音源时提醒我',
                   subtitle: '切换到下一个音源脚本时显示顶部轻提示',
                   value: cfg.notifyCrossScript,
                   onChanged: (v) => save(cfg.copyWith(notifyCrossScript: v)),
@@ -229,7 +229,7 @@ class SmartFailoverSheet extends StatelessWidget {
                 ])
                   _bindingRow(context, p, cfg, refs, active, save),
               ]),
-              IosSectionHeader('跨脚本顺序'),
+              IosSectionHeader('扩展音源切换顺序'),
               IosFooterText(
                 '停用的音源不会参与智能换源；已有的平台指定会保留，重新启用后自动恢复。',
               ),
@@ -238,7 +238,7 @@ class SmartFailoverSheet extends StatelessWidget {
                 const Padding(
                   padding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                   child: Text(
-                    '还没有导入任何音源脚本。到「设置 → 音源 → 社区音源脚本」导入后再回来。',
+                    '还没有添加扩展音源。请先到「设置 → 音源 → 扩展音源」导入后再设置。',
                     style: TextStyle(height: 1.45),
                   ),
                 )

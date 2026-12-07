@@ -39,6 +39,7 @@ import '../lx_source.dart';
 import '../music_platform.dart';
 import '../music_quality.dart';
 import '../player.dart';
+import '../source.dart';
 import '../source_audit.dart';
 import '../source_rules.dart';
 import '../state.dart';
@@ -174,10 +175,10 @@ class SettingsView extends StatefulWidget {
 enum _DeepPage {
   subsonic('自建库', 'sub'),
   eq('均衡器', 'eq'),
-  sourceRules('音源链路', 'src'),
-  lxScripts('社区音源脚本', 'lx'),
+  sourceRules('听书源', 'src'),
+  lxScripts('扩展音源', 'lx'),
   sourcePriority('音源优先级', 'prio'),
-  sourceAudit('音源体检', 'audit');
+  sourceAudit('音源检测', 'audit');
 
   const _DeepPage(this.title, this.key);
 
@@ -1163,44 +1164,60 @@ class SettingsViewState extends State<SettingsView> {
       onTap: () => _openDeep(_DeepPage.subsonic),
     );
 
-    /// 音源链路入口：同样归「扩展」——平时不用看，只在「这本为什么放不出来」
-    /// 的时候才需要它。
-    Widget sourcesRow() => actionTile(
-      icon: AppIcons.hub,
-      title: '音源链路',
-      // 没有规则包里那套东西时，别再写「规则 v0」——用户看不懂，也占掉
-      // 一行副标。有规则才报版本。
-      subtitle: widget.rules.rules.isEmpty
-          ? '可用性与冷却'
-          : '规则 v${widget.rules.version}',
-      value: '${widget.player.sources.specs.length} 条',
-      onTap: () => _openDeep(_DeepPage.sourceRules),
-    );
+    /// 听书播放线路入口：只数听书线路，音乐扩展音源、自建库、内置音乐兜底
+    /// 都不算在这一组里。没有规则包时别写「规则 v0」，改写一句它做什么。
+    Widget sourcesRow() {
+      final listenCount = widget.player.sources.specs
+          .where(
+            (s) =>
+                !s.id.startsWith(kLxSpecPrefix) &&
+                s.id != 'subsonic' &&
+                s.id != 'kuwo.music',
+          )
+          .length;
+      return actionTile(
+        icon: AppIcons.hub,
+        title: '听书播放线路',
+        subtitle: widget.rules.rules.isEmpty
+            ? '查看各听书平台线路与可用状态'
+            : '规则 v${widget.rules.version}',
+        value: '$listenCount 条',
+        onTap: () => _openDeep(_DeepPage.sourceRules),
+      );
+    }
 
-    /// 社区音源脚本入口：归「扩展」，和自建库、音源链路并列 —— 三者都是
-    /// 「要不要接别人的东西进来」。行尾报条数，副标只留一句它是干什么的。
+    /// 音乐扩展音源入口：只管在线听歌的洛雪格式脚本，与听书源分开。
     Widget lxScriptsRow() {
       final scripts = widget.state.lxScripts;
       final on = scripts.where((s) => s.enabled).length;
       return actionTile(
         icon: AppIcons.listArticle,
-        title: '社区音源脚本',
-        subtitle: '导入社区分享的歌词与音源脚本',
+        title: '扩展音源',
+        subtitle: '导入外部音乐音源插件，扩展可播曲库',
         value: scripts.isEmpty ? '未导入' : '$on/${scripts.length} 个已启用',
         valueColor: scripts.isEmpty ? null : accent,
         onTap: () => _openDeep(_DeepPage.lxScripts),
       );
     }
 
-    /// 音源优先级入口：紧挨着脚本那一行 —— 「收进来了」之后第一件想问的就是
-    /// 「它和内置链路谁先跑」。行尾直接报当前答案，不用点进去才知道。
-    Widget sourcePriorityRow() => actionTile(
-      icon: AppIcons.swapVert,
-      title: '音源优先级',
-      value: widget.state.scriptsFirst ? '脚本优先' : '脚本兜底',
-      valueColor: widget.state.scriptsFirst ? accent : null,
-      onTap: () => _openDeep(_DeepPage.sourcePriority),
-    );
+    /// 音源优先级入口：管音乐扩展音源的尝试顺序。有内置音乐兜底时行尾报
+    /// 「谁优先」；没有兜底时（线上真实配置）改为报已启用的扩展音源数，
+    /// 不谎称「内置线路优先」。
+    Widget sourcePriorityRow() {
+      final hasMusicBuiltin = widget.player.sources.specs
+          .any((s) => s.id == 'kuwo.music');
+      final on = widget.state.lxScripts.where((s) => s.enabled).length;
+      return actionTile(
+        icon: AppIcons.swapVert,
+        title: '音源优先级',
+        subtitle: '调整音乐扩展音源的尝试顺序',
+        value: hasMusicBuiltin
+            ? (widget.state.scriptsFirst ? '扩展音源优先' : '内置线路优先')
+            : (on == 0 ? '自动排序' : '$on 个已启用'),
+        valueColor: hasMusicBuiltin && widget.state.scriptsFirst ? accent : null,
+        onTap: () => _openDeep(_DeepPage.sourcePriority),
+      );
+    }
 
     /// 智能换源入口：音源页第一行。
     ///
@@ -1213,7 +1230,7 @@ class SettingsViewState extends State<SettingsView> {
       return actionTile(
         icon: AppIcons.swapVert,
         title: '智能换源',
-        subtitle: '某首歌放不出来时自动换其他来源',
+        subtitle: '歌曲播不了时自动切换其他音源或平台',
         value: '',
         onTap: () => showSmartFailoverSheet(
           context: context,
@@ -1223,19 +1240,19 @@ class SettingsViewState extends State<SettingsView> {
       );
     }
 
-    /// 音源体检入口：排在「音源优先级」之后 —— 前面几行是「接什么、谁先试」，
-    /// 这一行是「这些接进来的东西现在还灵不灵」。行尾报上次的结论，没跑过就
-    /// 写「未体检」，用户一眼知道要不要点进去。
+    /// 音源检测入口：排在「音源优先级」之后 —— 前面几行是「接什么、谁先试」，
+    /// 这一行是「这些接进来的东西现在还灵不灵」。行尾报上次的结论，没测过就
+    /// 写「未检测」，用户一眼知道要不要点进去。
     Widget sourceAuditRow() {
       final rep = _auditService.report;
       // 行尾只报「可用/总数」：完整 summary 太长，被裁成「347 项 · 148 可…」。
       final okCount = rep?.rows.where((r) => r.ok).length ?? 0;
       return actionTile(
         icon: AppIcons.speed,
-        title: '音源体检',
-        subtitle: '全部平台 × 全部档位',
+        title: '音源检测',
+        subtitle: '检测音乐音源与听书源是否可用',
         value: rep == null || rep.rows.isEmpty
-            ? '未体检'
+            ? '未检测'
             : '$okCount/${rep.rows.length} 可用',
         valueColor: rep == null ? null : accent,
         onTap: () => _openDeep(_DeepPage.sourceAudit),
@@ -1278,26 +1295,28 @@ class SettingsViewState extends State<SettingsView> {
       ],
     );
 
-    /// 音源二级页：三组各司其职 —— 在线音源（链路 / 脚本 / 谁先跑）、
-    /// 自建库（一次性配置）、诊断（体检）。一级页只留一行入口。
+    /// 音源二级页：音乐音源 / 听书源 / 自建媒体库 / 可用性检测四组，
+    /// 每一组只放自己的入口，不再把在线音源与脚本混排。一级页只留一行入口。
     Widget sourcesPage() => Column(
       mainAxisSize: MainAxisSize.min,
-      // 不拉伸的话三个分组小标题会按 Column 的默认（居中）对齐，缩进跟下面的
+      // 不拉伸的话分组小标题会按 Column 的默认（居中）对齐，缩进跟下面的
       // 列表对不上；`list()` 自己撑满宽度，所以标题看着像贴在了中间。
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        subSection('在线音源与脚本'),
+        subSection('音乐音源'),
         list(<Widget>[
-          smartFailoverRow(),
-          sourcesRow(),
           lxScriptsRow(),
+          smartFailoverRow(),
           sourcePriorityRow(),
         ]),
+        const SizedBox(height: MeiloSkin.gapCard),
+        subSection('听书源'),
+        list(<Widget>[sourcesRow()]),
         const SizedBox(height: MeiloSkin.gapCard),
         subSection('自建媒体库'),
         list(<Widget>[subsonicRow()]),
         const SizedBox(height: MeiloSkin.gapCard),
-        subSection('健康诊断'),
+        subSection('可用性检测'),
         list(<Widget>[sourceAuditRow()]),
       ],
     );
@@ -2368,8 +2387,9 @@ class _GroupHeaderContent extends StatelessWidget {
 ///
 /// 内容一律先过 [PlayerLogFormatter]：
 /// - 最新一条排在最上面（出问题的人先看最后发生了什么）；
-/// - 每条前面一枚分类胶囊（播放 / 换源 / 音质 / 自愈 / 控制 / 异常）；
-/// - 通俗说明之外还能展开「原文」看技术细节 —— 两种读者各取所需。
+/// - 每条前面一枚分类胶囊（播放 / 换源 / 音质 / 恢复 / 操作 / 问题）；
+/// - 支持「全部 / 只看问题」快速筛选；
+/// - 通俗说明之外还能展开「技术详情」看原文 —— 两种读者各取所需。
 Future<void> _openPlayerLogSheet(
   BuildContext context,
   List<String> log, {
@@ -2405,11 +2425,20 @@ class _PlayerLogSheetState extends State<_PlayerLogSheet> {
   /// 本地副本：清空之后列表要当场变空，而不是等设置页那一层重建。
   late List<FormattedPlayerLog> _entries = _format(widget.log);
 
+  /// 是否只看问题日志。点「只看问题」或筛查到问题时可快速切换。
+  bool _problemsOnly = false;
+
   static List<FormattedPlayerLog> _format(List<String> log) => log
       .map(FormattedPlayerLog.parse)
       .toList(growable: false)
       .reversed
       .toList(growable: false);
+
+  List<FormattedPlayerLog> get _visible => _problemsOnly
+      ? _entries
+          .where((e) => e.category == PlayerLogCategory.error)
+          .toList(growable: false)
+      : _entries;
 
   Future<void> _clear() async {
     final onClear = widget.onClear;
@@ -2421,12 +2450,43 @@ class _PlayerLogSheetState extends State<_PlayerLogSheet> {
     showToast('播放日志已清空');
   }
 
+  Widget _filterPill(String label, bool active, VoidCallback onTap, Color accent) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+        decoration: BoxDecoration(
+          color: active
+              ? accent.withValues(alpha: widget.dark ? 0.24 : 0.14)
+              : MeiloSkin.fill(widget.dark),
+          borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
+        ),
+        child: Text(
+          label,
+          style: MeiloType.caption1(
+            SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking,
+          ).copyWith(
+            color: active ? accent : MeiloSkin.sub(widget.dark),
+            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final dark = widget.dark;
     final tracking =
         SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking;
     final accent = iosAccent(context);
+    final visible = _visible;
+    final hasProblems =
+        _entries.any((e) => e.category == PlayerLogCategory.error);
 
     return ConstrainedBox(
       constraints: BoxConstraints(
@@ -2487,33 +2547,75 @@ class _PlayerLogSheetState extends State<_PlayerLogSheet> {
                   ],
                 ),
               ),
+              // 极简筛选胶囊：全部 / 只看问题。
+              if (_entries.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                  child: Row(
+                    children: <Widget>[
+                      _filterPill(
+                        '全部',
+                        !_problemsOnly,
+                        () => setState(() => _problemsOnly = false),
+                        accent,
+                      ),
+                      const SizedBox(width: 8),
+                      _filterPill(
+                        '只看问题',
+                        _problemsOnly,
+                        () => setState(() => _problemsOnly = true),
+                        MeiloSkin.destructive(dark),
+                      ),
+                      if (hasProblems && !_problemsOnly) ...<Widget>[
+                        const SizedBox(width: 6),
+                        Text(
+                          '· 有问题',
+                          style: MeiloType.caption1(tracking).copyWith(
+                            color: MeiloSkin.destructive(dark),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               Flexible(
                 child: _entries.isEmpty
                     ? Padding(
                         padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
                         child: Text(
-                          '播放、换源、音质与自愈事件会记在这里，出问题时可以整段复制给开发者。',
+                          '还没有播放记录。放一首歌试试，播放、换源、音质变化都会记在这里；遇到问题时可以整段复制出来排查。',
                           style: MeiloType.footnote(tracking).copyWith(
                             height: 1.5,
                             color: MeiloSkin.sub(dark),
                           ),
                         ),
                       )
-                    : ListView.builder(
-                        physics: const BouncingScrollPhysics(
-                          parent: AlwaysScrollableScrollPhysics(),
-                        ),
-                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-                        itemCount: _entries.length,
-                        itemBuilder: (context, i) => _PlayerLogRow(
-                          key: ValueKey<String>(
-                            '${_entries[i].time}-${_entries[i].raw.hashCode}-$i',
+                    : visible.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+                            child: Text(
+                              '目前没有发现播放问题。',
+                              style: MeiloType.footnote(tracking).copyWith(
+                                height: 1.5,
+                                color: MeiloSkin.sub(dark),
+                              ),
+                            ),
+                          )
+                        : ListView.builder(
+                            physics: const BouncingScrollPhysics(
+                              parent: AlwaysScrollableScrollPhysics(),
+                            ),
+                            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                            itemCount: visible.length,
+                            itemBuilder: (context, i) => _PlayerLogRow(
+                              key: ValueKey<String>(
+                                '${visible[i].time}-${visible[i].raw.hashCode}-$i',
+                              ),
+                              entry: visible[i],
+                              dark: dark,
+                              tracking: tracking,
+                            ),
                           ),
-                          entry: _entries[i],
-                          dark: dark,
-                          tracking: tracking,
-                        ),
-                      ),
               ),
             ],
           ),
@@ -2523,7 +2625,9 @@ class _PlayerLogSheetState extends State<_PlayerLogSheet> {
   }
 }
 
-/// 一条日志：分类胶囊 + 等宽时间 + 通俗说明 + 可折叠「原文」。
+/// 一条日志：两行卡片。
+/// 第一行左分类胶囊、右浅灰等宽时间；第二行清晰人话；
+/// 仅当有技术原文时在下方给出「技术详情 / 收起详情」折叠按钮。
 class _PlayerLogRow extends StatefulWidget {
   const _PlayerLogRow({
     super.key,
@@ -2551,114 +2655,113 @@ class _PlayerLogRowState extends State<_PlayerLogRow> {
     final category = entry.category;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          // 分类胶囊：图标 + 两个字，颜色来自 PlayerLogCategory（语义色，
-          // 明暗两套主题共用一份）。
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-            decoration: BoxDecoration(
-              color: category.color.withValues(alpha: dark ? 0.22 : 0.12),
-              borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        decoration: BoxDecoration(
+          color: MeiloSkin.fill(dark),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            // 第一行：左「播放 / 恢复 / 问题」等语义胶囊，右浅灰等宽时间。
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
-                Icon(category.icon, size: 11, color: category.color),
-                const SizedBox(width: 3),
-                Text(
-                  category.label,
-                  style: MeiloType.caption2(tracking).copyWith(
-                    color: category.color,
-                    fontWeight: FontWeight.w600,
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: category.color.withValues(alpha: dark ? 0.22 : 0.12),
+                    borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
                   ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    if (entry.time.isNotEmpty) ...<Widget>[
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(category.icon, size: 12, color: category.color),
+                      const SizedBox(width: 4),
                       Text(
-                        entry.time,
-                        style: MeiloType.withTabular(
-                          MeiloType.caption1(tracking),
-                        ).copyWith(
-                          color: MeiloSkin.faint(dark),
-                          fontFamily: 'monospace',
-                          fontFamilyFallback: const <String>[
-                            'Roboto Mono',
-                            'Menlo',
-                            'Courier New',
-                          ],
+                        category.label,
+                        style: MeiloType.caption2(tracking).copyWith(
+                          color: category.color,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                      const SizedBox(width: 8),
                     ],
-                    Expanded(
-                      child: Text(
-                        entry.summary,
-                        style: MeiloType.footnote(tracking).copyWith(
-                          height: 1.45,
-                          color: MeiloSkin.text(dark),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (entry.hasDetail)
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      setState(() => _open = !_open);
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Text(
-                        _open ? '收起原文' : '原文',
-                        style: MeiloType.caption1(tracking).copyWith(
-                          color: iosAccent(context),
-                        ),
-                      ),
-                    ),
                   ),
-                if (_open && entry.hasDetail)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-                      decoration: BoxDecoration(
-                        color: MeiloSkin.fill(dark),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        entry.rawDetail!,
-                        style: MeiloType.caption1(tracking).copyWith(
-                          height: 1.45,
-                          fontFamily: 'monospace',
-                          fontFamilyFallback: const <String>[
-                            'Roboto Mono',
-                            'Menlo',
-                            'Courier New',
-                          ],
-                          color: MeiloSkin.sub(dark),
-                        ),
-                      ),
+                ),
+                const Spacer(),
+                if (entry.time.isNotEmpty)
+                  Text(
+                    entry.time,
+                    style: MeiloType.withTabular(
+                      MeiloType.caption1(tracking),
+                    ).copyWith(
+                      color: MeiloSkin.faint(dark),
+                      fontFamily: 'monospace',
+                      fontFamilyFallback: const <String>[
+                        'Roboto Mono',
+                        'Menlo',
+                        'Courier New',
+                      ],
                     ),
                   ),
               ],
             ),
-          ),
-        ],
+            const SizedBox(height: 8),
+            // 第二行：清晰正文字号的人话 summary。
+            Text(
+              entry.summary,
+              style: MeiloType.body(tracking).copyWith(
+                height: 1.45,
+                color: MeiloSkin.text(dark),
+              ),
+            ),
+            // 仅当有技术原文时给出克制的折叠按钮。
+            if (entry.hasDetail) ...<Widget>[
+              const SizedBox(height: 6),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _open = !_open);
+                },
+                child: Text(
+                  _open ? '收起详情' : '技术详情',
+                  style: MeiloType.caption1(tracking).copyWith(
+                    color: iosAccent(context),
+                  ),
+                ),
+              ),
+              if (_open)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                    decoration: BoxDecoration(
+                      color: MeiloSkin.elevated(dark),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      entry.rawDetail!,
+                      style: MeiloType.caption1(tracking).copyWith(
+                        height: 1.45,
+                        fontFamily: 'monospace',
+                        fontFamilyFallback: const <String>[
+                          'Roboto Mono',
+                          'Menlo',
+                          'Courier New',
+                        ],
+                        color: MeiloSkin.sub(dark),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ],
+        ),
       ),
     );
   }

@@ -5,7 +5,6 @@ import 'echo_home.dart';
 import 'kuwo_catalog.dart';
 import 'models.dart';
 import 'remote_catalog.dart';
-import 't78_catalog.dart';
 
 /// 首页的数据来源。
 ///
@@ -401,20 +400,22 @@ class HomeFeed {
   static Future<BookAudio?> adopt(String bookId) async {
     final rb = _cache?.remotes[bookId];
     if (rb == null) return null;
+    // 历史收藏里还可能有 t78 前缀的旧书（x…）；源站已下线，明确告知而不是
+    // 拿去撞别家接口。RemoteBook.t78 常量与 'x' 前缀解析保留只为只读兼容。
+    if (rb.sourceId == RemoteBook.t78) {
+      throw const RemoteCatalogException('该听书源已下线，请改用其他听书源');
+    }
     final kuwo = KuwoCatalog(HttpClient());
     final echo = RemoteCatalog(HttpClient());
-    final t78 = T78Catalog(HttpClient());
     try {
       return switch (rb.sourceId) {
         RemoteBook.kuwo => await kuwo.loadBook(rb),
         RemoteBook.kuwoTs => await kuwo.loadTingshuBook(rb),
-        RemoteBook.t78 => await t78.loadBook(rb),
         _ => await echo.loadBook(rb),
       };
     } finally {
       kuwo.dispose();
       echo.dispose();
-      t78.dispose();
     }
   }
 

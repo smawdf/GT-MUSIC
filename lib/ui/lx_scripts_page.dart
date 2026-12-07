@@ -29,9 +29,11 @@ import 'toast.dart';
 Widget _sectionHeader(String text) =>
     IosSectionHeader(text, padding: const EdgeInsets.fromLTRB(0, 24, 0, 8));
 
-/// 设置 → 扩展 →「社区音源脚本」（洛雪 LX 格式）。
+/// 设置 →「扩展音源」：音乐扩展音源脚本（洛雪 LX 格式，用于在线听歌）。
 ///
-/// 这一页只管一件事：把用户手上的脚本收进来、显示出来、允许关掉或删掉。
+/// 这里导入的是**音乐**扩展音源，与设置里的「听书源」（有声书 / 评书线路）
+/// 完全是两回事，不要混用。这一页只管一件事：把用户手上的脚本收进来、
+/// 显示出来、允许关掉或删掉。
 /// 它不解释某条脚本里写了什么 —— 脚本是别人写的代码，这里的立场是「用户
 /// 自己知道他从哪抄来的」，App 只保证三件事：
 /// 1. 脚本在 QuickJS 里跑，拿不到 Dart 侧的任何一个对象（见 lib/lx_sandbox.dart）；
@@ -208,7 +210,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
   Future<void> _openTest() async {
     final hub = widget.hub;
     if (hub == null) {
-      showToast('音源服务初始化中，请稍后再试');
+      showToast('音源引擎准备中，请稍后再试');
       return;
     }
     HapticFeedback.selectionClick();
@@ -244,7 +246,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
     if (_checkingUpdates || _applyingAll) return;
     final hub = widget.hub;
     if (hub == null) {
-      showToast('音源服务初始化中，请稍后再试');
+      showToast('音源引擎准备中，请稍后再试');
       return;
     }
     final textFetcher = widget.fetchUrlScript ??
@@ -362,7 +364,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
     if (_syncingCatalog) return;
     final hub = widget.hub;
     if (hub == null) {
-      showToast('音源服务初始化中，请稍后再试');
+      showToast('音源引擎准备中，请稍后再试');
       return;
     }
     HapticFeedback.selectionClick();
@@ -429,7 +431,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
         );
       }
       showToast(
-        '公益音源：新增 ${out.added.length}，更新 ${out.updated.length}，跳过 ${out.skipped.length}',
+        '在线音源：新增 ${out.added.length}，更新 ${out.updated.length}，跳过 ${out.skipped.length}',
       );
     } on Object catch (e) {
       if (mounted) showToast('同步失败：$e');
@@ -443,7 +445,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
     if (_applyingAll) return;
     final hub = widget.hub;
     if (hub == null) {
-      showToast('音源服务初始化中，请稍后再试');
+      showToast('音源引擎准备中，请稍后再试');
       return;
     }
     final liveIds = <String>{for (final s in _scripts) s.id};
@@ -525,7 +527,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
   bool _import(String raw) {
     final script = LxScript.parse(raw);
     if (script == null) {
-      showToast('这段文字不像是 LX 脚本，请检查内容是否完整');
+      showToast('这段内容不是有效的音源文件，请检查是否复制完整');
       return false;
     }
     final before = _scripts.length;
@@ -855,7 +857,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
         if (script.author.isNotEmpty) script.author,
         if (!script.enabled) '已关闭',
         if (hasUpdate) '有新版本',
-        if (probing) '试跑中…',
+        if (probing) '检测中…',
         if (probe != null) probe.summary,
       ];
       // 试跑结论里已经写着「跑不起来：…」，别再把同一句原文贴一遍。
@@ -1114,8 +1116,8 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
             if (_pasting) pasteBox(),
             importRow(
               icon: AppIcons.hub,
-              title: _syncingCatalog ? '同步中…' : '同步公益音源',
-              subtitle: '拉取内置免费音源列表，保留已有同名手动源',
+              title: _syncingCatalog ? '获取中…' : '获取在线音源',
+              subtitle: '拉取在线免费音源列表，保留已有同名手动源',
               onTap: _syncCatalog,
             ),
           ],
@@ -1169,7 +1171,11 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
         // 看起来像是「测试与维护」里的又一项操作。
         _sectionHeader('已导入脚本（$enabledCount/${_scripts.length}）'),
         if (_scripts.isEmpty)
-          IosEmpty(icon: AppIcons.hub, title: '还没有脚本', message: '脚本来自洛雪社区仓库。')
+          IosEmpty(
+            icon: AppIcons.hub,
+            title: '还没有音乐扩展音源',
+            message: '兼容洛雪音源格式，用于在线听歌；可从洛雪社区仓库导入。',
+          )
         else
           IosPlainList(
             children: [for (final script in _scripts) scriptRow(script)],

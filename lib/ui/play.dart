@@ -877,7 +877,7 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
         '${fmt(_st.position)} / ${fmt(_st.duration)} '
         '倍速 ${speedLabel(_st.speed)} 音量 ${(_st.volume * 100).round()}%',
       )
-      ..writeln('音源链路（按权重排序）：');
+      ..writeln('内置播放线路（按优先级排序）：');
     for (final s in _pl.sources.order().take(4)) {
       final st = _pl.sources.stat(s.id);
       final err = (st.lastError ?? '').isEmpty ? '' : ' 最近错误=${st.lastError}';

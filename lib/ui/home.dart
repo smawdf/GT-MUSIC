@@ -42,12 +42,11 @@ import 'toast.dart';
 // （HomeScreen.kt:216、FindMusicScreen.kt:92），所以浅色是纯白而不是分组背景的
 // #F2F2F7 —— 该取值已提升为 MeiloSkin.plainPage，首页与发现页共用。
 
-/// 大标题盒顶到安全区的距离 74dp。
+/// 大标题盒顶到安全区的距离 66dp（略大于 62dp 工具栏内容高）。
 ///
-/// 原版截图实测（720×1280 / dp 360×640）：大标题字形顶在 y=204px = 102dp。
-/// 34sp 字形在 41dp 行高里上偏 4dp（拿我方旧截图反推：盒顶 92dp → 字形 96dp），
-/// 于是盒顶 = 98dp = 安全区 24 + 74。两页共用同一个数，切页时标题不会跳。
-const double _kTitleInset = 74;
+/// 顶栏按钮常驻悬浮后标题只需让开工具栏本体，66dp 令静止态留白自然不松垮，
+/// 也不会与顶栏右侧按钮重叠。
+const double _kTitleInset = 66;
 
 /// 大标题盒底 → 问候语盒顶：Apple Music 首页把问候语紧贴大标题，收紧到 18dp，
 /// 不再留下原先 57dp 那一大片空顶（原版实测值仅作历史参照）。
@@ -860,7 +859,7 @@ class _HomeViewState extends State<HomeView> {
     return picked.take(2).toList(growable: false);
   }
 
-  /// 内容区起点 = 大标题盒顶（安全区 + 74）。
+  /// 内容区起点 = 大标题盒顶（安全区 + 66）。
   ///
   /// 骨架与失败态没有下拉刷新控件，状态栏那段只能自己让，于是直接用这个合计值；
   /// 列表态把它拆成「刷新控件外面的状态栏 padding + [_kTitleInset]」两段（见
@@ -868,17 +867,86 @@ class _HomeViewState extends State<HomeView> {
   double _topInset(BuildContext context) =>
       MediaQuery.paddingOf(context).top + _kTitleInset;
 
+  /// 顶栏右侧常驻按钮：回忆在左、账号头像最右（Apple Music 习惯）。
+  ///
+  /// 液态玻璃胶囊 + >=44dp 命中区，静止与上滑折叠态都悬浮不消失。
+  List<Widget> _topActions(BuildContext context, bool isDark) {
+    final accent = MeiloSkin.appleMusicRed(isDark);
+    final actions = <Widget>[];
+    if (_musicMode(context) && widget.onOpenReplay != null) {
+      actions.add(
+        ConstrainedBox(
+          key: const ValueKey<String>('home-replay-hit'),
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+          child: Center(
+            widthFactor: 1.0,
+            child: Semantics(
+              button: true,
+              label: '音乐回忆',
+              child: IosGlassPillButton(
+                key: const ValueKey<String>('home-replay-btn'),
+                onTap: widget.onOpenReplay,
+                height: 34,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(AppIcons.sparkle, size: 14, color: accent),
+                    const SizedBox(width: 4),
+                    Text(
+                      '回忆',
+                      style: MeiloType.footnote(_track(context, 0)).copyWith(
+                        color: accent,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      actions.add(const SizedBox(width: 8));
+    }
+    if (widget.onOpenAccount != null) {
+      actions.add(
+        SizedBox(
+          key: const ValueKey<String>('home-account-hit'),
+          width: 44,
+          height: 44,
+          child: Center(
+            child: Semantics(
+              button: true,
+              label: '账号',
+              child: IosGlassPillButton(
+                key: const ValueKey<String>('home-account-btn'),
+                onTap: widget.onOpenAccount,
+                width: 38,
+                height: 38,
+                child: Icon(
+                  AppIcons.account,
+                  size: 18,
+                  color: MeiloSkin.text(isDark),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return actions;
+  }
+
   /// 页面头部：静态大标题 + 问候语。
   ///
   /// 问候语**就是首块的板块标题**（BlockWithTitle(title = getGreeting())，
   /// HomeScreen.kt:346-347），所以它和别的板块标题同一套字：20/22 Bold、
   /// padding 横 16 纵 12（HomeSectionTitlePadding，Dimensions.kt:19），
-  /// 独占一行、右侧什么都不挂 —— 模式开关已搬进设置页。
+  /// 独占一行、右侧什么都不挂 —— 账号与音乐回忆按钮常驻悬浮在顶栏 actions。
   Widget _pageHeader(BuildContext context, bool isDark) {
-    final music = _musicMode(context);
-    final accent = MeiloSkin.appleMusicRed(isDark);
-    // 大标题与 IosTopBar 里的折叠小标题交接：大标题按 (1 - p * 1.45) 淡出，
-    // 小标题从 p>0.35 才淡入，中间没有两个「首页」同时可见的鬼影。
+    // 大标题与 IosTopBar 里的折叠小标题交接：大标题按 (1 - p * 2.3) 淡出
+    // （p≈0.435 归零），小标题从 p>0.48 才淡入，中间没有两个「首页」同时可见的鬼影。
     Widget largeTitle = Text(
       '首页',
       key: const ValueKey<String>('home-large-title'),
@@ -898,96 +966,12 @@ class _HomeViewState extends State<HomeView> {
                 child: ValueListenableBuilder<double>(
                   valueListenable: _collapse,
                   builder: (context, p, child) => Opacity(
-                    opacity: (1.0 - p * 1.45).clamp(0.0, 1.0),
+                    opacity: (1.0 - p * 2.3).clamp(0.0, 1.0),
                     child: child,
                   ),
                   child: largeTitle,
                 ),
               ),
-              if (widget.onOpenAccount != null) ...<Widget>[
-                const SizedBox(width: 8),
-                Semantics(
-                  button: true,
-                  label: '账号',
-                  child: Pressable(
-                    key: const ValueKey<String>('home-account-btn'),
-                    onTap: widget.onOpenAccount,
-                    // 视觉圆盘仍为 32dp；命中区补到 44×44dp，不改变标题行排版。
-                    builder: (context, pressed) => SizedBox(
-                      width: 44,
-                      height: 44,
-                      child: Center(
-                        child: Container(
-                          width: 32,
-                          height: 32,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: isDark
-                                ? const Color(0x33FFFFFF)
-                                : const Color(0x14000000),
-                            border: Border.all(
-                              color: isDark
-                                  ? const Color(0x33FFFFFF)
-                                  : const Color(0x1A000000),
-                              width: 0.5,
-                            ),
-                          ),
-                          child: Icon(
-                            AppIcons.account,
-                            size: 18,
-                            color: pressed
-                                ? accent
-                                : MeiloSkin.text(isDark).withValues(alpha: 0.85),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-              if (music && widget.onOpenReplay != null) ...<Widget>[
-                const SizedBox(width: 8),
-                Semantics(
-                  button: true,
-                  label: '音乐回忆',
-                  child: Pressable(
-                    key: const ValueKey<String>('home-replay-btn'),
-                    onTap: widget.onOpenReplay,
-                    // 胶囊视觉高度维持 28dp；外层把命中区扩到 >=44dp。
-                    builder: (context, pressed) => ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 44),
-                      child: Center(
-                        child: Container(
-                          height: 28,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          decoration: BoxDecoration(
-                            color: accent.withValues(alpha: pressed ? 0.28 : 0.14),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: accent.withValues(alpha: 0.35),
-                              width: 0.5,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Icon(AppIcons.sparkle, size: 14, color: accent),
-                              const SizedBox(width: 4),
-                              Text(
-                                '回忆',
-                                style: MeiloType.footnote(_track(context, 0)).copyWith(
-                                  color: accent,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
             ],
           ),
         ),
@@ -1097,6 +1081,7 @@ class _HomeViewState extends State<HomeView> {
               // 内容会从状态栏底下透出来。底衬跟页面面色一致，滚动中不露接缝。
               includeStatusBar: true,
               backgroundColor: MeiloSkin.pageTop(isDark),
+              actions: _topActions(context, isDark),
             ),
           ),
         ),

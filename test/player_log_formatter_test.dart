@@ -6,7 +6,7 @@ import 'package:gt_listen/ui/ios/app_icons.dart';
 ///
 /// 三条底线：
 /// 1. 六个分类都真的能被命中（否则界面上那几个胶囊形同虚设）；
-/// 2. 内部代号 / 英文异常 / HTTP 状态码必须翻成中文，且原文留在 rawDetail；
+/// 2. 内部代号 / 英文异常 / HTTP 状态码必须翻成人话，且原文留在 rawDetail；
 /// 3. **认不出来的普通文案一个字都不许改** —— 历史日志与新日志共用这一层，
 ///    改写了会把「起播 晴天」这种已经可读的行也弄丢。
 void main() {
@@ -21,6 +21,9 @@ void main() {
       );
       expect(category.label.isNotEmpty, isTrue);
     }
+    expect(PlayerLogCategory.heal.label, '恢复');
+    expect(PlayerLogCategory.control.label, '操作');
+    expect(PlayerLogCategory.error.label, '问题');
   });
 
   test('时间前缀被拆出来，正文里不再带时分秒', () {
@@ -30,11 +33,19 @@ void main() {
   });
 
   test('新日志：起播行翻成人话并保留原文', () {
-    final log = FormattedPlayerLog.parse('14:03:21 起播 网易云·社区脚本 · 晴天 (无损)');
+    final log = FormattedPlayerLog.parse(
+      '14:03:21 起播 网易云·扩展音源 · 晴天 (无损)',
+    );
     expect(log.category, PlayerLogCategory.playback);
-    expect(log.summary, '从 网易云·社区脚本 开始播放 晴天 (无损)');
-    expect(log.rawDetail, '起播 网易云·社区脚本 · 晴天 (无损)');
+    expect(log.summary, '开始播放 晴天（无损）（来源：网易云·扩展音源）');
+    expect(log.rawDetail, '起播 网易云·扩展音源 · 晴天 (无损)');
     expect(log.hasDetail, isTrue);
+  });
+
+  test('旧日志里残留的「社区脚本」也被洗成「扩展音源」', () {
+    final log = FormattedPlayerLog.parse('起播 网易云·社区脚本 · 晴天 (无损)');
+    expect(log.summary, contains('扩展音源'));
+    expect(log.summary, isNot(contains('社区脚本')));
   });
 
   test('旧日志兼容：认不出的普通文案原样保留（不产生原文详情）', () {
@@ -43,7 +54,6 @@ void main() {
       expect(log.summary, line);
       expect(log.rawDetail, isNull);
     }
-    // 「切源 网易云」认得出是换源，也只补一个动词，不碰平台名。
     final switched = FormattedPlayerLog.parse('切源 网易云');
     expect(switched.summary, '切换音源：网易云');
     expect(switched.category, PlayerLogCategory.source);
@@ -55,7 +65,7 @@ void main() {
     test('播放：双轨交叉淡化', () {
       final log = FormattedPlayerLog.parse('双轨交叉淡化 6s → 白眉大侠 · 第2回');
       expect(log.category, PlayerLogCategory.playback);
-      expect(log.summary, '交叉淡化 6 秒，正在接上下一首：白眉大侠 · 第2回');
+      expect(log.summary, '正在平滑过渡到下一首：白眉大侠 · 第2回（6 秒）');
       expect(log.rawDetail, '双轨交叉淡化 6s → 白眉大侠 · 第2回');
     });
 
@@ -64,44 +74,60 @@ void main() {
       expect(reload.category, PlayerLogCategory.source);
       expect(reload.summary, contains('备用音源'));
       expect(reload.summary, contains('第 2 次'));
-      expect(reload.summary, contains('网易云脚本'));
-      expect(reload.summary, contains('源站拒绝访问 (403)'));
+      expect(reload.summary, contains('网易云扩展音源'));
+      expect(reload.summary, contains('当前音源暂时无法访问'));
+      expect(reload.summary, isNot(contains('403')));
+      expect(reload.rawDetail, contains('403'));
+
+      final first = FormattedPlayerLog.parse('换源重载（第 1 次）失败');
+      expect(first.summary, startsWith('当前音源无法播放，已切换到备用音源'));
+      expect(first.summary, isNot(contains('第 1 次')));
 
       final cross = FormattedPlayerLog.parse('跨平台换源：网易云 320k');
       expect(cross.category, PlayerLogCategory.source);
-      expect(cross.summary, '已跨平台换到网易云 320k');
+      expect(cross.summary, '已自动换到其他平台：网易云 高品质');
 
       final smart = FormattedPlayerLog.parse('智能换源：网易云/社区脚本 无损');
       expect(smart.category, PlayerLogCategory.source);
-      expect(smart.summary, '智能换源：网易云 · 社区脚本 · 无损');
+      expect(smart.summary, '已自动切换到 网易云（扩展音源 · 无损）');
+      expect(smart.summary, isNot(contains('社区脚本')));
     });
 
-    test('音质：请求档位与实得档位（原文已可读，只做分类）', () {
-      final log = FormattedPlayerLog.parse('请求 无损 实得 320k');
-      expect(log.category, PlayerLogCategory.quality);
-      expect(log.summary, '请求 无损 实得 320k');
+    test('音质档位翻成日常说法', () {
+      expect(
+        FormattedPlayerLog.parse('请求 320k 实得 128k').summary,
+        '请求 高品质 实得 标准音质',
+      );
+      expect(
+        FormattedPlayerLog.parse('档位 flac24bit').summary,
+        '档位 母带无损',
+      );
+      expect(
+        FormattedPlayerLog.parse('请求 无损 实得 320k').summary,
+        '请求 无损 实得 高品质',
+      );
     });
 
-    test('自愈：僵死重建续听翻成「自动重启并从 01:33 续播」', () {
+    test('恢复：僵死重建续听翻成人话', () {
       final log = FormattedPlayerLog.parse('僵死重建（第 1 次）续听 93s');
       expect(log.category, PlayerLogCategory.heal);
-      expect(log.summary, '播放器无响应，已自动重启并从 01:33 续播');
+      expect(log.summary, '播放器卡顿，已自动恢复并从 01:33 继续播放');
       expect(log.rawDetail, '僵死重建（第 1 次）续听 93s');
 
       expect(
-        FormattedPlayerLog.parse('重建：取消订阅超时').category,
-        PlayerLogCategory.heal,
+        FormattedPlayerLog.parse('重建：取消订阅超时').summary,
+        '播放器卡顿后已自动恢复',
       );
       expect(
         FormattedPlayerLog.parse('重建：释放旧实例超时').summary,
-        contains('释放旧实例超时'),
+        '播放器卡顿后已自动恢复',
       );
     });
 
-    test('控制：外来起播 / 点播放 / 点暂停 / 系统自动恢复', () {
+    test('操作：外来起播 / 点播放 / 点暂停 / 系统自动恢复', () {
       expect(
         FormattedPlayerLog.parse('外来起播已拦（第 2 次）').summary,
-        '已拦截其他应用触发的自动播放',
+        '已阻止其他应用自动播放',
       );
       expect(
         FormattedPlayerLog.parse('外来起播已拦（第 2 次）').category,
@@ -113,11 +139,15 @@ void main() {
       expect(FormattedPlayerLog.parse('外部暂停（通知/线控）').summary, '已从通知栏或耳机键暂停');
       expect(
         FormattedPlayerLog.parse('系统自动恢复的播放命令（不认）').summary,
-        contains('自动恢复'),
+        contains('自动续播'),
+      );
+      expect(
+        FormattedPlayerLog.parse('装载中被外部暂停').summary,
+        '加载时被其他应用暂停，已保持暂停',
       );
     });
 
-    test('异常：断流 / 放弃 / 音频设置失败', () {
+    test('问题：断流 / 放弃 / 音频设置失败', () {
       final socket = FormattedPlayerLog.parse(
         '断流 SocketException: Failed host lookup: cdn.example.com',
       );
@@ -127,10 +157,15 @@ void main() {
 
       final forbidden = FormattedPlayerLog.parse('放弃：HTTP 403');
       expect(forbidden.category, PlayerLogCategory.error);
-      expect(forbidden.summary, '已停止重试：源站拒绝访问 (403)');
+      expect(forbidden.summary, '多次重试仍无法播放：当前音源暂时无法访问');
+      expect(forbidden.summary, isNot(contains('403')));
 
       final gone = FormattedPlayerLog.parse('放弃：404');
-      expect(gone.summary, '已停止重试：音频链接已失效');
+      expect(gone.summary, '多次重试仍无法播放：音频链接已失效');
+
+      final limited = FormattedPlayerLog.parse('断流 429');
+      expect(limited.summary, '播放中断：请求过于频繁，请稍后再试');
+      expect(limited.summary, isNot(contains('429')));
 
       final timeout = FormattedPlayerLog.parse('断流 TimeoutException: 12s');
       expect(timeout.summary, '播放中断：请求超时');
@@ -139,24 +174,44 @@ void main() {
         FormattedPlayerLog.parse('音频设置应用失败: equalizer unavailable').category,
         PlayerLogCategory.error,
       );
+      expect(FormattedPlayerLog.parse('断流').summary, '播放突然中断');
     });
   });
 
   // ── 代号与英文报错的通用翻译 ─────────────────────────────────────────────
 
   group('代号翻译', () {
-    test('lx-* 脚本代号 → 平台脚本', () {
+    test('lx-* 代号 → 扩展音源名', () {
       expect(
         FormattedPlayerLog.parse('脚本 lx-wy 取链失败').summary,
-        '脚本 网易云脚本 取链失败',
+        '脚本 网易云扩展音源 取链失败',
       );
       expect(
         FormattedPlayerLog.parse('脚本 lx-tx 取链失败').summary,
-        contains('QQ音乐脚本'),
+        contains('QQ音乐扩展音源'),
       );
       expect(
         FormattedPlayerLog.parse('脚本 lx-kg 取链失败').summary,
-        contains('酷狗脚本'),
+        contains('酷狗扩展音源'),
+      );
+    });
+
+    test('内置音源代号 → 日常名字', () {
+      expect(
+        FormattedPlayerLog.parse('起播 mekui.signed · 三体').summary,
+        contains('回声听书'),
+      );
+      expect(
+        FormattedPlayerLog.parse('起播 bili.playurl · 测试').summary,
+        contains('哔哩哔哩'),
+      );
+      expect(
+        FormattedPlayerLog.parse('起播 kuwo.car · 测试').summary,
+        contains('酷我畅听'),
+      );
+      expect(
+        FormattedPlayerLog.parse('起播 kuwo.anti.mp3 · 测试').summary,
+        contains('酷我畅听'),
       );
     });
 
@@ -172,7 +227,7 @@ void main() {
       );
     });
 
-    test('原文与通俗说明相同时不产生多余的「原文」按钮', () {
+    test('原文与通俗说明相同时不产生多余的「技术详情」按钮', () {
       final log = FormattedPlayerLog.parse('播放日志已复制');
       expect(log.summary, '播放日志已复制');
       expect(log.hasDetail, isFalse);

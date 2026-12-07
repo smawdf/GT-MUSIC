@@ -90,7 +90,7 @@ void main() {
         '跨平台顺序',
         '通知',
         '按音乐平台指定音源',
-        '跨脚本顺序',
+        '扩展音源切换顺序',
       ]) {
         expect(
           find.text(header),
@@ -314,7 +314,7 @@ void main() {
         findsOneWidget,
       );
 
-      // 在「跨脚本顺序」里停用脚本 B。
+      // 在「扩展音源切换顺序」里停用脚本 B。
       await tester.tap(
         find.descendant(
           of: rowKey('smart-script-s2'),
@@ -413,7 +413,7 @@ void main() {
         );
       }
       // 滚到底后还能看到最后一个分区。
-      expect(find.text('跨脚本顺序'), findsOneWidget);
+      expect(find.text('扩展音源切换顺序'), findsOneWidget);
     });
 
     testWidgets('130% 系统字号同样不溢出', (tester) async {
@@ -436,7 +436,7 @@ void main() {
         await tester.drag(find.byType(ListView), const Offset(0, -260));
         await tester.pump(const Duration(milliseconds: 80));
       }
-      expect(find.textContaining('还没有导入任何音源脚本'), findsOneWidget);
+      expect(find.textContaining('还没有添加扩展音源'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

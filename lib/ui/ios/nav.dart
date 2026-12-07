@@ -84,8 +84,8 @@ class IosScrollEdgeBackdrop extends StatelessWidget {
     required this.dark,
     this.maxTint,
     this.blurAlphaScale = 1.0,
-    this.featherStart = 0.56,
-    this.featherMid = 0.82,
+    this.featherStart = 0.52,
+    this.featherMid = 0.80,
     this.surfaceKey,
   });
 
@@ -112,8 +112,8 @@ class IosScrollEdgeBackdrop extends StatelessWidget {
     sigmaY: 18,
   );
 
-  static const double defaultMaxTintLight = 0.68;
-  static const double defaultMaxTintDark = 0.72;
+  static const double defaultMaxTintLight = 0.58;
+  static const double defaultMaxTintDark = 0.64;
 
   @override
   Widget build(BuildContext context) {
@@ -218,8 +218,8 @@ class IosTopBar extends StatelessWidget {
   /// 避免绘制越出 sliver 边界。
   final double softEdgeExtend;
 
-  /// 标题开始淡入的进度；0.35 之前一律透明。
-  static const double _titleFrom = 0.35;
+  /// 标题开始淡入的进度；0.48 之前一律透明，等大标题彻底淡出后才进场。
+  static const double _titleFrom = 0.48;
 
   @override
   Widget build(BuildContext context) {
@@ -254,15 +254,22 @@ class IosTopBar extends StatelessWidget {
         Positioned.fill(
           child: Padding(
             padding: EdgeInsets.only(top: safeTop),
-            child: Row(
-              children: [
-                SizedBox(width: IosKit.rowInset),
-                ?leading,
-                Expanded(
-                  // 未折叠时绝不把标题挂到树上：否则静止态的大标题与这里的
-                  // 折叠标题同时存在，find.text('首页') 一类断言会 findsNWidgets。
-                  child: titleAlpha > 0.02 && hasTitle
-                      ? Opacity(
+            // iOS 26 UINavigationBar：内联标题相对整条栏真正居中，不受
+            // leading / actions 宽度影响；控件层叠在标题之上，互不挤压。
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: <Widget>[
+                // 未折叠时绝不把标题挂到树上：否则静止态的大标题与这里的
+                // 折叠标题同时存在，find.text('首页') 一类断言会 findsNWidgets。
+                if (titleAlpha > 0.02 && hasTitle)
+                  Positioned.fill(
+                    child: Center(
+                      child: Padding(
+                        // 横向留出与左右按钮的碰撞余量（含 rowInset）。
+                        padding: EdgeInsets.symmetric(
+                          horizontal: IosKit.rowInset,
+                        ),
+                        child: Opacity(
                           opacity: titleAlpha,
                           child: Transform.scale(
                             scale: reduced ? 1.0 : (0.92 + 0.08 * p),
@@ -275,15 +282,19 @@ class IosTopBar extends StatelessWidget {
                                   .copyWith(color: MeiloSkin.text(isDark)),
                             ),
                           ),
-                        )
-                      : const SizedBox.shrink(),
+                        ),
+                      ),
+                    ),
+                  ),
+                Row(
+                  children: [
+                    SizedBox(width: IosKit.rowInset),
+                    ?leading,
+                    const Spacer(),
+                    if (actions.isNotEmpty) ...actions,
+                    SizedBox(width: IosKit.rowInset),
+                  ],
                 ),
-                if (actions.isEmpty)
-                  const SizedBox(width: IosKit.rowInset)
-                else ...[
-                  ...actions,
-                  const SizedBox(width: IosKit.rowInset),
-                ],
               ],
             ),
           ),

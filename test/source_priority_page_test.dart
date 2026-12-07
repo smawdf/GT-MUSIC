@@ -40,18 +40,18 @@ void main() {
 
   setUp(() => SharedPreferences.setMockInitialValues(<String, Object>{}));
 
-  testWidgets('开关一拨：state 落盘、路由器当场换顺序', (tester) async {
+  testWidgets('有内置音乐兜底时开关一拨：state 落盘、路由器当场换顺序', (tester) async {
     final state = AppState();
     final router = SourceRouter(
       customSpecs: const <SourceSpec>[],
       extraSpecs: <SourceSpec>[
-        _spec('builtin'),
+        _spec('kuwo.music'),
         _spec('${kLxSpecPrefix}wy', priority: 10),
       ],
     );
     await tester.pumpWidget(_host(state, router));
 
-    expect(find.text('社区脚本优先'), findsOneWidget);
+    expect(find.text('优先使用扩展音源'), findsOneWidget);
     expect(tester.widget<IosSwitch>(find.byType(IosSwitch)).value, isTrue);
 
     await tester.tap(find.byType(IosSwitch));
@@ -60,28 +60,63 @@ void main() {
     expect(tester.widget<IosSwitch>(find.byType(IosSwitch)).value, isFalse);
     expect(state.scriptsFirst, isFalse);
     expect(router.scriptsFirst, isFalse);
-    expect(router.order().first.id, 'builtin');
+    expect(router.order().first.id, 'kuwo.music');
+  });
+
+  testWidgets('无内置音乐兜底时隐藏优先开关，预览只列音乐线路', (tester) async {
+    final state = AppState();
+    final router = SourceRouter(
+      customSpecs: const <SourceSpec>[],
+      extraSpecs: <SourceSpec>[
+        _spec('${kLxSpecPrefix}wy', priority: 10),
+        _spec('echo'),
+        _spec('subsonic'),
+      ],
+    );
+    await tester.pumpWidget(_host(state, router));
+
+    expect(find.text('优先使用扩展音源'), findsNothing);
+    expect(find.byType(IosSwitch), findsNothing);
+    expect(find.text('扩展音源顺序'), findsOneWidget);
+    expect(find.text('test·lx-wy'), findsOneWidget);
+    expect(find.text('test·echo'), findsNothing);
+    expect(find.text('test·subsonic'), findsNothing);
+  });
+
+  testWidgets('无音乐线路时预览给出引导空态', (tester) async {
+    final state = AppState();
+    final router = SourceRouter(
+      customSpecs: const <SourceSpec>[],
+      extraSpecs: <SourceSpec>[_spec('echo')],
+    );
+    await tester.pumpWidget(_host(state, router));
+
+    expect(find.text('暂无已启用的音乐音源'), findsOneWidget);
+    expect(find.textContaining('去「扩展音源」导入或启用'), findsWidgets);
   });
 
   testWidgets('没有脚本时给出空态，链路段照实报头几条', (tester) async {
     final state = AppState();
     final router = SourceRouter(
       customSpecs: const <SourceSpec>[],
-      extraSpecs: <SourceSpec>[_spec('builtin', seed: 90)],
+      extraSpecs: <SourceSpec>[_spec('kuwo.music', seed: 90)],
     );
     await tester.pumpWidget(_host(state, router));
 
-    expect(find.text('还没有导入脚本'), findsOneWidget);
+    expect(find.text('还没有导入音乐扩展音源'), findsOneWidget);
     // spec.label = 平台·名字
-    expect(find.text('test·builtin'), findsOneWidget);
-    // 内部术语换成用户能读懂的「默认顺序」。
-    expect(find.textContaining('默认顺序 90'), findsOneWidget);
+    expect(find.text('test·kuwo.music'), findsOneWidget);
+    // 内部术语换成用户能读懂的「默认排第 N 位」。
+    expect(find.textContaining('默认排第 90 位'), findsOneWidget);
   });
 
   testWidgets('上移下移改的是脚本表顺序，也就是试链顺序', (tester) async {
     final state = AppState();
     state.markLxScripts(<LxScript>[_script(_rawA), _script(_rawB)]);
-    final router = SourceRouter(customSpecs: const <SourceSpec>[]);
+    final router = SourceRouter(
+      customSpecs: const <SourceSpec>[],
+      extraSpecs: <SourceSpec>[_spec('kuwo.music')],
+    );
 
     await tester.pumpWidget(_host(state, router));
     expect(find.text('1. 甲源'), findsOneWidget);

@@ -225,12 +225,14 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
         await biliOpener(rb);
         return;
       }
+      if (rb.sourceId == RemoteBook.t78) {
+        throw const RemoteCatalogException('该听书源已下线，请改用其他听书源');
+      }
       final book = switch (rb.sourceId) {
         RemoteBook.kuwo => await _svc.kuwo.loadBook(rb),
         RemoteBook.kuwoTs => await _svc.kuwo.loadTingshuBook(rb),
         RemoteBook.qtfm => await _svc.qtfm.loadBook(rb),
         RemoteBook.bili => await _svc.bili.loadBook(rb),
-        RemoteBook.t78 => await _svc.t78.loadBook(rb),
         _ => await _svc.remote.loadBook(rb),
       };
       widget.state.adoptRemote(book);

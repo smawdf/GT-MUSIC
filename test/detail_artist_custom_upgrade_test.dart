@@ -16,6 +16,7 @@ import 'package:gt_listen/music_search_rows.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/artist_page.dart';
 import 'package:gt_listen/ui/custom_playlist_page.dart';
+import 'package:gt_listen/ui/ios/nav.dart';
 import 'package:gt_listen/ui/pressable.dart';
 import 'package:gt_listen/ui/tint_face.dart';
 import 'package:gt_listen/ui/toast.dart';
@@ -316,7 +317,7 @@ void main() {
 
   group('ArtistPage：Apple 动效与版式', () {
     testWidgets('卡片用 AppleCardPressable；滚动用 BouncingScrollPhysics；'
-        '底部留白含安全区；简介用 AnimatedSize；收藏圆用 BackdropFilter', (tester) async {
+        '底部留白含安全区；简介用 AnimatedSize；顶栏三键统一玻璃材质', (tester) async {
       const bottomInset = EdgeInsets.only(bottom: 24);
       await tester.pumpWidget(
         artistHost(
@@ -404,15 +405,21 @@ void main() {
       );
       expect(spacer.height, bottomInset.bottom + 76 + 14 + 24);
 
-      // 顶栏转实色后，收藏圆不再各自叠一层 14 半径的嵌套 BackdropFilter
-      // （Issue #2：滚动时每帧多开一次离屏管线）。顶栏的毛玻璃由外层
-      // IosTopBar 统一提供。
-      final favorite = find.byKey(const ValueKey('artist-favorite'));
-      final backdrop = find.descendant(
-        of: favorite,
-        matching: find.byType(BackdropFilter),
+      // 旧版「收藏键卸掉嵌套 BackdropFilter」已升级为统一液态玻璃按钮：
+      // 返回 / 收藏 / 更多都用 IosGlassPillButton，材质由 IosKit 统一提供。
+      for (final key in <String>['artist-back', 'artist-favorite', 'artist-more']) {
+        expect(
+          find.ancestor(
+            of: find.byKey(ValueKey(key)),
+            matching: find.byType(IosGlassPillButton),
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(
+        find.byKey(const ValueKey('artist-topbar-backdrop')),
+        findsOneWidget,
       );
-      expect(backdrop, findsNothing);
     });
   });
 
@@ -560,7 +567,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
     });
 
-    testWidgets('顶栏圆用 BackdropFilter；底部留白含常驻底栏高度；加载态用骨架屏', (tester) async {
+    testWidgets('自建歌单顶栏圆用 BackdropFilter；底部留白含常驻底栏高度；加载态用骨架屏', (tester) async {
       const bottomInset = EdgeInsets.only(bottom: 20);
       final pl = await makePlaylist();
       final state = AppState();
@@ -569,17 +576,19 @@ void main() {
       );
       await settle(tester);
 
-      // 顶栏左侧返回圆背后的毛玻璃。
-      final back = find.byKey(const ValueKey<String>('custom-playlist-back'));
-      expect(
-        find.descendant(of: back, matching: find.byType(BackdropFilter)),
-        findsOneWidget,
-      );
-      final more = find.byKey(const ValueKey<String>('custom-playlist-more'));
-      expect(
-        find.descendant(of: more, matching: find.byType(BackdropFilter)),
-        findsOneWidget,
-      );
+      // 自建歌单仍沿用旧版双玻璃圆；歌手页已升级为统一 IosGlassPillButton。
+      for (final key in <String>[
+        'custom-playlist-back',
+        'custom-playlist-more',
+      ]) {
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey(key)),
+            matching: find.byType(BackdropFilter),
+          ),
+          findsOneWidget,
+        );
+      }
 
       // 背景渐变走 TweenAnimationBuilder<Color?>。
       final tintAnimations = tester.widgetList<TweenAnimationBuilder<Color?>>(

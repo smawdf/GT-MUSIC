@@ -36,7 +36,7 @@ void main() {
   testWidgets('没有脚本时给出空态，导入后就变成一行可关可删的条目', (tester) async {
     final state = AppState();
     await tester.pumpWidget(_host(state));
-    expect(find.text('还没有脚本'), findsOneWidget);
+    expect(find.text('还没有音乐扩展音源'), findsOneWidget);
 
     await _pasteAndImport(tester, _raw);
 
@@ -44,7 +44,7 @@ void main() {
     expect(state.lxScripts.single.name, '测试源');
     expect(state.lxScripts.single.enabled, isTrue);
     expect(find.text('测试源'), findsOneWidget);
-    expect(find.text('还没有脚本'), findsNothing);
+    expect(find.text('还没有音乐扩展音源'), findsNothing);
     // 副标题报身份，不报「已导入」之类的一次性消息。
     expect(find.text('v1.2.0 · 本地'), findsOneWidget);
 
@@ -91,7 +91,7 @@ void main() {
     await tester.tap(find.text('删除脚本'));
     await tester.pumpAndSettle();
     expect(state.lxScripts, isEmpty);
-    expect(find.text('还没有脚本'), findsOneWidget);
+    expect(find.text('还没有音乐扩展音源'), findsOneWidget);
 
     await tester.pump(const Duration(seconds: 3));
   });

@@ -156,7 +156,7 @@ void main() {
 
     expect(picker.calls, 1);
     expect(state.lxScripts, isEmpty);
-    expect(find.text('还没有脚本'), findsOneWidget);
+    expect(find.text('还没有音乐扩展音源'), findsOneWidget);
     expect(find.text('没导入的'), findsNothing);
 
     await tester.pump(const Duration(seconds: 3));

@@ -587,7 +587,7 @@ final class LxSourceHub {
   SourceSpec _specForBili() => SourceSpec(
     id: '$kLxSpecPrefix$kLxBiliSource',
     platform: '哔哩哔哩',
-    name: '社区脚本',
+    name: '扩展音源',
     desc: 'LX 音源脚本（B站，取不到回落官方 DASH 音轨）',
     // 与其它 LX 链路保持一致：scriptsFirst=true 时优先于内置 bili.playurl；
     // 没有启用支持 bili 的脚本时 accepts 返回 false 直接跳过，失败自动回落原兜底。
@@ -616,7 +616,7 @@ final class LxSourceHub {
   SourceSpec _specFor(String lxSource, MusicPlatform platform) => SourceSpec(
     id: '$kLxSpecPrefix$lxSource',
     platform: platform.label,
-    name: '社区脚本',
+    name: '扩展音源',
     desc: 'LX 音源脚本（用户导入，逐条试）',
     // 用户亲手导入并启用的脚本，明示优先级压过学习出来的权重，
     // 理由见 SourceSpec.priority。

@@ -8,12 +8,13 @@ import '../source.dart';
 import '../source_rules.dart';
 import 'ios/kit.dart';
 
-/// 设置 →「音源链路」。
+/// 设置 →「听书源」线路状态页。
 ///
-/// 这一页只做一件事：把「现在有哪几条链路、各自什么状态」如实摊开。用户遇到
+/// 这一页只做一件事：把「现在有哪几条听书线路、各自什么状态」如实摊开。用户遇到
 /// 「某本书放不出来」时，最需要知道的不是「请检查网络」，而是「回声那条链路
 /// 刚被 412 顶回来，冷却还剩 38 秒」。这些都是运行时已有的数据（SourceStat），
-/// 不额外发请求，也不做任何联网 —— 打开就能看。
+/// 不额外发请求，也不做任何联网 —— 打开就能看。音乐扩展音源、自建库、内置音乐
+/// 兜底都不属于这里，全部过滤掉。
 ///
 /// 与 lib/ui/sheet.dart 里的「音源说明」不是一回事：那张 sheet 讲的是每个平台
 /// 是什么、为什么接得进或接不进；这一页讲的是**此刻**这十几条链路的健康度。
@@ -55,11 +56,17 @@ class SourceRulesPage extends StatelessWidget {
       return st != null && st.samples >= 3 && st.ok == 0;
     }
 
+    // 这一页是听书线路状态页：音乐扩展音源、自建库、内置音乐兜底都不摆进来。
+    bool isListenSpec(SourceSpec s) =>
+        !s.id.startsWith(kLxSpecPrefix) &&
+        s.id != 'subsonic' &&
+        s.id != 'kuwo.music';
     final specs = <SourceSpec>[
       for (final s in router.specs)
-        if (!neverWorks(s)) s,
+        if (isListenSpec(s) && !neverWorks(s)) s,
     ];
-    final hiddenCount = router.specs.length - specs.length;
+    final hiddenCount =
+        router.specs.where(isListenSpec).length - specs.length;
     // 规则源那一坨（版本 v0 / 来源 / 条数 0 / 白名单）在没有规则时纯是噪音，
     // 整段收起；只有真的有规则、白名单或装载告警时才出现。
     final showRules =
@@ -87,16 +94,16 @@ class SourceRulesPage extends StatelessWidget {
       final bits = <String>[];
       // 「种子」是调度器内部的装配序号：用户看到只会问「种子是什么」。
       // 换成「默认顺序」，说的是它真正的作用 —— 还没实测数据时按这个先后试。
-      if (spec.seed != 0) bits.add('默认顺序 ${spec.seed}');
+      if (spec.seed != 0) bits.add('默认排第 ${spec.seed} 位');
       if (stat != null && stat.samples > 0) {
-        bits.add('可用性 ${stat.availabilityText}');
+        bits.add('成功率 ${stat.availabilityText}');
         bits.add('${stat.ok}/${stat.samples} 成功');
         if (stat.lastMs > 0) bits.add('${stat.lastMs} ms');
       } else {
-        bits.add('还没有实测数据（先按默认顺序试）');
+        bits.add('暂无播放记录（按默认顺序尝试）');
       }
       if (cooling && left != null) {
-        bits.add('冷却中（还剩 ${left.inSeconds}s）');
+        bits.add('暂不可用（还剩 ${left.inSeconds}s）');
       }
       final reason = cooling ? (stat?.cooldownReason ?? '') : '';
 
@@ -166,7 +173,7 @@ class SourceRulesPage extends StatelessWidget {
               IosListRow(title: '白名单', subtitle: hostText),
               if (rules.errors.isNotEmpty)
                 IosListRow(
-                  title: '装载告警',
+                  title: '配置异常提醒',
                   footer: Text(
                     rules.errors.take(3).join('\n'),
                     style: MeiloType.footnote(tracking)
@@ -178,22 +185,28 @@ class SourceRulesPage extends StatelessWidget {
         ],
         sectionHeader(
           hiddenCount == 0
-              ? '链路（共 ${specs.length} 条）'
-              : '链路（共 ${specs.length} 条 · 已隐藏 $hiddenCount 条从未成功）',
+              ? '听书线路（共 ${specs.length} 条）'
+              : '听书线路（共 ${specs.length} 条 · 已隐藏 $hiddenCount 条从未成功）',
+        ),
+        IosFooterText(
+          '用于有声书与评书播放，播不了时会自动尝试下一条可用线路。',
         ),
         if (specs.isEmpty)
-          IosEmpty(icon: AppIcons.linkOff, title: '暂无可用音源线路')
+          IosEmpty(icon: AppIcons.linkOff, title: '暂无可用听书线路')
         else
           IosPlainList(
             dark: dark,
             children: [for (final spec in specs) chainRow(spec)],
           ),
+        IosFooterText(
+          '用于有声书与评书播放，播不了时会自动尝试下一条可用线路。',
+        ),
         if (hiddenCount > 0)
           Padding(
             padding: const EdgeInsets.only(top: 10),
             child: IosFooterText(
               '已隐藏 $hiddenCount 条试过多次、一次都没成功的链路；'
-              '完整清单与最近一次体检见「音源体检」。',
+              '完整清单与最近一次检测见「可用性检测」。',
             ),
           ),
       ],

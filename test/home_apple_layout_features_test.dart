@@ -204,6 +204,7 @@ void main() {
     final replayBtn = find.byKey(const ValueKey<String>('home-replay-btn'));
     expect(accountBtn, findsOneWidget);
     expect(replayBtn, findsOneWidget);
+    expect(tester.getSize(replayBtn).width, greaterThanOrEqualTo(56));
     await tester.tap(accountBtn);
     await tester.pump();
     expect(account, 1);
@@ -231,10 +232,39 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(titleAtRest().opacity, lessThan(0.5));
+    final bar = find.byKey(const ValueKey<String>('home-top-bar'));
     expect(find.descendant(
-      of: find.byKey(const ValueKey<String>('home-top-bar')),
+      of: bar,
       matching: find.text('首页'),
     ), findsOneWidget);
+
+    // 上滑折叠后：两个按钮仍在顶栏内且可点，不会随列表滚入遮罩消失。
+    expect(find.descendant(of: bar, matching: accountBtn), findsOneWidget);
+    expect(find.descendant(of: bar, matching: replayBtn), findsOneWidget);
+    await tester.tap(accountBtn);
+    await tester.pump();
+    expect(account, 2);
+    await tester.tap(replayBtn);
+    await tester.pump();
+    expect(replay, 2);
+
+    // 中段折叠态不允许大小两个「首页」同时可见（大标题与折叠小标题错开）。
+    // 拖回折叠中段：大标题 opacity 与折叠标题 presence 不应重叠。
+    await tester.drag(scrollable, const Offset(0, 130));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final p = tester.widget<Opacity>(
+      find.ancestor(
+        of: find.byKey(titleKey),
+        matching: find.byType(Opacity),
+      ),
+    ).opacity;
+    final small = find.descendant(
+      of: find.byKey(const ValueKey<String>('home-top-bar')),
+      matching: find.text('首页'),
+    );
+    expect(p > 0 && small.evaluate().isNotEmpty, isFalse,
+        reason: '中段折叠态不能同时看到大标题和折叠小标题');
   });
 
   testWidgets('iOS 下拉刷新存在，Material RefreshIndicator 不再出现', (tester) async {

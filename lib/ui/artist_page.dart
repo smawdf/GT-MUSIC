@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
@@ -28,6 +27,7 @@ import 'snap_row.dart';
 import 'ios/app_icons.dart';
 import 'ios/context_menu.dart';
 import 'ios/kit.dart';
+import 'ios/nav.dart';
 import 'ios/sheet.dart';
 import 'ios/swipe_track_row.dart';
 import 'tint_face.dart';
@@ -976,8 +976,9 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     final size = MediaQuery.sizeOf(context);
     // 大图高度：跟着宽度走（竖屏就是一整块近方图），但也别把矮屏幕整个吃掉。
     final heroHeight = math
-        .min(size.width * 0.92, size.height * 0.50)
-        .clamp(240.0, 420.0);
+        .min(size.width * 1.02, size.height * 0.54)
+        .clamp(260.0, 440.0)
+        .toDouble();
     final topInset = MediaQuery.paddingOf(context).top;
     // 整页都是取色底 + 全白字，所以把子树钉成深色：所有 Ios 控件自动走
     // 深色 token（白字、深色发丝线），不用给每一行单独传一遍颜色。
@@ -1047,8 +1048,12 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                           SliverList.list(
                             children: [
                               _hero(detail.profile, heroHeight),
-                              const SizedBox(height: 8),
-                              _identity(detail.profile),
+                              const SizedBox(height: 2),
+                              _identity(
+                                detail.profile,
+                                heroHeight: heroHeight,
+                                topInset: topInset,
+                              ),
                               const SizedBox(height: 20),
                               _actions(detail),
                               const SizedBox(height: MeiloSkin.gapCard),
@@ -1183,138 +1188,67 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     );
   }
 
-  /// 顶部栏压在整页之上：没滚动时名字隐去、返回键是半透明黑圆；
-  /// 大图快滚出屏幕时页面底色渐渐盖上来，标题与返回键换成常规配色。
+  /// 顶部栏压在整页之上：静止时只留玻璃圆钮，滚过大图后共用详情页的
+  /// 柔边底衬与居中标题；按钮统一走 [IosGlassPillButton]。
   Widget _topBar({
     required double heroHeight,
     required double topInset,
     required String title,
   }) {
-    final tracking = iosTracking(context);
+    final collapseStart =
+        (heroHeight - topInset - IosKit.toolbarContent).clamp(
+          40.0,
+          double.infinity,
+        ).toDouble();
     return Positioned(
       top: 0,
       left: 0,
       right: 0,
-      child: ValueListenableBuilder<double>(
-        valueListenable: _offset,
-        builder: (context, off, _) {
-          final solid =
-              ((off - (heroHeight - topInset - IosKit.toolbarContent)) / 48)
-                  .clamp(0.0, 1.0);
-          final Widget bar = Container(
-            height: topInset + IosKit.toolbarContent,
-            padding: EdgeInsets.only(top: topInset),
-            decoration: BoxDecoration(
-              // 收起态顶栏不画实心条：实心条无论怎么调都会留一道横线
-              // （底边明度台阶 + 发丝描边），Apple 的 nav bar 是模糊材质、
-              // 底边渐隐，压根看不见边。这里同样做成向下淡出的同色压暗。
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  _tone(0.34).withValues(alpha: solid),
-                  _tone(0.34).withValues(alpha: solid * 0.82),
-                  _tone(0.34).withValues(alpha: 0),
-                ],
-                stops: const [0.0, 0.62, 1.0],
+      child: DetailScrollTopBar(
+        scrollOffset: _offset,
+        topInset: topInset,
+        title: title,
+        titleKey: const ValueKey('artist-topbar-title'),
+        backdropKey: const ValueKey('artist-topbar-backdrop'),
+        tintFace: TintFace(_tint),
+        collapseStart: collapseStart,
+        collapseEnd: (collapseStart + 48)
+            .clamp(88.0, double.infinity)
+            .toDouble(),
+        leading: SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(
+            child: IosGlassPillButton(
+              onTap: widget.onClose,
+              semanticLabel: '返回',
+              dark: true,
+              width: 38,
+              height: 38,
+              child: const KeyedSubtree(
+                key: ValueKey('artist-back'),
+                child: Icon(
+                  AppIcons.playlistBack,
+                  size: MeiloSkin.fabIcon,
+                  color: Colors.white,
+                ),
               ),
             ),
-            child: Row(
-              children: [
-                const SizedBox(width: 6),
-                Semantics(
-                  button: true,
-                  label: '返回',
-                  child: Pressable(
-                    key: const ValueKey('artist-back'),
-                    onTap: widget.onClose,
-                    builder: (context, pressed) {
-                      final backCircle = Container(
-                        width: MeiloSkin.iconButton,
-                        height: MeiloSkin.iconButton,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Color.lerp(
-                            Colors.black.withValues(
-                              alpha: pressed ? 0.34 : 0.24,
-                            ),
-                            Colors.transparent,
-                            solid,
-                          ),
-                          border: Border.all(
-                            color: Colors.white.withValues(
-                              alpha: 0.16 * (1 - solid),
-                            ),
-                          ),
-                        ),
-                        child: Icon(
-                          AppIcons.playlistBack,
-                          size: MeiloSkin.fabIcon,
-                          color: Colors.white,
-                        ),
-                      );
-                      return AnimatedScale(
-                        scale: pressed ? 0.94 : 1,
-                        duration: Motion.fast,
-                        curve: Motion.pop,
-                        child: ClipOval(
-                          child: solid >= 0.99
-                              ? backCircle
-                              : BackdropFilter(
-                                  filter: ImageFilter.blur(
-                                    sigmaX: 14 * (1 - solid),
-                                    sigmaY: 14 * (1 - solid),
-                                  ),
-                                  child: backCircle,
-                                ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Opacity(
-                    opacity: solid,
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: MeiloType.style(
-                        size: MeiloSkin.cardTitle,
-                        weight: FontWeight.w600,
-                        color: Colors.white,
-                        tracking: tracking,
-                      ),
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      _topBarFavorite(),
-                      const SizedBox(width: 8),
-                      _topBarMore(),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          );
-          if (solid <= 0.001) return bar;
-          // 收起后是 iOS 那种「模糊材质」：底下的封面被糊成一团色，再压一层
-          // 同色渐变，标题永远读得清，也看不出顶栏的边在哪。ClipRect 收边，
-          // sigma 跟着 solid 走 —— 没滚起来时 blur 为 0，不白付一次离屏。
-          return ClipRect(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 18 * solid, sigmaY: 18 * solid),
-              child: bar,
-            ),
-          );
-        },
+          ),
+        ),
+        trailing: <Widget>[
+          SizedBox(
+            width: 44,
+            height: 44,
+            child: Center(child: _topBarFavorite()),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 44,
+            height: 44,
+            child: Center(child: _topBarMore()),
+          ),
+        ],
       ),
     );
   }
@@ -1461,111 +1395,154 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
 
   /// 名字块：Apple 把名字放在图**下方**的取色面上 —— 大字白名 + 简洁档案行。
   /// 压在图上会跟封面抢，图也被迫压暗一大块，反而不像 Apple。
-  Widget _identity(ArtistProfile p) {
+  Widget _identity(
+    ArtistProfile p, {
+    required double heroHeight,
+    required double topInset,
+  }) {
     final tracking = iosTracking(context);
+    final collapseStart =
+        (heroHeight - topInset - IosKit.toolbarContent).clamp(
+          40.0,
+          double.infinity,
+        ).toDouble();
+    final collapseEnd = (collapseStart + 48)
+        .clamp(88.0, double.infinity)
+        .toDouble();
     final facts = <String>[
       if (p.aliases.isNotEmpty) p.aliases,
       p.source.label,
       if (p.songCount > 0) '${p.songCount} 首歌曲',
       if (p.albumCount > 0) '${p.albumCount} 张专辑',
     ].join(' · ');
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          AnimatedBuilder(
-            animation: _enter,
-            builder: (context, child) {
-              final reduced = Motion.reduced(context);
-              final t = reduced
-                  ? 1.0
-                  : Motion.enter.transform(_enter.value.clamp(0.0, 1.0));
-              return Opacity(
-                opacity: t.clamp(0.0, 1.0),
-                child: Transform.translate(
-                  offset: Offset(0, (1 - t) * 14),
-                  child: child,
-                ),
-              );
-            },
-            child: Text(
-              p.name,
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: MeiloType.style(
-                size: 34,
-                lineHeight: 40,
-                weight: FontWeight.w700,
-                color: Colors.white,
-                tracking: tracking,
-              ),
+    return Transform.translate(
+      offset: const Offset(0, -6),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            ValueListenableBuilder<double>(
+              valueListenable: _offset,
+              builder: (context, off, _) {
+                final collapse = detailTopBarCollapseProgress(
+                  off,
+                  start: collapseStart,
+                  end: collapseEnd,
+                );
+                return AnimatedBuilder(
+                  animation: _enter,
+                  builder: (context, child) {
+                    final reduced = Motion.reduced(context);
+                    final t = reduced
+                        ? 1.0
+                        : Motion.enter.transform(
+                            _enter.value.clamp(0.0, 1.0),
+                          );
+                    final enterOpacity = t.clamp(0.0, 1.0).toDouble();
+                    return Opacity(
+                      // 顶栏标题出现时这枚大名字必须已经让位，不然两处同时亮。
+                      opacity: math
+                          .min(enterOpacity, 1.0 - collapse)
+                          .clamp(0.0, 1.0)
+                          .toDouble(),
+                      child: Transform.translate(
+                        offset: Offset(0, (1 - t) * 14),
+                        child: child,
+                      ),
+                    );
+                  },
+                  child: Text(
+                    p.name,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: MeiloType.style(
+                      size: 34,
+                      lineHeight: 40,
+                      weight: FontWeight.w700,
+                      color: Colors.white,
+                      tracking: tracking,
+                    ),
+                  ),
+                );
+              },
             ),
-          ),
-          if (facts.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            // 档案行本身就是换源入口（点一下弹平台表）。文案一个字不改：
-            // 它是这一页的「身份指纹」，行里再加一枚下拉箭头就够了。
-            Pressable(
-              key: const ValueKey('artist-source-switcher'),
-              onTap: () => unawaited(_openSourceSwitcher()),
-              builder: (context, pressed) => Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    Flexible(
-                      child: Text(
-                        facts,
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: MeiloType.footnote(tracking).copyWith(
-                          color: Colors.white.withValues(
-                            alpha: pressed ? 0.92 : 0.72,
+            if (facts.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              // 档案行本身就是换源入口（点一下弹平台表）。文案一个字不改：
+              // 它是这一页的「身份指纹」，只把行本身换成液态玻璃胶囊。
+              Pressable(
+                key: const ValueKey('artist-source-switcher'),
+                onTap: () => unawaited(_openSourceSwitcher()),
+                builder: (context, pressed) => Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(
+                      alpha: pressed ? 0.20 : 0.14,
+                    ),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.20),
+                      width: 0.5,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      Flexible(
+                        child: Text(
+                          facts,
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: MeiloType.footnote(tracking).copyWith(
+                            color: Colors.white.withValues(
+                              alpha: pressed ? 0.95 : 0.80,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 3),
-                    Icon(
-                      AppIcons.chevronDown,
-                      size: 13,
-                      color: Colors.white.withValues(
-                        alpha: pressed ? 0.92 : 0.55,
+                      const SizedBox(width: 4),
+                      Icon(
+                        AppIcons.chevronDown,
+                        size: 13,
+                        color: Colors.white.withValues(alpha: 0.65),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-          // 自动兜底匹配到的平台：说清楚「你在看的是另一个源上的同一个人」，
-          // 顺手把「点按切回原平台」这条出路指出来 —— 一句写着「点按切换平台」
-          // 却点不动的说明文字，比不说更糟。
-          if (_autoMatchedSource)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Semantics(
-                button: true,
-                label: '切换平台',
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => unawaited(_openSourceSwitcher()),
-                  child: Text(
-                    '已自动匹配 ${p.source.label} · 点按切换平台',
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: MeiloType.caption1(tracking)
-                        .copyWith(color: Colors.white.withValues(alpha: 0.46)),
+                    ],
                   ),
                 ),
               ),
-            ),
-        ],
+            ],
+            // 自动兜底匹配到的平台：说清楚「你在看的是另一个源上的同一个人」，
+            // 顺手把「点按切回原平台」这条出路指出来 —— 一句写着「点按切换平台」
+            // 却点不动的说明文字，比不说更糟。
+            if (_autoMatchedSource)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Semantics(
+                  button: true,
+                  label: '切换平台',
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => unawaited(_openSourceSwitcher()),
+                    child: Text(
+                      '已自动匹配 ${p.source.label} · 点按切换平台',
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: MeiloType.caption1(tracking)
+                          .copyWith(color: Colors.white.withValues(alpha: 0.46)),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1580,37 +1557,18 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
 
   /// 顶栏右上角的收藏歌手玻璃圆（与专辑页 / 歌单页同一手感）。
   Widget _topBarFavorite() {
-    return Semantics(
-      button: true,
-      label: _favorite ? '已收藏' : '收藏歌手',
-      child: Pressable(
+    return IosGlassPillButton(
+      onTap: _toggleFavorite,
+      semanticLabel: _favorite ? '已收藏' : '收藏歌手',
+      dark: true,
+      width: 38,
+      height: 38,
+      child: KeyedSubtree(
         key: const ValueKey('artist-favorite'),
-        onTap: _toggleFavorite,
-        builder: (context, pressed) => AnimatedScale(
-          scale: pressed ? 0.92 : 1,
-          duration: Motion.fast,
-          curve: Curves.easeOut,
-          // 顶栏转实色后这颗圆不再叠自己的 BackdropFilter：一层嵌套模糊
-          // 会在滚动时让每一帧多开一次离屏管线，而底下已经是实色页头。
-          child: ClipOval(
-            child: Container(
-              width: MeiloSkin.iconButton,
-              height: MeiloSkin.iconButton,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: Colors.black.withValues(alpha: pressed ? 0.34 : 0.24),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.16),
-                ),
-              ),
-              child: Icon(
-                _favorite ? AppIcons.heartFilled : AppIcons.heartOutline,
-                size: 20,
-                color: _favorite ? const Color(0xFFFF6B81) : Colors.white,
-              ),
-            ),
-          ),
+        child: Icon(
+          _favorite ? AppIcons.heartFilled : AppIcons.heartOutline,
+          size: 20,
+          color: _favorite ? MeiloSkin.appleMusicRedDark : Colors.white,
         ),
       ),
     );
@@ -1629,36 +1587,17 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
       enabled: enabled,
       label: '更多操作',
       child: Builder(
-        builder: (anchor) => Pressable(
-          key: const ValueKey('artist-more'),
+        builder: (anchor) => IosGlassPillButton(
           onTap: enabled ? () => _openArtistMenu(anchor) : null,
-          builder: (context, pressed) => AnimatedScale(
-            scale: pressed ? 0.92 : 1,
-            duration: Motion.fast,
-            curve: Curves.easeOut,
-            // 同上：实色顶栏上不再叠嵌套模糊。
-            child: ClipOval(
-              child: Container(
-                width: MeiloSkin.iconButton,
-                height: MeiloSkin.iconButton,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.black.withValues(
-                    alpha: enabled ? (pressed ? 0.34 : 0.24) : 0.12,
-                  ),
-                  border: Border.all(
-                    color: Colors.white.withValues(
-                      alpha: enabled ? 0.16 : 0.08,
-                    ),
-                  ),
-                ),
-                child: Icon(
-                  AppIcons.more,
-                  size: 20,
-                  color: Colors.white.withValues(alpha: enabled ? 1 : 0.35),
-                ),
-              ),
+          dark: true,
+          width: 38,
+          height: 38,
+          child: KeyedSubtree(
+            key: const ValueKey('artist-more'),
+            child: Icon(
+              AppIcons.more,
+              size: 20,
+              color: Colors.white.withValues(alpha: enabled ? 1 : 0.35),
             ),
           ),
         ),
@@ -1867,14 +1806,13 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           HapticFeedback.selectionClick();
           setState(() => _songsExpanded = true);
         },
-        pressedScale: 0.98,
-        borderRadius: MeiloSkin.radiusCard,
+        pressedScale: 0.97,
+        borderRadius: 999,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(MeiloSkin.radiusCard),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+            color: Colors.white.withValues(alpha: 0.11),
+            borderRadius: BorderRadius.circular(999),
           ),
           child: Row(
             children: <Widget>[
@@ -2067,9 +2005,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
             width: double.infinity,
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(IosKit.cardRadius),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+              color: Colors.white.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(20),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2562,7 +2499,7 @@ class _SortPill extends StatelessWidget {
             color: active
                 ? Colors.white.withValues(alpha: 0.22)
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
+            borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
             label,
@@ -2581,8 +2518,7 @@ class _SortPill extends StatelessWidget {
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+        borderRadius: BorderRadius.circular(999),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

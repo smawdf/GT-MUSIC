@@ -50,7 +50,6 @@ import 'music_search.dart';
 import 'music_search_rows.dart';
 import 'music_book.dart';
 import 'palette.dart';
-import 't78_catalog.dart';
 import 'player.dart';
 import 'qtfm_catalog.dart';
 import 'remote_catalog.dart';
@@ -128,9 +127,6 @@ void main() async {
   // 音频焦点改由 PlayerService 自己接管：别的 App 抢走焦点再还回来时，
   // 「用户按过暂停就不续播、我们在放才续播」的规则在 PlayerService 里实现。
   PlayerService.handleSystemInterruptions = true;
-  // 七八听书书目随包带一份（760KB 本地索引），启动时读进内存；
-  // 这样第一次搜索不用下 5.4MB RSS，后台解析不会再拖住播放。
-  unawaited(T78Catalog.loadBundledIndex());
   await LiquidGlassWidgets.initialize();
   // Skia（模拟器 / 无 Vulkan 老机）上库的玻璃只剩磨砂、没有折射，底栏那三块
   // 玻璃改走 lib/core/skia_glass.dart 的自采样面 —— shader 先编译好，
@@ -1500,11 +1496,15 @@ class _ShellState extends State<Shell>
     // 歌：QQ / 酷狗那几条 rid 拼不回来，回搜一次把播放标识补上。
     final rescued = await _rescueMusicBook(rb);
     if (rescued != null) return rescued;
+    // 历史收藏里的七八听书旧书：源站已下线，明确报错而不是拿旧 rid 去撞
+    // 别家接口。RemoteBook.t78 常量与 'x' 前缀解析保留只为只读兼容。
+    if (rb.sourceId == RemoteBook.t78) {
+      throw const RemoteCatalogException('该听书源已下线，请改用其他听书源');
+    }
     final kuwo = KuwoCatalog(HttpClient());
     final echo = RemoteCatalog(HttpClient());
     final qtfm = QtfmCatalog(HttpClient());
     final bili = BiliCatalog(HttpClient());
-    final t78 = T78Catalog(HttpClient());
     // 自建库要按设置里那份配置现拼签名地址，所以单独一支，晚建晚关。
     SubsonicClient? sub;
     try {
@@ -1520,7 +1520,6 @@ class _ShellState extends State<Shell>
         RemoteBook.kuwoTs => await kuwo.loadTingshuBook(rb),
         RemoteBook.qtfm => await qtfm.loadBook(rb),
         RemoteBook.bili => await bili.loadBook(rb),
-        RemoteBook.t78 => await t78.loadBook(rb),
         // 歌曲的单集表是本地拼的（一首歌一条音轨），不打网络；直链等到真
         // 开播那一刻才去换。
         // 酷我音乐（localId 前缀 u）也走这条：它的 rid 就是数字歌曲 id，
@@ -1540,7 +1539,6 @@ class _ShellState extends State<Shell>
       echo.dispose();
       qtfm.dispose();
       bili.dispose();
-      t78.dispose();
       sub?.dispose();
     }
   }

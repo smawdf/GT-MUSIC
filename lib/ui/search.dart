@@ -23,7 +23,6 @@ import '../qtfm_catalog.dart';
 import '../remote_catalog.dart';
 import '../song_queue.dart';
 import '../state.dart';
-import '../t78_catalog.dart';
 import 'common.dart';
 import 'ios/category_grid.dart';
 import 'ios/kit.dart';
@@ -108,7 +107,6 @@ class _SearchViewState extends State<SearchView> {
   final KuwoCatalog _kuwo = KuwoCatalog(HttpClient());
   final QtfmCatalog _qtfm = QtfmCatalog(HttpClient());
   final BiliCatalog _bili = BiliCatalog(HttpClient());
-  final T78Catalog _t78 = T78Catalog(HttpClient());
 
   /// 听歌那一路：网易云搜歌（搜索接口匿名可打，换直链是播放时的事）。
   ///
@@ -124,7 +122,6 @@ class _SearchViewState extends State<SearchView> {
         kuwo: _kuwo,
         qtfm: _qtfm,
         bili: _bili,
-        t78: _t78,
         netease: _netease,
       );
   List<RemoteBook> _songHits = const [];
@@ -271,7 +268,6 @@ class _SearchViewState extends State<SearchView> {
     _kuwo.dispose();
     _qtfm.dispose();
     _bili.dispose();
-    _t78.dispose();
     _netease.dispose();
     _controller.dispose();
     _focusNode.dispose();
@@ -366,12 +362,14 @@ class _SearchViewState extends State<SearchView> {
     SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
     setState(() => _openingRemoteId = rb.localId);
     try {
+      if (rb.sourceId == RemoteBook.t78) {
+        throw const RemoteCatalogException('该听书源已下线，请改用其他听书源');
+      }
       final book = switch (rb.sourceId) {
         RemoteBook.kuwo => await _kuwo.loadBook(rb),
         RemoteBook.kuwoTs => await _kuwo.loadTingshuBook(rb),
         RemoteBook.qtfm => await _qtfm.loadBook(rb),
         RemoteBook.bili => await _bili.loadBook(rb),
-        RemoteBook.t78 => await _t78.loadBook(rb),
         // 歌的单集表本地拼（不打网络），直链等开播才换。
         RemoteBook.netease => await _netease.loadBook(rb),
         // 三平台里只有网易云有整本目录接口；QQ/酷狗的「书」是单曲，集表本地

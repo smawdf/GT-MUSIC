@@ -96,8 +96,8 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
     setState(() {});
     showToast(
       scripts > 0
-          ? '已按体检结果排序：${ids.length} 条调度链路 + $scripts 条音源脚本'
-          : '已按体检结果排序：${ids.length} 条调度链路',
+          ? '已按检测结果排序：${ids.length} 条调度链路 + $scripts 条扩展音源'
+          : '已按检测结果排序：${ids.length} 条调度链路',
     );
   }
 
@@ -118,7 +118,7 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
     }
     if (!mounted) return;
     if (managed.isEmpty) {
-      showToast('还没有托管脚本：先「同步公益音源」');
+      showToast('还没有在线同步音源，可先「获取在线音源」');
       return;
     }
     final dead = _svc.deadLxScripts(
@@ -127,14 +127,14 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
       managedIds: managed,
     );
     if (dead.isEmpty) {
-      showToast('托管脚本里没有死链');
+      showToast('在线音源均可用，暂无失效项');
       return;
     }
     final ok = await confirmDestructive(
       context,
-      title: '清理 ${dead.length} 条托管死链？',
-      message: '仅删除体检全部失败的公益托管脚本，手动导入的脚本不会受影响。',
-      action: '清理死链',
+      title: '清理 ${dead.length} 个失效音源？',
+      message: '仅删除检测全部失败的在线同步音源，手动导入的音源不会受影响。',
+      action: '清理失效音源',
     );
     if (!ok || !mounted) return;
     final next = _svc.pruneDeadLxScripts(
@@ -153,7 +153,7 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
     HapticFeedback.mediumImpact();
     if (!mounted) return;
     setState(() {});
-    showToast('已删除 ${dead.length} 条托管死链（手动源未动）');
+    showToast('已删除 ${dead.length} 个失效音源（手动导入的未动）');
   }
 
   Future<void> _restoreAuto() async {
@@ -166,7 +166,7 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
 
   Future<void> _copy(SourceAuditReport rep) async {
     final buf = StringBuffer()
-      ..writeln('GT Listen 音源体检报告')
+      ..writeln('GT Listen 音源检测报告')
       ..writeln('开始：${_time(rep.startedAt)}')
       ..writeln('结束：${rep.finishedAt == null ? '未完成' : _time(rep.finishedAt!)}')
       ..writeln('结论：${rep.summary}');
@@ -239,7 +239,7 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
         final status = running
             ? '进行中'
             : rep == null
-            ? '还没体检'
+            ? '还没检测'
             : rep.cancelled
             ? '已停止'
             : rep.complete
@@ -249,7 +249,7 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _sectionHeader('体检'),
+            _sectionHeader('检测'),
             IosPlainList(
               dark: dark,
               children: [
@@ -300,8 +300,8 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
                   ),
                 IosListRow(
                   leading: IosGlyph(AppIcons.speed),
-                  title: running ? '正在体检…' : (rep == null ? '开始体检' : '重新体检'),
-                  subtitle: '实测各平台与音质的可用性，离开此页后仍在后台运行',
+                  title: running ? '正在检测…' : (rep == null ? '开始检测' : '重新检测'),
+                  subtitle: '实测各平台与音质的可用情况，离开此页后仍在后台运行',
                   trailing: IosRowAction(
                     label: running ? '停止' : '开始',
                     onTap: running ? _cancel : _start,
@@ -322,10 +322,10 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
                 if (rep != null && rep.complete && rep.rows.isNotEmpty)
                   IosListRow(
                     leading: IosGlyph(AppIcons.tune),
-                    title: '按体检结果排序',
+                    title: '按检测结果排序',
                     subtitle: widget.router.manualOrder.isEmpty
                         ? '将成功率更高的音源排在前面，可随时还原'
-                        : '已按体检结果为 ${rep.sourceScores.length} 条音源排序，轻点可重新排序',
+                        : '已按检测结果为 ${rep.sourceScores.length} 条音源排序，轻点可重新排序',
                     trailing: IosRowAction(
                       label: '排序',
                       onTap: () => _applySort(rep),
@@ -335,8 +335,8 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
                 if (rep != null && rep.complete && widget.state != null)
                   IosListRow(
                     leading: IosGlyph(AppIcons.close, color: danger),
-                    title: '清理失效公益源',
-                    subtitle: '移除本次体检全部失败的公益托管源，保留手动导入音源',
+                    title: '清理失效音源',
+                    subtitle: '移除本次检测全部失败的在线同步音源，保留手动导入的音源',
                     trailing: IosRowAction(
                       label: '清理',
                       onTap: () => _pruneDead(rep),
@@ -347,7 +347,7 @@ class _SourceAuditPageState extends State<SourceAuditPage> {
                   IosListRow(
                     leading: IosGlyph(AppIcons.close, color: danger),
                     title: '还原自动排序',
-                    subtitle: '恢复系统默认的智能优先级排序',
+                    subtitle: '恢复系统默认的自动优选排序',
                     trailing: IosRowAction(
                       label: '还原',
                       onTap: _restoreAuto,

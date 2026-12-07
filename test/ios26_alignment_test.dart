@@ -39,6 +39,32 @@ void main() {
       expect(hairlines, isEmpty);
     });
 
+    testWidgets('仅 actions 无 leading：折叠标题与顶栏水平中心误差 <= 2dp', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: IosTopBar(
+              progress: 1.0,
+              title: '首页',
+              actions: <Widget>[
+                IosGlassPillButton(
+                  width: 38,
+                  height: 38,
+                  semanticLabel: '账号',
+                  child: const Icon(Icons.person),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      final barCenter = tester.getCenter(find.byType(IosTopBar)).dx;
+      final titleCenter = tester.getCenter(find.text('首页')).dx;
+      expect((titleCenter - barCenter).abs(), lessThanOrEqualTo(2.0));
+    });
+
     testWidgets('高对比度无障碍模式退回无模糊渐隐底衬', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
