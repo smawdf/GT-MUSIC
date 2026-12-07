@@ -374,7 +374,37 @@ double fullBleedArtworkHeight(double width, PlayPlan plan) {
   return wanted.clamp(0.0, math.min(plan.controlsTop + 56, wanted)).toDouble();
 }
 
+/// 切档结束后的提示文案：失败/保持原档绝不报成功，档位不符分别说明。
+///
+/// 纯函数，便于单测穷举全部分支。`previous` 是回滚后仍在播的档位（给
+/// keptPrevious 用），`preferred` 是偏好兜底文案。
+String qualitySwitchResultToast({
+  required MusicQuality picked,
+  MusicQuality? actual,
+  MusicQuality? previous,
+  required MusicQuality preferred,
+  String? error,
+  QualitySwitchStatus status = QualitySwitchStatus.switched,
+}) {
+  if (status == QualitySwitchStatus.keptPrevious) {
+    final fallback = (previous ?? preferred).label;
+    return '${picked.label}暂不可用，已保持 $fallback';
+  }
+  if (status == QualitySwitchStatus.failed) {
+    return '切换${picked.label}失败：${error ?? '未知错误'}';
+  }
+  if (error != null && error.isNotEmpty) return '切换${picked.label}失败：$error';
+  if (actual == null || actual == picked) return '已切换为 ${picked.label}';
+  if (actual.rank > picked.rank) {
+    return '音源当前返回 ${actual.label}，暂未提供独立${picked.label}流';
+  }
+  return '已切换为 ${picked.label}（当前最高可用 ${actual.label}）';
+}
+
 class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
+  /// 正在切换的目标档；非 null 时胶囊显示加载态并挡掉重复点击。
+  MusicQuality? _switchingQuality;
+
   /// 单测用：整页 `build` 次数。
   ///
   /// 进度 tick（`AppState.markProgress`）**不该**让它涨 —— 那是 Issue #9 的
@@ -2503,16 +2533,27 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     final glyphColor = _dark
         ? Colors.white.withValues(alpha: 0.72)
         : Colors.black.withValues(alpha: 0.62);
+    final switching = _switchingQuality;
     return GestureDetector(
       key: _qualityChipKey,
       behavior: HitTestBehavior.opaque,
-      onTap: () => _openQualityMenu(platform),
+      // 切换中挡掉重复点击：再开一张表只会排队重载，反而把切换拖慢。
+      onTap: switching != null ? null : () => _openQualityMenu(platform),
       child: AmSourceChip(
-        label: quality.label,
+        label: switching != null ? '${switching.label}…' : quality.label,
         dark: _dark,
         tracking: tracking,
         trailing: true,
-        leading: isDolbyAtmosQuality(quality)
+        leading: switching != null
+            ? SizedBox(
+                width: 11,
+                height: 11,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.6,
+                  valueColor: AlwaysStoppedAnimation<Color>(glyphColor),
+                ),
+              )
+            : isDolbyAtmosQuality(quality)
             ? AmAtmosIcon(
                 key: const ValueKey<String>('am-atmos-icon'),
                 color: glyphColor,
@@ -2674,19 +2715,47 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     MusicQualityPrefs prefs, {
     bool reloadIfSameTrack = true,
   }) async {
-    if (picked == prefs.of(platform)) return;
-    _s.markMusicQuality(prefs.withQuality(platform, picked).encode());
-    setState(() {});
-    if (!reloadIfSameTrack) return;
-    await widget.player.reloadForQuality(_ep?.rid ?? '');
+    final currentRid = _ep?.rid ?? '';
+    final preferred = prefs.of(platform);
+    final currentActual = widget.player.qualityFor(currentRid);
+    // 偏好与实得档都已经是目标档才算「没得切」；偏好是无损但还在播 24Bit
+    // （旧缓存回放 / 上次降级残留）时必须照常重载，否则用户点「无损」没反应。
+    if (picked == preferred &&
+        (!reloadIfSameTrack || currentActual == picked)) {
+      showToast('当前已是 ${picked.label}');
+      return;
+    }
+    if (!reloadIfSameTrack) {
+      _s.markMusicQuality(prefs.withQuality(platform, picked).encode());
+      setState(() {});
+      showToast('已设为默认 ${picked.label}');
+      return;
+    }
+    // 弹框已经 pop 了，这里立刻把胶囊切成加载态并先报一句，用户才知道在切。
     if (!mounted) return;
-    // 报回实际拿到的档：平台降级时用户该知道，否则「设了无损」会一直是错觉。
-    final label = picked.label;
-    final actual = widget.player.qualityFor(_ep?.rid ?? '')?.label;
+    setState(() => _switchingQuality = picked);
+    showToast('正在切换为 ${picked.label}…');
+    final QualitySwitchResult res;
+    try {
+      res = await widget.player.switchQuality(currentRid, picked);
+    } finally {
+      if (mounted) setState(() => _switchingQuality = null);
+    }
+    if (res.status == QualitySwitchStatus.cancelled) return;
+    // 只在真正切成功时提交偏好；保持原档 / 失败都不改（原音质偏好保留）。
+    if (res.status == QualitySwitchStatus.switched && picked != preferred) {
+      _s.markMusicQuality(prefs.withQuality(platform, picked).encode());
+    }
+    if (!mounted || (_ep?.rid ?? '') != currentRid) return;
     showToast(
-      actual == null || actual == label
-          ? '已切换为 $label'
-          : '已切换为 $label（当前最高可用 $actual）',
+      qualitySwitchResultToast(
+        picked: picked,
+        actual: res.actual,
+        previous: res.previous,
+        preferred: preferred,
+        error: res.error,
+        status: res.status,
+      ),
     );
   }
 

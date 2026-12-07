@@ -11,7 +11,10 @@ import 'package:gt_listen/core/anim_scope.dart';
 import 'package:gt_listen/lx_sandbox.dart';
 import 'package:gt_listen/lx_script.dart';
 import 'package:gt_listen/lx_source.dart';
+import 'package:gt_listen/music_platform.dart';
+import 'package:gt_listen/music_quality.dart';
 import 'package:gt_listen/models.dart';
+import 'package:gt_listen/ui/now_playing.dart';
 import 'package:gt_listen/network_type.dart';
 import 'package:gt_listen/player.dart';
 import 'package:gt_listen/queue.dart';
@@ -579,6 +582,172 @@ void main() {
   test('default lx fetcher uses a 15s idle timeout', () async {
     final fetcher = createLxFetcher();
     expect(fetcher, isA<Function>());
+  });
+
+  test('reloadForQuality 清掉旧档 .audio/.audio.part 后重新在线解析', () async {
+    final state = stateWith([track(1)]);
+    state.musicQualitySpec = 'wy:flac24bit';
+    final service = serviceFor(state, cache: true);
+    final old = await AudioCache.fileFor('wy:1', 'wy:1');
+    await old.writeAsBytes(List<int>.filled(AudioCache.minBytes + 1, 3));
+    await AudioCache.markDone(old);
+    await File('${old.path}.part').writeAsBytes(<int>[1, 2, 3]);
+    expect(await AudioCache.ready('wy:1', 'wy:1'), isNotNull);
+
+    state.musicQualitySpec = 'wy:flac';
+    await service.reloadForQuality('wy:1');
+
+    expect(await File(old.path).exists(), isFalse, reason: '旧档 .audio 已删');
+    expect(
+      await File('${old.path}.part').exists(),
+      isFalse,
+      reason: '残留 .part 也强制删掉',
+    );
+    expect(await AudioCache.ready('wy:1', 'wy:1'), isNull);
+    expect(resolutions, contains('wy:1'), reason: '没有命中旧缓存，重新解析了');
+  });
+
+  group('qualitySwitchResultToast 全分支', () {
+    const picked = MusicQuality.flac;
+    MusicQualityPrefs pref({MusicQuality q = MusicQuality.flac24bit}) =>
+        MusicQualityPrefs.decode('wy:${q.id}');
+    MusicQuality preferred = pref().of(MusicPlatform.netease);
+
+    test('成功命中', () {
+      expect(
+        qualitySwitchResultToast(
+          picked: picked,
+          actual: MusicQuality.flac,
+          preferred: preferred,
+        ),
+        '已切换为 无损',
+      );
+    });
+    test('降级', () {
+      expect(
+        qualitySwitchResultToast(
+          picked: picked,
+          actual: MusicQuality.k320,
+          preferred: preferred,
+        ),
+        '已切换为 无损（当前最高可用 320k）',
+      );
+    });
+    test('源站返回更高档 24Bit', () {
+      expect(
+        qualitySwitchResultToast(
+          picked: picked,
+          actual: MusicQuality.flac24bit,
+          preferred: preferred,
+        ),
+        '音源当前返回 24Bit，暂未提供独立无损流',
+      );
+    });
+    test('失败绝不误报成功', () {
+      for (final toast in [
+        qualitySwitchResultToast(
+          picked: picked,
+          error: 'offline',
+          preferred: preferred,
+        ),
+        qualitySwitchResultToast(
+          picked: picked,
+          actual: MusicQuality.flac,
+          error: 'offline',
+          preferred: preferred,
+        ),
+      ]) {
+        expect(toast, '切换无损失败：offline');
+        expect(toast, isNot(contains('已切换为')));
+      }
+      expect(
+        qualitySwitchResultToast(
+          picked: picked,
+          actual: null,
+          preferred: preferred,
+        ),
+        '已切换为 无损',
+      );
+    });
+    test('keptPrevious 保持原档 / failed', () {
+      expect(
+        qualitySwitchResultToast(
+          picked: picked,
+          status: QualitySwitchStatus.keptPrevious,
+          previous: MusicQuality.master,
+          preferred: preferred,
+        ),
+        '无损暂不可用，已保持 母带',
+      );
+      expect(
+        qualitySwitchResultToast(
+          picked: picked,
+          status: QualitySwitchStatus.failed,
+          error: 'boom',
+          preferred: preferred,
+        ),
+        '切换无损失败：boom',
+      );
+    });
+  });
+
+  Future<(PlayerService, File, String)> liveMasterSetup() async {
+    final state = stateWith([track(7)]);
+    state.musicQualitySpec = 'wy:master';
+    final router = SourceRouter(
+      byteProbe: (_) async => 10 << 20,
+      customSpecs: [
+        SourceSpec(
+          id: 'fixture',
+          platform: 'wy',
+          name: 'fixture',
+          desc: '',
+          seed: 100,
+          fetch: (rid) async {
+            resolutions.add(rid);
+            return 'https://mock.cdn/$rid.mp3';
+          },
+        ),
+      ],
+    );
+    final service = PlayerService(state, sources: router, audioCache: true);
+    service.isMusic = () => true;
+    addTearDown(service.dispose);
+    await service.init();
+    // 真正加载一次，让 _player.audioSource != null，进入事务式热切换路径。
+    await service.load();
+    resolutions.clear();
+    service.currentQuality = MusicQuality.master;
+    service.currentQualityRid = 'wy:7';
+    state.markPlaying(true);
+    final cache = await AudioCache.fileFor('wy:7', 'wy:7');
+    await cache.writeAsBytes(List<int>.filled(AudioCache.minBytes + 1, 4));
+    await AudioCache.markDone(cache);
+    return (service, cache, 'https://mock.cdn/wy:7.mp3');
+  }
+
+  test('switchQuality 无损失败：保持母带、不删旧缓存、不断歌', () async {
+    final (service, cache, _) = await liveMasterSetup();
+    final state = service.state;
+    // 解析阶段直接抛错（strictReq 第一条链路失败即 keptPrevious）。
+    service.sources.specs.clear();
+    final result = await service.switchQuality('wy:7', MusicQuality.flac);
+    expect(result.status, QualitySwitchStatus.keptPrevious);
+    expect(state.playing, isTrue);
+    expect(service.lastError, isNull);
+    expect(service.qualityFor('wy:7'), MusicQuality.master);
+    expect(await cache.exists(), isTrue, reason: '旧档缓存未被删除');
+  });
+
+  test('switchQuality 无损成功：清旧缓存、续播并生效', () async {
+    final (service, cache, _) = await liveMasterSetup();
+    final result = await service.switchQuality('wy:7', MusicQuality.flac);
+    expect(result.status, QualitySwitchStatus.switched);
+    expect(result.actual, MusicQuality.flac);
+    expect(service.qualityFor('wy:7'), MusicQuality.flac);
+    expect(await cache.exists(), isFalse, reason: '旧档缓存已清理');
+    expect(service.state.playing, isTrue);
+    expect(resolutions, contains('wy:7'));
   });
 }
 

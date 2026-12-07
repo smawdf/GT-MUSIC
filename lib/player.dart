@@ -31,6 +31,25 @@ import 'smart_failover.dart';
 import 'source.dart';
 import 'state.dart';
 
+/// 事务式切档的结果。失败/取消时原播放原缓存一律不动。
+enum QualitySwitchStatus { switched, keptPrevious, cancelled, failed }
+
+final class QualitySwitchResult {
+  const QualitySwitchResult({
+    required this.status,
+    required this.wanted,
+    this.actual,
+    this.previous,
+    this.error,
+  });
+
+  final QualitySwitchStatus status;
+  final MusicQuality wanted;
+  final MusicQuality? actual;
+  final MusicQuality? previous;
+  final String? error;
+}
+
 /// 播放引擎。把「rid → 直链 → 播放」串起来，并把进度回写 [AppState]。
 ///
 /// 直链是易腐的（签名 20 分钟），所以每次换集都重新 resolve；
@@ -2944,14 +2963,312 @@ class PlayerService {
   /// 原来暂停着就不趁这次自动播：换档是设置动作，不是播放动作。
   Future<void> reloadForQuality(String rid) async {
     if (rid.isEmpty) return;
+    // 先停掉这一集的旁路下载并撤销挂起的落盘任务：否则旧档的 writer 会把
+    // .part 重新 rename 成正式 .audio，刚删掉的旧档缓存又被写回来。
+    _preloader.stop();
+    _pendingSidecar = null;
     sources.invalidate(rid);
     // 边听边缓存是按 rid 存的、不看档位：不先丢掉这份，新档永远被旧档的本地
     // 文件顶掉 —— 用户会以为「切了没反应」，比不做更糟。
+    // forcePart: true 连正在写的 .part 一起删，彻底清掉旧档残留。
     if (audioCache) {
-      final cached = await AudioCache.ready(state.bookId, rid);
-      if (cached != null) await AudioCache.drop(File(cached));
+      final file = await AudioCache.fileFor(state.bookId, rid);
+      await AudioCache.drop(file, forcePart: true);
     }
     await _reloadCurrent(autoplay: state.playing, reason: '切音质');
+  }
+
+  /// 事务式切档：先静默解析新档直链，装载成功才丢旧缓存并续播；失败自动回滚。
+  ///
+  /// 设置页仍走 [reloadForQuality]（允许降级出声）；这里给播放页用——正在出声时
+  /// 绝不先删缓存/清播放，宁可保持原档也不断歌。
+  Future<QualitySwitchResult> switchQuality(
+    String rid,
+    MusicQuality target,
+  ) async {
+    if (_disposed || rid.isEmpty) {
+      return QualitySwitchResult(
+        status: QualitySwitchStatus.cancelled,
+        wanted: target,
+      );
+    }
+    final snapBookId = state.bookId;
+    final snapEpIndex = state.epIndex;
+    final ep = state.episode(snapBookId, snapEpIndex);
+    if (ep == null || ep.rid != rid) {
+      return QualitySwitchResult(
+        status: QualitySwitchStatus.cancelled,
+        wanted: target,
+      );
+    }
+    final previousQuality = currentQualityRid == rid ? currentQuality : null;
+    final hasLivePlayback =
+        _player.audioSource != null && lastError == null && !isLoading;
+
+    // 没在出声（报错/未装载）：没有原音质可保，走老链路允许降级出声。
+    // 由调用方在 switched 时提交偏好，这里先把 target 显式塞进解析用的 spec，
+    // 保证 reloadForQuality 的 qualityOf(rid) 读到的就是目标档。
+    if (!hasLivePlayback) {
+      final savedSpec = state.musicQualitySpec;
+      final fromRid = MusicQualityPrefs.decode(savedSpec).forRid(rid);
+      if (fromRid != target) {
+        state.musicQualitySpec = MusicQualityPrefs.decode(savedSpec)
+            .withQuality(MusicPlatform.fromRid(rid) ?? MusicPlatform.netease, target)
+            .encode();
+      }
+      await reloadForQuality(rid);
+      if (lastError != null) state.musicQualitySpec = savedSpec;
+      return QualitySwitchResult(
+        status: lastError != null
+            ? QualitySwitchStatus.failed
+            : QualitySwitchStatus.switched,
+        wanted: target,
+        actual: currentQualityRid == rid ? currentQuality : null,
+        previous: previousQuality,
+        error: lastError,
+      );
+    }
+
+    final startGen = _gen;
+    bool isCancelled() =>
+        _disposed ||
+        _gen != startGen ||
+        state.bookId != snapBookId ||
+        state.epIndex != snapEpIndex ||
+        state.episode(state.bookId, state.epIndex)?.rid != rid;
+
+    // ── 第 1 步：后台静默解析，不碰 _player、不删缓存 ────────────────────
+    late final Resolved resolved;
+    late final MusicQuality actualTier;
+    String? newPlaybackRid;
+    SourceSpec? spec;
+    try {
+      final smartReq = smartRequestFor(
+        state.book(snapBookId),
+        ep,
+        isCancelled: isCancelled,
+      );
+      if (smartReq != null) {
+        // 严格档：跨脚本/跨平台都允许，但禁止擅自退成更低的有损档。
+        final strictReq = SmartFailoverRequest(
+          title: smartReq.title,
+          artist: smartReq.artist,
+          rid: smartReq.rid,
+          wanted: target,
+          seconds: smartReq.seconds,
+          config: smartReq.config.copyWith(
+            qualityMode: QualityFallbackMode.off,
+          ),
+          scripts: smartReq.scripts,
+          isCancelled: smartReq.isCancelled,
+        );
+        final hit = await smartResolver
+            .fork(maxAttempts: 12, budget: const Duration(seconds: 15))
+            .resolve(strictReq);
+        if (isCancelled()) {
+          return QualitySwitchResult(
+            status: QualitySwitchStatus.cancelled,
+            wanted: target,
+          );
+        }
+        spec = lxHub?.specForPlatform(hit.platform);
+        resolved = Resolved(
+          hit.url,
+          spec ??
+              (sources.specs.isNotEmpty
+                  ? sources.specs.first
+                  : SourceSpec(
+                      id: 'smart_${hit.platform.id}',
+                      platform: hit.platform.label,
+                      name: hit.script.name,
+                      desc: '',
+                      seed: 0,
+                      fetch: (_) async => hit.url,
+                    )),
+          0,
+          headers: spec?.headers ?? const <String, String>{},
+          quality: hit.actualTier,
+        );
+        actualTier = hit.actualTier;
+        if (hit.switchedPlatform) newPlaybackRid = hit.rid;
+      } else {
+        resolved = await sources.resolve(
+          rid,
+          forceRefresh: true,
+          quality: target,
+          isCancelled: isCancelled,
+        );
+        actualTier = resolved.quality ?? target;
+      }
+    } on SmartFailoverCancelled catch (_) {
+      return QualitySwitchResult(
+        status: QualitySwitchStatus.cancelled,
+        wanted: target,
+      );
+    } on Object catch (e) {
+      if (isCancelled()) {
+        return QualitySwitchResult(
+          status: QualitySwitchStatus.cancelled,
+          wanted: target,
+        );
+      }
+      // 解析失败：歌声不断、缓存不删、lastError 保持 null。
+      return QualitySwitchResult(
+        status: QualitySwitchStatus.keptPrevious,
+        wanted: target,
+        actual: previousQuality,
+        previous: previousQuality,
+        error: e is SourceException ? e.message : '$e',
+      );
+    }
+    if (isCancelled()) {
+      return QualitySwitchResult(
+        status: QualitySwitchStatus.cancelled,
+        wanted: target,
+      );
+    }
+
+    // ── 第 2 步：实得档与在播档相同且高于目标（源站 stubborn 给高档）────
+    if (previousQuality != null &&
+        actualTier == previousQuality &&
+        actualTier.rank > target.rank) {
+      return QualitySwitchResult(
+        status: QualitySwitchStatus.switched,
+        wanted: target,
+        actual: actualTier,
+        previous: previousQuality,
+      );
+    }
+
+    // ── 第 3 步：无缝换新源，失败恢复旧源 ────────────────────────────────
+    final resumePos = _player.position > Duration.zero
+        ? _player.position
+        : state.position;
+    final wasPlaying = state.playing;
+    final prevSource = _player.audioSource;
+    final prevSourceId = _currentSourceId;
+    final prevQuality = currentQuality;
+    final prevQualityRid = currentQualityRid;
+    final prevCachedFile = _playingCachedFile;
+    final gen = ++_gen;
+    isLoading = true;
+    _preloader.stop();
+    _pendingSidecar = null;
+    _shouldPlayAfterLoad = wasPlaying;
+    final artPath = await CoverCache.cachedPathFor(
+      state.book(snapBookId)?.cover ?? '',
+    );
+    final artUri = artPath != null && artPath.isNotEmpty
+        ? Uri.file(artPath)
+        : null;
+    final tag = MediaItem(
+      id: '$snapBookId:${ep.rid}',
+      title: ep.notifyTitle,
+      artist: state.book(snapBookId)?.artist ?? '',
+      album: state.book(snapBookId)?.title ?? '',
+      artUri: artUri,
+    );
+    try {
+      await _setRemoteSource(
+        resolved: resolved,
+        bookId: snapBookId,
+        episode: ep,
+        tag: tag,
+        gen: gen,
+      );
+      if (!_isCurrentLoad(gen)) {
+        return QualitySwitchResult(
+          status: QualitySwitchStatus.cancelled,
+          wanted: target,
+        );
+      }
+      // 新源已在播：此刻才删旧档缓存。
+      // 提交目标档到 state，让旁路缓存 / prefetch 用新档解析，避免旧档回流。
+      final platform = MusicPlatform.fromRid(rid);
+      if (platform != null &&
+          MusicQualityPrefs.decode(state.musicQualitySpec).forRid(rid) != target) {
+        state.markMusicQuality(
+          MusicQualityPrefs.decode(state.musicQualitySpec)
+              .withQuality(platform, target)
+              .encode(),
+        );
+      }
+      AudioCache.protectFile(null);
+      if (audioCache) {
+        final f = await AudioCache.fileFor(snapBookId, rid);
+        await AudioCache.drop(f, forcePart: true);
+      }
+      sources.markAudioLoaded(
+        spec?.id ?? resolved.source.id,
+        resolved.url,
+        rid,
+        resolved.ms,
+        wanted: target,
+        actual: actualTier,
+      );
+      _currentSourceId = spec?.id ?? resolved.source.id;
+      currentQuality = actualTier;
+      currentQualityRid = rid;
+      _playingCachedFile = null;
+      state.markActivePlaybackRid(newPlaybackRid ?? '');
+      await _player.setSpeed(state.speed);
+      await _applyEffectiveVolume();
+      if (resumePos > Duration.zero) await _player.seek(resumePos);
+      if (wasPlaying) unawaited(_playPlayer());
+      if (audioCache) {
+        _pendingSidecar = (
+          bookId: snapBookId,
+          ep: ep,
+          resolved: resolved,
+        );
+      }
+      _schedulePrefetch();
+      isLoading = false;
+      state.markPlaying(wasPlaying);
+      state.logEvent('切音质：${actualTier.label}');
+      return QualitySwitchResult(
+        status: QualitySwitchStatus.switched,
+        wanted: target,
+        actual: actualTier,
+        previous: previousQuality,
+      );
+    } on Object catch (e) {
+      if (!_isCurrentLoad(gen)) {
+        return QualitySwitchResult(
+          status: QualitySwitchStatus.cancelled,
+          wanted: target,
+        );
+      }
+      try {
+        if (prevSource != null) {
+          await _applyAudioSource(prevSource, initialPosition: resumePos);
+        }
+        _currentSourceId = prevSourceId;
+        currentQuality = prevQuality;
+        currentQualityRid = prevQualityRid;
+        _playingCachedFile = prevCachedFile;
+        AudioCache.protectFile(prevCachedFile);
+        lastError = null;
+        isLoading = false;
+        state.markPlaying(wasPlaying);
+        if (wasPlaying) unawaited(_playPlayer());
+        return QualitySwitchResult(
+          status: QualitySwitchStatus.keptPrevious,
+          wanted: target,
+          actual: prevQuality,
+          previous: previousQuality,
+          error: e is SourceException ? e.message : '$e',
+        );
+      } on Object catch (restoreError) {
+        _setError('切音质失败且无法恢复：$restoreError');
+        return QualitySwitchResult(
+          status: QualitySwitchStatus.failed,
+          wanted: target,
+          previous: previousQuality,
+          error: '$restoreError',
+        );
+      }
+    }
   }
 
   /// 重走一遍「清理错误 → 重新调度 → 加载」。
