@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 
 import '../artist_detail.dart';
@@ -318,9 +319,13 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   }
 
   void _onScroll() {
-    final v = _scroll.hasClients ? _scroll.offset : 0.0;
-    // 亚像素抖动不通知：ListView 的 ballistic 尾巴会来回给 0.2、0.4。
-    if ((v - _offset.value).abs() > 0.5) _offset.value = v;
+    var raw = _scroll.hasClients ? _scroll.offset : 0.0;
+    // 下拉弹性放大（v < 0）与头图折叠区间（0..560）精确更新；超过 560 后
+    // 头栏已完全收起，钳位到 560，下方数百首热门歌曲滚动时顶栏零通知零重建。
+    const double maxTrack = 560.0;
+    if (raw > maxTrack) raw = maxTrack;
+    // 亚像素抖动不通知：ballistic 尾巴会来回给 0.2、0.4。
+    if ((raw - _offset.value).abs() > 0.5) _offset.value = raw;
   }
 
   @override
@@ -1035,8 +1040,11 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                               topInset: topInset,
                               isArtist: true,
                             )
-                    : CustomScrollView(
+                    : RepaintBoundary(
+                        child: CustomScrollView(
                         controller: _scroll,
+                        // 预缓存视口外 500dp，惯性滚动进入新区域不闪空白帧。
+                        scrollCacheExtent: ScrollCacheExtent.pixels(500),
                         // Apple 式惯性滚动。内容不足一屏时夹回起点，不让整页
                         // 被橡皮筋拖走（短歌单页里按钮/标题会跟着消失）。
                         physics: const _BoundedBouncingScrollPhysics(
@@ -1174,6 +1182,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                             ),
                           ),
                         ],
+                        ),
                       ),
               ),
               _topBar(

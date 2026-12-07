@@ -136,6 +136,69 @@ void main() {
   });
 
   group('策略编排', () {
+    test('fork() 并发解析互不踩状态，lastErrors 各自独立', () async {
+      // 同一个 attempt（记账用）的两条不同结果：a 失败、b 命中。
+      final backend = _Backend();
+      backend.fail(MusicPlatform.netease, 'a', MusicQuality.flac);
+      backend.ok(MusicPlatform.netease, 'b', MusicQuality.flac);
+
+      final cfg = SmartFailoverConfig.defaults.copyWith(
+        crossPlatform: false,
+        crossScript: true,
+        strategyOrder: const <FallbackStrategy>[FallbackStrategy.crossScript],
+      );
+      final shared = SmartMusicResolver(
+        attempt: backend.attempt,
+        findCandidates: _Candidates().find,
+      );
+      final forked = shared.fork();
+      expect(forked, isNot(same(shared)));
+
+      // 主实例只有 a（全失败）；fork 实例有 a+b（b 命中）。并发跑。
+      final mainReq = _request(
+        scripts: const <LxScriptRef>[LxScriptRef(id: 'a', name: '主音源')],
+        config: cfg,
+      );
+      final forkReq = _request(
+        scripts: const <LxScriptRef>[
+          LxScriptRef(id: 'a', name: '主音源'),
+          LxScriptRef(id: 'b', name: '备用音源'),
+        ],
+        config: cfg,
+      );
+
+      Object? mainError;
+      SmartHit? hit;
+      await Future.wait(<Future<void>>[
+        shared.resolve(mainReq).then(
+          (_) => null,
+          onError: (Object e) {
+            mainError = e;
+          },
+        ),
+        forked.resolve(forkReq).then((v) => hit = v),
+      ]);
+
+      expect(mainError, isNotNull, reason: '主实例没有可用脚本，应当失败');
+      expect(hit, isNotNull);
+      final SmartHit got = hit!;
+      expect(got.url, 'https://mock.cdn/wy_b_flac.mp3');
+      expect(got.script.id, 'b');
+      // 两条链各有自己的错误清单：fork 的命中不清空主实例的失败记录，
+      // 主实例的失败也不污染 fork（命中后 fork 的错误只留 a 那一条）。
+      expect(shared.lastErrors, anyElement(contains('主音源')));
+      expect(forked.lastErrors, anyElement(contains('主音源')));
+      expect(
+        forked.lastErrors.where((e) => e.contains('备用音源')),
+        isEmpty,
+        reason: 'fork 命中不该留下备用脚本的失败记录',
+      );
+      // 再跑一轮：fork 的 _tried 是自己的，仍能命中 b（不会被主实例的状态跳过）。
+      final again = await forked.resolve(forkReq);
+      expect(again.url, got.url);
+      expect(backend.calls.where((c) => c == 'wy|b|flac').length, 2);
+    });
+
     test('严格按 strategyOrder：跨脚本排在跨平台前就先试备用脚本', () async {
       final backend = _Backend();
       backend.fail(MusicPlatform.netease, 'a', MusicQuality.flac);

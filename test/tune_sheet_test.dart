@@ -273,4 +273,51 @@ void main() {
     // 搜不到也不能把音质那半区拖下水。
     expect(find.text('播放音质 · QQ音乐'), findsOneWidget);
   });
+
+  // 回归：切平台后菜单关闭，PopupMenuRoute 把焦点归还父 FocusScope，
+  // 不能再下钻到同页唯一的 TextField 把软键盘带出来。手动点输入框仍可获焦。
+  testWidgets('切平台后搜索框不自动获焦，手动点击仍可输入', (tester) async {
+    final probe = await _mount(tester);
+    await probe.open();
+
+    final fieldFinder = find.byType(TextField);
+    expect(fieldFinder, findsOneWidget);
+    // 用 EditableText 的 hasFocus 判定：这是 TextField 内部真正拿焦的节点，
+    // 无论 TextField 是否外挂 focusNode 都成立。
+    bool fieldFocused() =>
+        tester.widget<EditableText>(find.descendant(
+          of: fieldFinder,
+          matching: find.byType(EditableText),
+        )).focusNode.hasFocus;
+
+    // 起始状态：搜索框没有焦点。
+    expect(fieldFocused(), isFalse);
+
+    // 点开平台下拉（音乐平台那行的 IosPopUpButton），切到网易云。
+    final button = find.byType(IosPopUpButton<MusicPlatform>);
+    expect(button, findsOneWidget);
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    // 菜单项 '网易云' 出现在弹出菜单里；点它触发 _pickPlatform。
+    expect(find.text('网易云'), findsWidgets);
+    await tester.tap(find.text('网易云').last);
+    await _settleSheet(tester);
+
+    // 切完平台后，搜索框绝不能自动获焦（否则弹键盘）。
+    expect(
+      fieldFocused(),
+      isFalse,
+      reason: '切平台后搜索框不得自动获焦弹键盘',
+    );
+
+    // 用户主动点搜索框仍然可以正常获焦输入。
+    await tester.tap(fieldFinder);
+    await tester.pump();
+    expect(
+      fieldFocused(),
+      isTrue,
+      reason: '手动点击搜索框应能获焦输入',
+    );
+  });
 }

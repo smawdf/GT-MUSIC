@@ -967,9 +967,13 @@ class IosPopUpButton<T> extends StatelessWidget {
     HapticFeedback.selectionClick();
     final dark = iosIsDark(context);
     final tracking = iosTracking(context);
+    // 菜单弹出前先撤掉已有焦点：否则菜单关闭后 PopupMenuRoute 会把焦点
+    // 归还给父 FocusScope，在那里下钻到同页唯一 TextField，白弹一次键盘。
+    FocusManager.instance.primaryFocus?.unfocus();
     final picked = await showMenu<T>(
       context: context,
       position: RelativeRect.fromRect(anchor, Offset.zero & overlay.size),
+      requestFocus: false,
       color: MeiloSkin.elevated(dark),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(MeiloSkin.radiusHero),
@@ -996,6 +1000,9 @@ class IosPopUpButton<T> extends StatelessWidget {
       ],
     );
     if (!context.mounted) return;
+    // 菜单关闭后兜底再撤一次焦：route 归还焦点后若下钻到了输入框，
+    // 这里一并清掉，保证回调与重建不会带出软键盘。
+    FocusManager.instance.primaryFocus?.unfocus();
     if (picked == null || picked == selected) return;
     onChanged(picked);
   }

@@ -70,14 +70,23 @@ class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
     dampingRatio: 0.88,
   );
 
-  late final AnimationController _controller = AnimationController.unbounded(
-    vsync: this,
-    value: 0,
-  )..addListener(_onRebound);
+  /// 懒创建的回弹控制器：从未横滑过的行（滚过 200 条歌里的绝大多数）不分配
+  /// AnimationController / Ticker。旧的 `late final` 在 dispose 里一访问就会
+  /// 凭空建一个控制器再立刻销毁，高速滚动时制造大量 GC 与 Ticker 抖动。
+  AnimationController? _controller;
+
+  AnimationController _ensureController() {
+    return _controller ??= AnimationController.unbounded(
+      vsync: this,
+      value: _offset,
+    )..addListener(_onRebound);
+  }
 
   void _onRebound() {
     if (!mounted) return;
-    setState(() => _offset = _controller.value);
+    final controller = _controller;
+    if (controller == null) return;
+    setState(() => _offset = controller.value);
   }
 
   double _offset = 0;
@@ -100,8 +109,9 @@ class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
 
   void _setOffset(double raw) {
     // 手指再次按下 / 拖动时从当前画面值接管，不等待回弹动画结束。
-    if (_controller.isAnimating) {
-      _controller.stop();
+    // 只在控制器确实存在（之前有过回弹）时才检查/停止，静止行零分配。
+    if (_controller?.isAnimating ?? false) {
+      _controller!.stop();
     }
     var next = _damped(raw);
     if (next > 0 && _rightAction == null) next = 0;
@@ -151,19 +161,20 @@ class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
     }
 
     if (Motion.reduced(context)) {
-      _controller.stop();
-      _controller.value = 0;
+      // 停止正在跑的动画（若有），否则直接归零，不必为此创建控制器。
+      _controller?.stop();
       setState(() => _offset = 0);
       if (action != null) action();
       return;
     }
 
-    _controller.animateWith(
+    final controller = _ensureController();
+    controller.animateWith(
       SpringSimulation(
         _reboundSpring,
         from,
         0.0,
-        _controller.velocity,
+        controller.velocity,
         tolerance: const Tolerance(distance: 0.1, velocity: 1.0),
         snapToEnd: true,
       ),
@@ -173,8 +184,10 @@ class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
 
   @override
   void dispose() {
-    _controller.removeListener(_onRebound);
-    _controller.dispose();
+    // 只有真正滑动过、控制器已存在的行才需要清理；从未横滑过的行
+    // 这里全是 null，不再凭空创建再销毁一个 AnimationController + Ticker。
+    _controller?.removeListener(_onRebound);
+    _controller?.dispose();
     super.dispose();
   }
 

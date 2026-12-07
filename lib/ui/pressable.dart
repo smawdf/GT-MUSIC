@@ -88,7 +88,7 @@ class _PressableState extends State<Pressable> {
 ///
 /// 与 [Pressable] 一样不改任何布局尺寸；[Motion.reduced] 打开时直接停在
 /// 静止态（scale 1、无叠色），只保留点击回调。
-class AppleCardPressable extends StatelessWidget {
+class AppleCardPressable extends StatefulWidget {
   const AppleCardPressable({
     super.key,
     required this.child,
@@ -113,46 +113,69 @@ class AppleCardPressable extends StatelessWidget {
   final bool enableDimOverlay;
 
   @override
+  State<AppleCardPressable> createState() => _AppleCardPressableState();
+}
+
+class _AppleCardPressableState extends State<AppleCardPressable> {
+  /// 一旦按下过就置 true：此后（含抬手回弹）都保留完整动画层，让回弹动画
+  /// 正常播放。从未按下过的静止/滚动态保持零 AnimationController / ClipRRect /
+  /// Stack，避免每屏数十张卡片滚动进出视口时反复创建销毁动画控制器。
+  bool _engaged = false;
+
+  @override
   Widget build(BuildContext context) {
     final reduced = Motion.reduced(context);
     return Pressable(
-      onTap: onTap,
-      onLongPress: onLongPress,
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
       builder: (context, pressed) {
+        // 按下瞬间锁定完整材质层：builder 正因 Pressable 的 setState 重建，
+        // 这里直接改字段即可，本帧就会返回完整树，无需再次 setState。
+        if (pressed) _engaged = true;
+
         // Apple 非对称按压手感：按下 90ms 即时下沉，抬手 200ms 弹性回位。
         final duration = reduced
             ? Duration.zero
             : (pressed ? Motion.press : Motion.base);
         final curve = pressed ? Curves.easeOutCubic : Motion.springSettle;
-        return AnimatedScale(
-          scale: pressed && !reduced ? pressedScale : 1.0,
-          duration: duration,
-          curve: curve,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(borderRadius),
-            child: Stack(
-              children: [
-                child,
-                if (enableDimOverlay && !reduced)
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: AnimatedOpacity(
-                        opacity: pressed ? 1.0 : 0.0,
-                        duration: duration,
-                        curve: Curves.easeOutCubic,
-                        child: ColoredBox(
-                          color: pressHighlight(
-                            context,
-                            dark: 0.10,
-                            light: 0.08,
+
+        // 静止 / 滚动态（从未被按下）：只保留 AnimatedScale（对外契约 / 既有
+        // 测试按它读 scale），砍掉 ClipRRect + Stack + AnimatedOpacity 这三层
+        // 与它们各自的一个 AnimationController —— 每屏数十张卡片滚动进出
+        // 视口时的控制器/裁剪层分配量直接减少 2/3。
+        final Widget body = !_engaged && !pressed
+            ? widget.child
+            : ClipRRect(
+                borderRadius: BorderRadius.circular(widget.borderRadius),
+                child: Stack(
+                  children: [
+                    widget.child,
+                    if (widget.enableDimOverlay && !reduced)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: AnimatedOpacity(
+                            opacity: pressed ? 1.0 : 0.0,
+                            duration: duration,
+                            curve: Curves.easeOutCubic,
+                            child: ColoredBox(
+                              color: pressHighlight(
+                                context,
+                                dark: 0.10,
+                                light: 0.08,
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+                  ],
+                ),
+              );
+
+        return AnimatedScale(
+          scale: pressed && !reduced ? widget.pressedScale : 1.0,
+          duration: duration,
+          curve: curve,
+          child: body,
         );
       },
     );

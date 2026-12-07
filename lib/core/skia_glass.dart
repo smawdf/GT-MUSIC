@@ -139,7 +139,7 @@ class _SkiaGlassSamplerState extends State<SkiaGlassSampler> {
   /// 只有当别的东西真的产出了一帧（滚动、动画、内容变更）时才回调，纯静置
   /// 页面根本不产帧、也就完全不抓图。再叠一层 30fps 节流，滚动时抓图负载
   /// 立降一半以上。
-  static const Duration _kCaptureInterval = Duration(milliseconds: 33);
+  static const Duration _kCaptureInterval = Duration(milliseconds: 50);
   Duration _lastCaptureAt = Duration.zero;
   bool _frameObserverScheduled = false;
   bool _disposed = false;

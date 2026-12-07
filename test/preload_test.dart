@@ -153,6 +153,72 @@ void main() {
     expect(await AudioCache.ready('song_a', 'ra'), isNotNull);
     expect(await AudioCache.ready('song_b', 'rb'), isNotNull);
   });
+
+  test('PreloadTarget(resolved:) 直接落盘预解析直链，零次调用解析入口', () async {
+    var resolveCalls = 0;
+    var targetCalls = 0;
+    final seenHeaders = <Map<String, String>>[];
+    final pre = Preloader(
+      resolve: (rid) async {
+        resolveCalls++;
+        return const Resolved('http://never/x', spec, 1);
+      },
+      resolveTarget: (bookId, ep, isCancelled) async {
+        targetCalls++;
+        return const Resolved('http://never/x', spec, 1);
+      },
+      fetch: (uri, headers, part, cancelled) async {
+        expect(uri.toString(), 'http://cdn.test/pre_resolved.mp3');
+        seenHeaders.add(Map<String, String>.from(headers));
+        return _writePart(uri, headers, part, cancelled);
+      },
+    );
+    final ep = Episode(index: 1, rid: 'r_pre', name: '', duration: 60);
+    final preResolved = Resolved(
+      'http://cdn.test/pre_resolved.mp3',
+      spec,
+      1,
+      headers: const <String, String>{'Referer': 'https://pre.test/'},
+    );
+    await pre.runTargets([PreloadTarget('t_pre', ep, resolved: preResolved)]);
+
+    expect(resolveCalls, 0);
+    expect(targetCalls, 0);
+    expect(seenHeaders, <Map<String, String>>[
+      <String, String>{'Referer': 'https://pre.test/'},
+    ]);
+    expect(await AudioCache.ready('t_pre', 'r_pre'), isNotNull);
+  });
+
+  test('resolveTarget 收到上下文与 isCancelled，stop() 后立刻中止不落盘', () async {
+    final contexts = <String>[];
+    var isCancelledAtStart = false;
+    var fetchCalls = 0;
+    late Preloader pre;
+    pre = Preloader(
+      resolve: (rid) async => throw StateError('不该走旧 resolve'),
+      resolveTarget: (bookId, ep, isCancelled) async {
+        contexts.add('$bookId|${ep.rid}');
+        isCancelledAtStart = isCancelled();
+        // 解析途中用户切集：作废这一轮。
+        pre.stop();
+        expect(isCancelled(), isTrue);
+        return const Resolved('http://cdn.test/cancel.mp3', spec, 1);
+      },
+      fetch: (uri, headers, part, cancelled) async {
+        fetchCalls++;
+        expect(cancelled(), isTrue);
+        return _writePart(uri, headers, part, cancelled);
+      },
+    );
+    final ep = Episode(index: 1, rid: 'r_cancel', name: '', duration: 60);
+    await pre.runTargets([PreloadTarget('t_pre', ep)]);
+
+    expect(contexts, <String>['t_pre|r_cancel']);
+    expect(isCancelledAtStart, isFalse);
+    expect(fetchCalls, 0, reason: 'stop() 后不再发起下载');
+    expect(await AudioCache.ready('t_pre', 'r_cancel'), isNull);
+  });
 }
 
 Future<String> _noFetch(String rid) async => '';

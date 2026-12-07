@@ -8,6 +8,7 @@ import 'package:flutter/cupertino.dart'
         showCupertinoDialog;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:lpinyin/lpinyin.dart';
 
@@ -429,6 +430,19 @@ class _MusicListPageState extends State<MusicListPage>
       return out;
     }
     final out = rows.toList();
+    // 预构建拼音/首字母缓存：把 sort 比较器里 O(N log N) 次重复转换
+    // 降为 O(N) 次，消除大曲库排序与结构变更时的卡顿。
+    final pinyinCache = <String, String>{};
+    final letterCache = <String, String>{};
+    for (final r in out) {
+      final key = _sort == LibrarySortMode.titleAsc
+          ? r.title
+          : r.subtitle.isEmpty
+          ? r.title
+          : r.subtitle;
+      pinyinCache[key] ??= _fullPinyin(key);
+      letterCache[key] ??= pinyinInitialLetter(key);
+    }
     // Dart 的 List.sort 在 Dart 3 是稳定排序；键相同时保持原序。
     out.sort((a, b) {
       final keyA = _sort == LibrarySortMode.titleAsc
@@ -441,14 +455,14 @@ class _MusicListPageState extends State<MusicListPage>
           : b.subtitle.isEmpty
           ? b.title
           : b.subtitle;
-      final headA = pinyinInitialLetter(keyA);
-      final headB = pinyinInitialLetter(keyB);
+      final headA = letterCache[keyA]!;
+      final headB = letterCache[keyB]!;
       // '#' 排在 Z 之后。
       final rankA = headA == '#' ? 27 : headA.codeUnitAt(0) - 65;
       final rankB = headB == '#' ? 27 : headB.codeUnitAt(0) - 65;
       final byHead = rankA.compareTo(rankB);
       if (byHead != 0) return byHead;
-      final byPinyin = _fullPinyin(keyA).compareTo(_fullPinyin(keyB));
+      final byPinyin = pinyinCache[keyA]!.compareTo(pinyinCache[keyB]!);
       if (byPinyin != 0) return byPinyin;
       return keyA.compareTo(keyB);
     });
@@ -875,7 +889,7 @@ class _MusicListPageState extends State<MusicListPage>
   }
 
   /// Apple Music 专辑 2 列网格单元：1:1 封面 + 下方专辑名 / 艺人双行左对齐。
-  Widget _albumGridCell(_ListRow row, bool dark) {
+  Widget _albumGridCell(_ListRow row, bool dark, double cellWidth) {
     return Builder(
       builder: (cardContext) => AppleCardPressable(
         pressedScale: 0.96,
@@ -896,7 +910,7 @@ class _MusicListPageState extends State<MusicListPage>
                 aspectRatio: 1,
                 child: CoverArt(
                   url: row.cover,
-                  size: 160,
+                  size: cellWidth,
                   radius: MeiloSkin.radiusCard,
                   expand: true,
                   showBorder: true,
@@ -1263,13 +1277,14 @@ class _MusicListPageState extends State<MusicListPage>
       return const <String?>[];
     }
     final out = <String?>[];
+    // 首字母缓存：同一标题/艺人只转换一次。
+    final initialCache = <String, String>{};
     String? last;
     for (final r in rows) {
-      final letter = pinyinInitialLetter(
-        _sort == LibrarySortMode.artistAsc && r.subtitle.isNotEmpty
-            ? r.subtitle
-            : r.title,
-      );
+      final key = _sort == LibrarySortMode.artistAsc && r.subtitle.isNotEmpty
+          ? r.subtitle
+          : r.title;
+      final letter = initialCache.putIfAbsent(key, () => pinyinInitialLetter(key));
       out.add(letter == last ? null : letter);
       last = letter;
     }
@@ -1407,6 +1422,7 @@ class _MusicListPageState extends State<MusicListPage>
             if (hasOriginal) {
               sortButton = PopupMenuButton<LibrarySortMode>(
                 key: const ValueKey<String>('library-sort-btn'),
+                requestFocus: false,
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(
                   minWidth: MeiloSkin.iconButton,
@@ -1509,8 +1525,10 @@ class _MusicListPageState extends State<MusicListPage>
 
             return Stack(
               children: [
-                CustomScrollView(
+                RepaintBoundary(
+                  child: CustomScrollView(
                   controller: _scroll,
+                  scrollCacheExtent: const ScrollCacheExtent.pixels(500),
                   // Apple Music 二级页的橡皮筋惯性；短列表也能下拉回弹。
                   physics: const BouncingScrollPhysics(
                     parent: AlwaysScrollableScrollPhysics(),
@@ -1653,7 +1671,7 @@ class _MusicListPageState extends State<MusicListPage>
                                   i,
                                 ) {
                                   final row = rows[i];
-                                  return _albumGridCell(row, dark);
+                                  return _albumGridCell(row, dark, cellWidth);
                                 }, childCount: rows.length),
                               );
                             },
@@ -1738,6 +1756,7 @@ class _MusicListPageState extends State<MusicListPage>
                         ),
                       ),
                   ],
+                  ),
                 ),
                 // A–Z 索引条：仅排序态显示，右侧贴边，纵向拖擦平滑滚到首字母。
                 // SafeArea 不吞上下安全区（top/bottom: false），改为显式内距：
@@ -1946,17 +1965,21 @@ class _ListTopBar extends SliverPersistentHeaderDelegate {
 
   @override
   Widget build(BuildContext context, double shrinkOffset, bool overlaps) {
+    // 返回按钮不随折叠进度变化：在 ValueListenableBuilder 外构建一次，
+    // 滚动折叠每帧只更新 progress，不再重建液态玻璃返回按钮。
+    final leading = IosBackButton(label: '资料库', onPressed: onClose);
     return ValueListenableBuilder<double>(
       valueListenable: progress,
-      builder: (context, value, _) => IosTopBar(
+      builder: (context, value, child) => IosTopBar(
         progress: value,
         title: value > _titleFrom ? title : null,
-        leading: IosBackButton(label: '资料库', onPressed: onClose),
+        leading: child as Widget,
         actions: [?trailing],
         dark: dark,
         includeStatusBar: includeStatusBar,
         softEdgeExtend: 0.0,
       ),
+      child: leading,
     );
   }
 

@@ -14,7 +14,7 @@
 library;
 
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter, lerpDouble;
+import 'dart:ui' show ImageFilter, TileMode, lerpDouble;
 
 import 'package:flutter/material.dart';
 
@@ -98,6 +98,14 @@ class IosSheetPlate extends StatelessWidget {
 
   static Color mutedTextColor(bool dark) => MeiloSkin.sub(dark);
 
+  /// 类级静态模糊核：sigma=14 + TileMode.clamp，采样核比 26 缩小 ~3.5 倍，
+  /// 零重复创建；配合 62%–88% 渐变底衬观感同样柔和。
+  static final ImageFilter _blur = ImageFilter.blur(
+    sigmaX: 14,
+    sigmaY: 14,
+    tileMode: TileMode.clamp,
+  );
+
   @override
   Widget build(BuildContext context) {
     // 只有「减少动态效果」与系统高对比度会退回不透明纸面：磨砂/纯色材质档
@@ -152,13 +160,14 @@ class IosSheetPlate extends StatelessWidget {
     return ClipRRect(
       borderRadius: corner,
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
+        filter: _blur,
         child: Stack(
           // passthrough：内容拿到的约束与原来的 DecoratedBox 完全一致
           // （loose 会把撑满高度的子树挤成内容高，抽屉会塌下去）。
           fit: StackFit.passthrough,
           children: [
-            surface,
+            // 内层缓存：弹层 320ms/260ms 滑入滑出只平移缓存位图。
+            RepaintBoundary(child: surface),
             Positioned(
               left: 0,
               right: 0,

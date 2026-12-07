@@ -13,13 +13,26 @@ const int kMaxPreloadAhead = 5;
 /// 听书是一本多回；音乐模式下每首歌自成一本（只有 1 回），所以要预加载
 /// 「后面 N 首」只能跨多本各取一条 —— 这就是 [Preloader.runTargets] 的用途。
 class PreloadTarget {
-  const PreloadTarget(this.bookId, this.ep);
+  const PreloadTarget(this.bookId, this.episode, {this.resolved});
   final String bookId;
-  final Episode ep;
+  final Episode episode;
+
+  /// 已经解析好的直链：有它就跳过重复解析（例如当前曲旁路缓存）。
+  final Resolved? resolved;
+
+  /// 兼容旧调用方的 `ep` 名字。
+  Episode get ep => episode;
 }
 
 /// 「从 rid 拿到直链」这一步，默认走 [SourceRouter.resolveForCache]，测试里换掉。
 typedef PreloadResolve = Future<Resolved> Function(String rid);
+
+/// 带书目 / 回目上下文的解析：让预加载也能走智能换源，并带取消信号。
+typedef PreloadResolveTarget = Future<Resolved> Function(
+  String bookId,
+  Episode episode,
+  bool Function() isCancelled,
+);
 
 /// 一次真实下载：把 [uri] 落到 [part]。返回落盘字节数，放弃或失败返回 0。
 /// [cancelled] 每写一块问一次 —— 换集/关开关时能立刻停手，不必等整集下完。
@@ -41,11 +54,15 @@ typedef PreloadFetch = Future<int> Function(
 /// - 失败静默，不写进音源权重，也不在界面上留痕迹 —— 用户点播放时还会
 ///   重新走完整链路，预加载只是省时间。
 class Preloader {
-  Preloader({PreloadResolve? resolve, PreloadFetch? fetch})
-    : _resolve = resolve ?? ((_) async => throw StateError('没有解析入口')),
-      _fetch = fetch ?? _httpFetch;
+  Preloader({
+    PreloadResolve? resolve,
+    this._resolveTarget,
+    PreloadFetch? fetch,
+  })  : _resolve = resolve ?? ((_) async => throw StateError('没有解析入口')),
+        _fetch = fetch ?? _httpFetch;
 
   final PreloadResolve _resolve;
+  final PreloadResolveTarget? _resolveTarget;
   final PreloadFetch _fetch;
 
   /// 轮次代号：每次 [run] / [stop] 都 +1，旧轮次在下一个检查点自行退出。
@@ -83,15 +100,20 @@ class Preloader {
     if (targets.isEmpty) return;
     for (final t in targets) {
       if (gen != _gen) return;
-      if (await AudioCache.ready(t.bookId, t.ep.rid) != null) continue;
+      if (await AudioCache.ready(t.bookId, t.episode.rid) != null) continue;
       if (gen != _gen) return;
-      await _download(t.bookId, t.ep, gen);
+      await _download(t.bookId, t.episode, gen, preResolved: t.resolved);
     }
     if (gen != _gen) return;
     await AudioCache.trim();
   }
 
-  Future<void> _download(String bookId, Episode ep, int gen) async {
+  Future<void> _download(
+    String bookId,
+    Episode ep,
+    int gen, {
+    Resolved? preResolved,
+  }) async {
     final File file;
     try {
       file = await AudioCache.fileFor(bookId, ep.rid);
@@ -107,7 +129,11 @@ class Preloader {
       final part = File('${file.path}.part');
       int bytes;
       try {
-        final resolved = await _resolve(ep.rid);
+        final targetResolver = _resolveTarget;
+        final resolved = preResolved ??
+            (targetResolver != null
+                ? await targetResolver(bookId, ep, () => gen != _gen)
+                : await _resolve(ep.rid));
         if (gen != _gen) return;
         bytes = await _fetch(
           Uri.parse(resolved.url),

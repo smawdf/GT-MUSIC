@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_cache.dart';
 import 'audio_crossfade.dart';
+import 'core/anim_scope.dart';
 import 'audio_eq.dart';
 import 'cover_cache.dart';
 import 'cross_source.dart';
@@ -182,6 +183,13 @@ class PlayerService {
         lxHub?.canScriptServe(id, platform, tier) ?? true,
   );
 
+  /// 回前台自愈：后台装载失败时若用户本来就想放，记一笔；用户自己按暂停 / 主动
+  /// 重试 / 重新起播时立刻清掉，保证只有「故障打断」才会自动续播。
+  bool _failedWhileIntendingPlay = false;
+
+  /// 本轮远程直连成功后挂起的旁路缓存任务，等起播后由 [_schedulePreload] 落盘。
+  ({String bookId, Episode ep, Resolved resolved})? _pendingSidecar;
+
   /// 当前这首走不走智能换源：得真有已启用的 LX 脚本才算。
   ///
   /// 没有脚本时（测试 / 老设备）保持原来的 [SourceRouter] 调度不变，
@@ -268,7 +276,11 @@ class PlayerService {
   }
 
   /// 把当前曲目包成一次智能换源请求；不是音乐 / 没有脚本时返回 null。
-  SmartFailoverRequest? smartRequestFor(BookAudio? book, Episode ep) {
+  SmartFailoverRequest? smartRequestFor(
+    BookAudio? book,
+    Episode ep, {
+    bool Function()? isCancelled,
+  }) {
     if (book == null) return null;
     if (MusicPlatform.fromRid(ep.rid) == null) return null;
     if (!smartEligible(ep.rid)) return null;
@@ -285,8 +297,48 @@ class PlayerService {
         for (final s in state.lxScripts)
           LxScriptRef(id: s.id, name: s.name, enabled: s.enabled),
       ],
-      isCancelled: () => !_isCurrentLoad(_smartGen ?? _gen),
+      isCancelled: isCancelled ?? (() => !_isCurrentLoad(_smartGen ?? _gen)),
     );
+  }
+
+  /// 非播放链路（预加载 / 交叉淡化预热）解析下一首：有 LX 脚本时走独立克隆的
+  /// 智能换源，避免与正在播放的 [smartResolver] 互相清空 _attempts/_tried/_cache。
+  /// 非音乐 / 无脚本时回落老链路。
+  Future<Resolved> _resolveForBackground(
+    String bookId,
+    Episode ep, {
+    required bool Function() isCancelled,
+  }) async {
+    final req = smartRequestFor(
+      state.book(bookId),
+      ep,
+      isCancelled: isCancelled,
+    );
+    if (req != null) {
+      final hit = await smartResolver
+          .fork(maxAttempts: 12, budget: const Duration(seconds: 15))
+          .resolve(req);
+      // 主装载路径在 :2399-2405 也用了同一口径；这里多一层兜底，sources 为空
+      // （测试 / 未装配）时不至于 RangeError。Resolved.source 只用于日志展示。
+      final spec = lxHub?.specForPlatform(hit.platform) ??
+          (sources.specs.isNotEmpty ? sources.specs.first : null);
+      final fallbackSpec = SourceSpec(
+        id: 'lx-${hit.script.id}',
+        platform: hit.platform.id,
+        name: hit.script.name,
+        desc: 'LX 脚本',
+        seed: 0,
+        fetch: (_) async => hit.url,
+      );
+      return Resolved(
+        hit.url,
+        spec ?? fallbackSpec,
+        0,
+        headers: spec?.headers ?? const <String, String>{},
+        quality: hit.actualTier,
+      );
+    }
+    return sources.resolveForCache(ep.rid, quality: qualityOf(ep.rid));
   }
 
   /// 原生 EQ / Sound Check 桥。注入假桥即可在无 Android 通道的测试里断言下发。
@@ -313,6 +365,8 @@ class PlayerService {
   /// 预加载：把当前回之后的几回提前下成完整缓存（见 preload.dart）。
   late final Preloader _preloader = Preloader(
     resolve: (rid) => sources.resolveForCache(rid, quality: qualityOf(rid)),
+    resolveTarget: (bookId, ep, isCancelled) =>
+        _resolveForBackground(bookId, ep, isCancelled: isCancelled),
   );
 
   /// 这条 rid 该用什么音质档：只有音乐（wy:/qq:）有档位，评书恒为 null。
@@ -952,6 +1006,7 @@ class PlayerService {
   /// 到可用状态，等 [_loadInternal] 的起播闸门来消费，装载完绝不把暂停顶回去。
   void _onPauseCommand() {
     if (_disposed || _selfPausing) return;
+    _failedWhileIntendingPlay = false;
     _cancelInterruptionResume();
     if (isLoading) {
       // 记在这一次装载的代号上：只对那一轮有效（见 [_externalPauseGen]）。
@@ -1357,28 +1412,7 @@ class PlayerService {
         _advanceOnce();
       }
     });
-    _errSub = _player.errorStream.listen((e) {
-      final msg = e.message ?? '播放失败（code ${e.code}）';
-      debugPrint('播放错误: $msg');
-      if (_disposed) return;
-      state.logEvent('断流 $msg');
-      // 播放器报错（常见是直链 404/403）：立刻把这条直链从缓存里删掉，
-      // 让下面的换源重载重新解析，而不是把同一份死地址再喂回去。
-      final badRid =
-          currentQualityRid ?? state.episode(state.bookId, state.epIndex)?.rid;
-      final badSource = _currentSourceId;
-      if (badRid != null && badSource != null) {
-        sources.markAudioFailed(badSource, badRid, msg);
-      }
-      // 后台放着放着断流是最常见的故障。这时把界面钉死在错误态，用户回到
-      // 前台只看见一条「重试」，点播放也像没反应 —— 直接换一条链路从原位置
-      // 续上，他根本不用知道刚才掉过。
-      if (!isLoading && _glitchRetries < _maxGlitchRetries) {
-        unawaited(_reloadAfterGlitch(msg));
-        return;
-      }
-      _setError(msg);
-    });
+    _errSub = _player.errorStream.listen(_onPlayerError);
   }
 
   /// 外部暂停（通知卡片 / 线控 / 蓝牙键）落地。
@@ -1404,7 +1438,7 @@ class PlayerService {
       clearLoading: _handoffCompleter != null,
       userCancel: true,
     );
-    _cancelCacheWatch();
+    _failedWhileIntendingPlay = false;
     _preparedCrossfadeSource = null;
     _crossfadePrepPending = false;
     _crossfadePrepGen++;
@@ -1727,6 +1761,7 @@ class PlayerService {
 
   /// 载入当前 [AppState.epIndex] 并（可选）自动播放。
   Future<void> load({bool autoplay = true}) async {
+    _failedWhileIntendingPlay = false;
     final gen = ++_gen;
     await _loadInternal(gen, autoplay: autoplay);
   }
@@ -1814,7 +1849,6 @@ class PlayerService {
     _crossfadePrepPending = true;
     _crossfadePrepKey = key;
     final rid = ep.rid;
-    final quality = qualityOf(rid);
     unawaited(() async {
       String url;
       Map<String, String> headers = const <String, String>{};
@@ -1831,22 +1865,32 @@ class PlayerService {
                   localUri.startsWith('file://')
               ? localUri
               : Uri.file(localUri).toString();
-        } else if (audioCache) {
-          final cached = await AudioCache.ready(next.bookId, rid);
-          if (cached != null) {
-            url = Uri.file(cached).toString();
+        } else {
+          bool cancelled() =>
+              _disposed || gen != _crossfadePrepGen || loadGen != _gen;
+          if (audioCache) {
+            final cached = await AudioCache.ready(next.bookId, rid);
+            if (cached != null) {
+              url = Uri.file(cached).toString();
+            } else {
+              // 有 LX 脚本时走独立 fork 的智能换源，不踩正在播放那颗解析器。
+              final resolved = await _resolveForBackground(
+                next.bookId,
+                ep,
+                isCancelled: cancelled,
+              );
+              url = resolved.url;
+              headers = resolved.headers;
+            }
           } else {
-            final resolved = await sources.resolveForCache(
-              rid,
-              quality: quality,
+            final resolved = await _resolveForBackground(
+              next.bookId,
+              ep,
+              isCancelled: cancelled,
             );
             url = resolved.url;
             headers = resolved.headers;
           }
-        } else {
-          final resolved = await sources.resolveForCache(rid, quality: quality);
-          url = resolved.url;
-          headers = resolved.headers;
         }
       } catch (_) {
         if (gen == _crossfadePrepGen) _crossfadePrepPending = false;
@@ -1868,7 +1912,12 @@ class PlayerService {
   void _prefetchQueueItem(QueueItem? item) {
     if (item == null) return;
     final ep = state.episode(item.bookId, item.epIndex);
-    if (ep != null) sources.prefetch(ep.rid, quality: qualityOf(ep.rid));
+    // 有 LX 脚本时智能换源 / Preloader 会负责这条 rid：不再让 SourceRouter
+    // 重复打一遍沙箱。
+    if (ep != null &&
+        smartRequestFor(state.book(item.bookId), ep) == null) {
+      sources.prefetch(ep.rid, quality: qualityOf(ep.rid));
+    }
     final cover = state.book(item.bookId)?.cover ?? '';
     if (cover.isNotEmpty) unawaited(CoverCache.pathFor(cover));
   }
@@ -1879,56 +1928,100 @@ class PlayerService {
   /// 和旧集的不是同一批，接着下就是白费流量。
   void _schedulePreload(BookAudio? book, Episode? ep) {
     final ahead = state.preloadAhead;
-    if (ahead <= 0) return;
-    // 「只在 Wi-Fi 下预加载」：走的就是省流那条网络判据（[_lastTransport]
-    // 由 [refreshNetworkTransport] 用原生通道刷新，非 Android 恒为 wifi）。
-    // 蜂窝网络下整轮都不排：不解析直链、不下载，也就不会悄悄吃掉用户流量。
-    if (state.wifiOnlyPreload && _lastTransport == NetworkTransport.cellular) {
-      return;
-    }
-    // 音乐模式：每首歌自成一本（1 回），按「这本书的下一回」永远预加载不到，
-    // 设置页那句「预加载后面 N 首」等于空转。这里沿待播清单往下取 N 首，把
-    // 整段音频拉进 AudioCache —— 后台换歌命中本地文件，不再走网络。
-    if ((isMusic?.call() ?? false) && state.queue.hasMultiple) {
-      final order = state.queue.playOrder;
-      final cur = state.queue.current;
-      final at = cur == null
-          ? -1
-          : order.indexWhere((item) => identical(item, cur));
-      if (at < 0) return;
-      final targets = <PreloadTarget>[];
-      for (var i = at + 1; i < order.length && targets.length < ahead; i++) {
-        final item = order[i];
-        final itemEp = state.episode(item.bookId, item.epIndex);
-        if (itemEp != null) targets.add(PreloadTarget(item.bookId, itemEp));
+    final cellular = _lastTransport == NetworkTransport.cellular;
+    // 未来 N 首预加载严格服从用户的「仅 Wi-Fi 预加载」开关；
+    // 当前曲旁路缓存因会发第二条 HTTP 拉流，在蜂窝下恒定跳过，绝不耗双倍流量。
+    final allowUpcoming = ahead > 0 && (!state.wifiOnlyPreload || !cellular);
+
+    // 1) 先收集未来 ahead 首：音乐跨本取，评书取同一本的后续回目。
+    //    注意 runTargets 每次都会 ++_gen 作废旧轮，所以 next 与 sidecar 必须
+    //    合成一条队列一次提交，不能 run() + runTargets() 并发调用。
+    final targets = <PreloadTarget>[];
+    if (allowUpcoming) {
+      if ((isMusic?.call() ?? false) && state.queue.hasMultiple) {
+        final order = state.queue.playOrder;
+        final cur = state.queue.current;
+        final at = cur == null
+            ? -1
+            : order.indexWhere((item) => identical(item, cur));
+        if (at >= 0) {
+          for (var i = at + 1; i < order.length && targets.length < ahead; i++) {
+            final item = order[i];
+            final itemEp = state.episode(item.bookId, item.epIndex);
+            if (itemEp != null) targets.add(PreloadTarget(item.bookId, itemEp));
+          }
+        }
+      } else if (book != null && ep != null) {
+        final pos = book.episodes.indexWhere((e) => e.rid == ep.rid);
+        if (pos >= 0) {
+          final end = (pos + ahead).clamp(pos, book.episodes.length - 1);
+          for (var i = pos + 1; i <= end; i++) {
+            targets.add(PreloadTarget(book.id, book.episodes[i]));
+          }
+        }
       }
-      if (targets.isNotEmpty) unawaited(_preloader.runTargets(targets));
-      return;
     }
-    if (book == null || ep == null) return;
-    final pos = book.episodes.indexWhere((e) => e.rid == ep.rid);
-    if (pos < 0) return;
-    unawaited(
-      _preloader.run(
-        bookId: book.id,
-        episodes: book.episodes,
-        from: pos,
-        ahead: ahead,
-      ),
-    );
+
+    // 2) 当前远程曲目的旁路缓存追加在队尾：先下完下一首保证后台无缝切歌，
+    //    再落盘当前首用于重播命中。已有 Resolved 直接复用，不再重复解析。
+    final sidecar = _pendingSidecar;
+    if (audioCache && !cellular && sidecar != null) {
+      targets.add(
+        PreloadTarget(
+          sidecar.bookId,
+          sidecar.ep,
+          resolved: sidecar.resolved,
+        ),
+      );
+    }
+    _pendingSidecar = null;
+
+    if (targets.isEmpty) return;
+    // runTargets 串行执行且自带 trim()：下一首在前、当前首旁路缓存追加在后。
+    unawaited(_preloader.runTargets(targets));
   }
 
-  /// A cache miss can stream normally even when the cache storage is unavailable.
-  /// 当前正在写的 (bookId, rid)，由 _watchCache 在结束/换集时释放。
-  String? _cacheWritingKey;
+  /// just_audio 在装载被新操作取代时抛出的中断信号（等价于
+  /// `PlayerInterruptedException`，Android 侧 ERROR_ABORT = 10000000）。
+  bool _isAbortError(PlayerException e) =>
+      e.code == 10000000 ||
+      (e.message ?? '').toLowerCase() == 'connection aborted';
 
-  void _cancelCacheWatch() {
-    final key = _cacheWritingKey;
-    if (key != null) {
-      final parts = key.split('|');
-      if (parts.length == 2) AudioCache.releaseWriting(parts[0], parts[1]);
-      _cacheWritingKey = null;
+  /// 仅供测试：把一帧播放器错误喂进真实 [_errSub] 的同一个回调。
+  @visibleForTesting
+  void debugEmitPlayerError(PlayerException e) => _onPlayerError(e);
+
+  void _onPlayerError(PlayerException e) {
+    if (_disposed) return;
+    // just_audio 换源/取消装载时会抛 code=10000000 或 "Connection aborted"，
+    // 那是操作被中断的信号，不是真实网络故障。认下来直接丢掉，否则会把正常
+    // 切源误记成断流、错杀链路，还会把 _shouldPlayAfterLoad 清掉导致不起播。
+    if (_isAbortError(e)) return;
+    // 装载中的 errorStream 一律交给 _loadInternal 自己的 try/catch：它会做
+    // 缓存回退裸流、下一候选重试，全失败才 _setError。这里若抢先 _setError，
+    // 会把 isLoading 和 _shouldPlayAfterLoad 踩成 false，回退成功也不再起播。
+    if (isLoading) return;
+    final msg = e.message ?? '播放失败（code ${e.code}）';
+    debugPrint('播放错误: $msg');
+    state.logEvent('断流 $msg');
+    // 播放器报错（常见是直链 404/403）：立刻把这条直链从缓存里删掉，
+    // 让下面的换源重载重新解析，而不是把同一份死地址再喂回去。
+    final badRid =
+        currentQualityRid ?? state.episode(state.bookId, state.epIndex)?.rid;
+    final badSource = _currentSourceId;
+    if (badRid != null && badSource != null) {
+      sources.markAudioFailed(badSource, badRid, msg);
     }
+    // 后台放着放着断流是最常见的故障。这时把界面钉死在错误态，用户回到
+    // 前台只看见一条「重试」，点播放也像没反应 —— 直接换一条链路从原位置
+    // 续上，他根本不用知道刚才掉过。
+    final intended = _shouldPlayAfterLoad;
+    if (!isLoading && _glitchRetries < _maxGlitchRetries) {
+      unawaited(_reloadAfterGlitch(msg));
+      return;
+    }
+    _setError(msg);
+    if (intended && !appInForeground.value) _failedWhileIntendingPlay = true;
   }
 
   Future<Duration?> _setRemoteSource({
@@ -1941,65 +2034,11 @@ class PlayerService {
     // B 站音轨按申请身份绑定：换 UA/丢 Referer 就是 403。
     final headers = resolved.headers.isEmpty ? null : resolved.headers;
     final uri = Uri.parse(resolved.url);
-    if (audioCache) {
-      File? file;
-      // 别的 writer（DownloadManager / Preloader）正在写同一个 .part：直接裸流，
-      // 绝不叠第二个 sink 上去把共享文件搞坏。
-      final busy = await AudioCache.isBusy(bookId, episode.rid);
-      if (!_isCurrentLoad(gen)) return null;
-      if (!busy && AudioCache.claimWriting(bookId, episode.rid)) {
-        _cacheWritingKey = '$bookId|${episode.rid}';
-        try {
-          file = await AudioCache.fileFor(bookId, episode.rid);
-          if (!_isCurrentLoad(gen)) return null;
-          // ignore: experimental_member_use
-          final source = LockCachingAudioSource(
-            uri,
-            headers: headers,
-            cacheFile: file,
-            tag: tag,
-          );
-          final duration = await _applyAudioSource(source);
-          if (_isCurrentLoad(gen) &&
-              (duration == null || !_isPreview(episode, duration))) {
-            unawaited(_watchCache(source, file));
-          }
-          return duration;
-        } catch (_) {
-          if (!_isCurrentLoad(gen)) return null;
-          _cancelCacheWatch();
-          if (file != null) await AudioCache.drop(file);
-        }
-      }
-    }
     if (!_isCurrentLoad(gen)) return null;
+    // 裸流直连：落盘交给 Preloader 旁路异步做，播放链路绝不叠第二个 sink。
     return _applyAudioSource(
       AudioSource.uri(uri, headers: headers, tag: tag),
     );
-  }
-
-  /// 缓存真正写完（进度到 1.0）才盖完成章。中途换集 / 退出留下的半截
-  /// 文件不会被当成「整集已就绪」。
-  Future<void> _watchCache(AudioSource source, File file) async {
-    // ignore: experimental_member_use
-    if (source is! LockCachingAudioSource) return;
-    try {
-      await source.downloadProgressStream
-          .firstWhere((progress) => progress >= 1.0)
-          .timeout(const Duration(minutes: 90));
-      // LockCachingAudioSource 在 progress=1.0 后才 renameSync(.part -> file)，
-      // 立刻 markDone 会撞上 file.exists() == false。给它几个短重试窗口。
-      for (var i = 0; i < 6; i++) {
-        if (await file.exists()) break;
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-      await AudioCache.markDone(file);
-      await AudioCache.trim();
-    } catch (_) {
-      // 没下完不算错：下次播这一集接着缓存。
-    } finally {
-      _cancelCacheWatch();
-    }
   }
 
   /// 兜底：起播 600ms 后若底层还没真的在放，补一次 play()。有些机型
@@ -2231,7 +2270,7 @@ class PlayerService {
     // 新一轮装载：把上一条挂起的交接收干净（complete 由 [_cancelHandoff] 保证
     // 只发生一次），本轮自己的 isLoading 保持 true，等真正装好再落下。
     _cancelHandoff();
-    _cancelCacheWatch();
+    _pendingSidecar = null;
     _preparedCrossfadeSource = null;
     _crossfadePrepPending = false;
     _crossfadePrepGen++;
@@ -2277,6 +2316,9 @@ class PlayerService {
     var loaded = false;
     Duration? loadedDuration;
     Object? lastLoadError;
+
+    /// 本轮真正用于直连的远程直链；旁路缓存复用它，绝不重复解析一次。
+    Resolved? activeResolved;
 
     // 本地曲目：rid 以 local: 开头时，URI 已经在 LocalMusicStore 的静态注册表
     // 里（content:// 或本机路径）。绝不走在线解析与边听边缓存。
@@ -2393,6 +2435,7 @@ class PlayerService {
           gen: gen,
         );
         if (!_isCurrentLoad(gen)) return;
+        activeResolved = resolved;
         if (loadedDuration != null && _isPreview(ep, loadedDuration)) {
           lastLoadError = SourceException(
             '${hit.script.name} 只返回 ${loadedDuration.inSeconds}s 提示音',
@@ -2489,6 +2532,7 @@ class PlayerService {
             gen: gen,
           );
           if (!_isCurrentLoad(gen)) return;
+          activeResolved = resolved;
 
           // A decodable file can still be a truncated preview.
           if (loadedDuration != null && _isPreview(ep, loadedDuration)) {
@@ -2539,6 +2583,8 @@ class PlayerService {
 
     if (!loaded) {
       _failStreak += 1;
+      // _setError 会清播放意图，先快照：只有「本来就想放 + 在后台」才记自愈。
+      final intended = autoplay && _shouldPlayAfterLoad;
       // 自动下一首的判据必须在 _setError 之前取：那里会把播放意图清掉。
       final autoNext = _shouldAutoNext(autoplay: autoplay);
       // 失败断点在内存单独保留，避免把无声的假进度写入持久化。
@@ -2553,11 +2599,22 @@ class PlayerService {
             ? lastLoadError.message
             : '音频加载失败: $lastLoadError',
       );
+      if (intended && !appInForeground.value) _failedWhileIntendingPlay = true;
       if (autoNext) _scheduleAutoNext(gen);
       return;
     }
 
     lastError = null;
+    _failedWhileIntendingPlay = false;
+    // 只有远程直连成功的这一轮才挂旁路缓存本地文件 / 缓存命中 / 本地曲目不重复落盘。
+    final sidecarResolved = activeResolved;
+    if (audioCache && sidecarResolved != null && _playingCachedFile == null) {
+      _pendingSidecar = (
+        bookId: bookId,
+        ep: ep,
+        resolved: sidecarResolved,
+      );
+    }
     _schedulePrefetch();
     // 记下本轮要预加载的对象，等起播后由 [_runPrefetch] 真正开下。
     _preloadBook = notifyBook;
@@ -2664,6 +2721,8 @@ class PlayerService {
     } catch (e) {
       if (!_isCurrentLoad(gen)) return;
       _failStreak += 1;
+      // _setError 之前取意图（它随后会把 _shouldPlayAfterLoad 清掉）。
+      final intended = autoplay && _shouldPlayAfterLoad;
       final autoNext = _shouldAutoNext(autoplay: autoplay);
       _resumeAfterFailure = savedResume > Duration.zero
           ? savedResume
@@ -2672,6 +2731,7 @@ class PlayerService {
       state.position = Duration.zero;
       state.duration = Duration.zero;
       _setError('音频准备失败: $e');
+      if (intended && !appInForeground.value) _failedWhileIntendingPlay = true;
       if (autoNext) _scheduleAutoNext(gen);
     } finally {
       _drainPendingGlitch(gen);
@@ -2742,6 +2802,7 @@ class PlayerService {
   }
 
   Future<void> play() async {
+    _failedWhileIntendingPlay = false;
     crossfade.cancel();
     _preparedCrossfadeSource = null;
     _crossfadePrepPending = false;
@@ -2796,6 +2857,7 @@ class PlayerService {
   }
 
   Future<void> pause({bool userInitiated = true}) async {
+    _failedWhileIntendingPlay = false;
     unawaited(_flushListeningStats());
     // 交叉淡化交接途中按暂停：safe complete + 把 isLoading 复位，绝不能卡住。
     _cancelHandoff(
@@ -2851,7 +2913,27 @@ class PlayerService {
   }
 
   /// 重试当前回目（清理错误、重新走音源调度与加载）。
-  Future<void> retry() => _reloadCurrent(autoplay: true, reason: '点重试');
+  Future<void> retry() {
+    _failedWhileIntendingPlay = false;
+    return _reloadCurrent(autoplay: true, reason: '点重试');
+  }
+
+  /// 回前台时补一次自愈：只认「后台装载失败 + 用户本来就想放 + 现在没有主动
+  /// 暂停」。用户按过暂停会把 [_failedWhileIntendingPlay] 清掉，这里绝不误播。
+  Future<void> onAppResumed() async {
+    if (_disposed ||
+        isLoading ||
+        !_failedWhileIntendingPlay ||
+        lastError == null ||
+        state.playing) {
+      return;
+    }
+    _failedWhileIntendingPlay = false;
+    _failStreak = 0;
+    _glitchRetries = 0;
+    state.logEvent('回前台自动续播');
+    await load(autoplay: true);
+  }
 
   /// 音质档改过之后，把当前这首按新档重换一次。
   ///
@@ -3679,7 +3761,6 @@ class PlayerService {
     crossSource.dispose();
     _cancelFade();
     _cancelHandoff(clearLoading: true, userCancel: true);
-    _cancelCacheWatch();
     _playingCachedFile = null;
     AudioCache.protectFile(null);
     unawaited(crossfade.dispose());

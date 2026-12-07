@@ -14,6 +14,7 @@ import 'package:flutter/cupertino.dart'
         CupertinoTextField,
         showCupertinoDialog;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 
 import '../core/meilo_skin.dart';
@@ -109,7 +110,13 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
   }
 
   void _onScroll() {
-    _scrollOffset.value = _scroll.offset;
+    if (!_scroll.hasClients) return;
+    final next = _scroll.offset.clamp(-120.0, 340.0).toDouble();
+    final prev = _scrollOffset.value;
+    final atEdge = next <= -120.0 || next == 0.0 || next >= 340.0;
+    if (!atEdge && (next - prev).abs() < 0.5) return;
+    if (next == prev) return;
+    _scrollOffset.value = next;
   }
 
   @override
@@ -398,7 +405,8 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
           child: Stack(
             children: <Widget>[
               Positioned.fill(
-                child: _loading
+                child: RepaintBoundary(
+                  child: _loading
                     ? DetailLoadingSkeleton(
                         coverUrl: pl?.cover ?? '',
                         title: pl?.name ?? '自建歌单',
@@ -421,6 +429,7 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
                       )
                     : CustomScrollView(
                         controller: _scroll,
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(500),
                         physics: const BouncingScrollPhysics(
                           parent: AlwaysScrollableScrollPhysics(),
                         ),
@@ -624,6 +633,7 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
                           ),
                         ],
                       ),
+                ),
               ),
               _topBar(),
             ],

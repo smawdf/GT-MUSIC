@@ -98,6 +98,16 @@ class IosEdgeSwipeBack extends StatefulWidget {
 
 class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
     with SingleTickerProviderStateMixin {
+  /// 静态左缘投影：最大 alpha 0x47/255≈0.28，配合 Opacity((1-p)) 与原
+  /// 0.28 * (1-p) 视觉完全一致；每帧只改 Opacity，不重建 Gradient 对象。
+  static const _shadowDecoration = BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.centerLeft,
+      end: Alignment.centerRight,
+      colors: <Color>[Color(0x00000000), Color(0x47000000)],
+    ),
+  );
+
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 220),
@@ -238,7 +248,8 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
     final Widget body = Transform.translate(
       key: const ValueKey<String>('ios-edge-swipe-content'),
       offset: widget.applyTranslation ? Offset(p * width, 0) : Offset.zero,
-      child: widget.child,
+      // 内侧缓存：跟手拖拽每帧只平移 GPU 位图，页面永不重栅格。
+      child: RepaintBoundary(child: widget.child),
     );
 
     const double shadowWidth = 18.0;
@@ -259,17 +270,12 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
             bottom: 0,
             width: shadowWidth,
             child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.centerLeft,
-                    end: Alignment.centerRight,
-                    colors: [
-                      const Color(0x00000000),
-                      Color.fromRGBO(0, 0, 0, strength),
-                    ],
-                  ),
-                ),
+              // 静态渐变常量 + Opacity：跟手拖拽零对象重建。
+              // 底衬最大 alpha 0x47/255≈0.278，再乘 (1-p)，与原
+              // 0.28 * (1-p) 视觉透明度一致。
+              child: Opacity(
+                opacity: (1 - p.clamp(0.0, 1.0)).clamp(0.0, 1.0),
+                child: const DecoratedBox(decoration: _shadowDecoration),
               ),
             ),
           ),

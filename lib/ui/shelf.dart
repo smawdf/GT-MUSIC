@@ -7,6 +7,7 @@ import 'ios/nav.dart';
 
 import 'package:flutter/cupertino.dart' show CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 
 import '../account/account_platform.dart';
@@ -578,15 +579,9 @@ class _ShelfViewState extends State<ShelfView>
         : skin?.accentFor(isDark) ?? MeiloAccent.defaultSeed(isDark);
     final pageTitle = music ? '音乐库' : '书库';
 
-    return AnimatedContainer(
-      // MeiloX 的库页是平底（LibraryScreen.kt:213 浅色直接 0xFFFFFFFF，
-      // 深色走 background 纯黑）。纯色走平色、渐变走主题渐变。
-      duration: MeiloSkin.accentMorph,
-      curve: Curves.easeInOut,
-      decoration: const BoxDecoration(color: Colors.transparent),
-      child: SafeArea(
-        bottom: false,
-        child: ListenableBuilder(
+    return SafeArea(
+      bottom: false,
+      child: ListenableBuilder(
           // 只听结构性变更：播放进度每 200ms 的 tick 不该把整页书库重排。
           listenable: widget.state.structuralChanges,
           builder: (context, _) {
@@ -621,9 +616,11 @@ class _ShelfViewState extends State<ShelfView>
                 final cardWidth =
                     (usable - _kGridGap * (columns - 1)) / columns;
 
-                return CustomScrollView(
+                return RepaintBoundary(
+                  child: CustomScrollView(
                   controller: _scroll,
                   key: const PageStorageKey<String>('view-library'),
+                  scrollCacheExtent: const ScrollCacheExtent.pixels(500),
                   physics: const BouncingScrollPhysics(
                     parent: AlwaysScrollableScrollPhysics(),
                   ),
@@ -777,12 +774,12 @@ class _ShelfViewState extends State<ShelfView>
                       ),
                     ),
                   ],
+                  ),
                 );
               },
             );
           },
         ),
-      ),
     );
   }
 
@@ -1373,17 +1370,43 @@ class _TopBarDelegate extends SliverPersistentHeaderDelegate {
     double shrinkOffset,
     bool overlapsContent,
   ) {
+    // 液态玻璃「编辑 / 完成」按钮不随折叠进度变化，在 builder 外预构建一次；
+    // 仅折叠过半时显示，由 _TopBar 按 progress 决定挂载，避免每帧重建玻璃层。
+    final editButton = editLabel != null && onEdit != null
+        ? Positioned(
+            right: MeiloSkin.pagePad,
+            top: 0,
+            bottom: 0,
+            child: Center(
+              child: IosGlassPillButton(
+                key: const ValueKey<String>('library-edit-btn-collapsed'),
+                dark: dark,
+                height: 34,
+                padding: const EdgeInsets.symmetric(horizontal: 13),
+                onTap: onEdit,
+                child: Text(
+                  editLabel!,
+                  style: MeiloType.footnote(tracking).copyWith(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: accent,
+                  ),
+                ),
+              ),
+            ),
+          )
+        : null;
     return ValueListenableBuilder<double>(
       valueListenable: collapse,
-      builder: (context, progress, _) => _TopBar(
+      builder: (context, progress, child) => _TopBar(
         progress: progress,
         dark: dark,
         tracking: tracking,
         title: title,
-        editLabel: editLabel,
-        onEdit: onEdit,
+        editButton: child,
         accent: accent,
       ),
+      child: editButton,
     );
   }
 
@@ -1406,8 +1429,7 @@ class _TopBar extends StatelessWidget {
     required this.dark,
     required this.tracking,
     required this.title,
-    this.editLabel,
-    this.onEdit,
+    this.editButton,
     required this.accent,
   });
 
@@ -1415,8 +1437,7 @@ class _TopBar extends StatelessWidget {
   final bool dark;
   final double tracking;
   final String title;
-  final String? editLabel;
-  final VoidCallback? onEdit;
+  final Widget? editButton;
   final Color accent;
 
   @override
@@ -1452,29 +1473,7 @@ class _TopBar extends StatelessWidget {
           ),
         // 顶栏右侧「编辑 / 完成」：音乐模式才有，仅在大标题滚出（折叠过半）
         // 后才挂载，升级为 iOS 26 悬浮液态玻璃胶囊。
-        if (editLabel != null && onEdit != null && progress > 0.5)
-          Positioned(
-            right: MeiloSkin.pagePad,
-            top: 0,
-            bottom: 0,
-            child: Center(
-              child: IosGlassPillButton(
-                key: const ValueKey<String>('library-edit-btn-collapsed'),
-                dark: dark,
-                height: 34,
-                padding: const EdgeInsets.symmetric(horizontal: 13),
-                onTap: onEdit,
-                child: Text(
-                  editLabel!,
-                  style: MeiloType.footnote(tracking).copyWith(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: accent,
-                  ),
-                ),
-              ),
-            ),
-          ),
+        if (editButton != null && progress > 0.5) editButton!,
       ],
     );
   }

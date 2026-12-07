@@ -862,6 +862,28 @@ class FakeAudioPlayerPlatform extends AudioPlayerPlatform {
     );
   }
 
+  /// 模拟一次播放事件里带错误码的失败（just_audio 的 errorStream 就是从
+  /// playbackEventStream 里抽出 errorCode/errorMessage 投递的）。
+  void emitError(int code, String message) {
+    _eventController.add(
+      PlaybackEventMessage(
+        processingState: ProcessingStateMessage.ready,
+        updatePosition: Duration.zero,
+        updateTime: DateTime.now(),
+        bufferedPosition: Duration.zero,
+        duration: const Duration(seconds: 1200),
+        icyMetadata: null,
+        currentIndex: 0,
+        androidAudioSessionId: null,
+        errorCode: code,
+        errorMessage: message,
+      ),
+    );
+  }
+
+  /// 当前这条音源是不是本地 HTTP 代理（LockCachingAudioSource 的特征）。
+  bool get isProxied => loadedUri?.contains('127.0.0.1') == true;
+
   void emitCompleted() {
     final reported = completedAs[loadedUri] ?? loadedDuration;
     _eventController.add(

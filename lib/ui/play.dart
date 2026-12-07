@@ -686,6 +686,7 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
     final sel = await showMenu<String>(
       context: context,
       position: rect,
+      requestFocus: false,
       color: _menuColor,
       elevation: 12,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -802,6 +803,7 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
     final sel = await showMenu<String>(
       context: context,
       position: rect,
+      requestFocus: false,
       color: _menuColor,
       elevation: 12,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -834,6 +836,7 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
     final sel = await showMenu<String>(
       context: context,
       position: rect,
+      requestFocus: false,
       color: _menuColor,
       elevation: 12,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),

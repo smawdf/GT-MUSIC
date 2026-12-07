@@ -632,6 +632,21 @@ final class SmartMusicResolver {
   final SmartCandidateFn findCandidates;
   final SmartCapabilityFn? canServe;
 
+  /// 并发安全地克隆一份编排器：共享无状态回调与配置，但每次解析的可变
+  /// 状态（attempts / tried / cache / errors …）留在各自实例里，互不踩踏。
+  SmartMusicResolver fork({
+    int? maxAttempts,
+    Duration? budget,
+    int? reservedForDowngrade,
+  }) => SmartMusicResolver(
+    attempt: attempt,
+    findCandidates: findCandidates,
+    canServe: canServe,
+    maxAttempts: maxAttempts ?? this.maxAttempts,
+    budget: budget ?? this.budget,
+    reservedForDowngrade: reservedForDowngrade ?? this.reservedForDowngrade,
+  );
+
   /// 总尝试次数上限（不含命中缓存的秒播）。
   final int maxAttempts;
 

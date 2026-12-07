@@ -4,6 +4,7 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 
 import 'ios/app_icons.dart';
@@ -155,7 +156,14 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
   }
 
   void _onScroll() {
-    _scrollOffset.value = _scroll.offset;
+    // 顶栏只需 -120..340 这段偏移；越过完全折叠范围后钳位，滚过大量曲目时
+    // 不再每像素通知顶栏重建。非边界处变化 < 0.5dp 不写，滤掉亚像素抖动。
+    final raw = _scroll.offset;
+    final v = raw.clamp(-120.0, 340.0);
+    final next = v == raw || v == -120.0 || v == 340.0
+        ? v
+        : ((v - _scrollOffset.value).abs() < 0.5 ? _scrollOffset.value : v);
+    if (next != _scrollOffset.value) _scrollOffset.value = next;
   }
 
   @override
@@ -428,11 +436,14 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                               headerTitleLineHeight: 32,
                               headerHorizontal: 28,
                             )
-                    : CustomScrollView(
+                    : RepaintBoundary(
+                        child: CustomScrollView(
                         controller: _scroll,
                         physics: const BouncingScrollPhysics(
                           parent: AlwaysScrollableScrollPhysics(),
                         ),
+                        // 预缓存视口外 500dp，惯性滚动更平滑。
+                        scrollCacheExtent: ScrollCacheExtent.pixels(500),
                         slivers: [
                           SliverPadding(
                             padding: EdgeInsets.only(top: topInset + 14),
@@ -547,6 +558,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                             ),
                           ),
                         ],
+                        ),
                       ),
               ),
               _topBar(topInset),

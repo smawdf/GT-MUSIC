@@ -113,6 +113,16 @@ enum _Phase { idle, pushing, popping }
 
 class _IosSubpageStackState extends State<IosSubpageStack>
     with SingleTickerProviderStateMixin {
+  /// 静态左缘投影：最大 alpha 0x3D/255≈0.24，配合 Opacity((1-p)) 与原
+  /// 0.24 * (1-p) 视觉完全一致；推入 / 侧滑每帧不重建 Gradient。
+  static const _shadowDecoration = BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.centerLeft,
+      end: Alignment.centerRight,
+      colors: <Color>[Color(0x00000000), Color(0x3D000000)],
+    ),
+  );
+
   /// 顶层页的「就位度」：1 = 完全就位，0 = 整页在右侧屏外。
   ///
   /// 跟手拖拽时由 [IosEdgeSwipeBack] 的进度反推着写，
@@ -177,8 +187,7 @@ class _IosSubpageStackState extends State<IosSubpageStack>
     if (desired.isEmpty) return;
 
     final int common = _commonPrefix(desired);
-    final bool divergent =
-        common < _mounted.length && common < desired.length;
+    final bool divergent = common < _mounted.length && common < desired.length;
     if (divergent) {
       // 中段身份对不上（例如从目录直接跳另一个板块，跳过了中间那层）：
       // 这不是「进一层 / 退一层」，没有可演的过渡，直接对齐最稳。
@@ -288,10 +297,10 @@ class _IosSubpageStackState extends State<IosSubpageStack>
       0.0,
       // 按剩余距离缩短时长：从 80% 处退出去不该和从 100% 处一样慢。
       duration: Duration(
-        microseconds: (widget.popDuration.inMicroseconds * from)
-            .round()
-            .clamp(widget.popDuration.inMicroseconds ~/ 4,
-                widget.popDuration.inMicroseconds),
+        microseconds: (widget.popDuration.inMicroseconds * from).round().clamp(
+          widget.popDuration.inMicroseconds ~/ 4,
+          widget.popDuration.inMicroseconds,
+        ),
       ),
       curve: widget.popCurve,
     );
@@ -403,80 +412,75 @@ class _IosSubpageStackState extends State<IosSubpageStack>
         final bool under = index == top - 1;
         // 顶层页永远在前台；相邻的下一层只在过渡期间露出来（拖拽 / 推入 /
         // 退出）；更深的祖先一律 Offstage —— 但它们都还挂在树上。
-        final bool offstage = isTop
-            ? false
-            : (!under || p >= 0.999);
+        final bool offstage = isTop ? false : (!under || p >= 0.999);
         final double dx = isTop
             ? (1 - p) * width
-            : (under ? -widget.parallaxFactor * width * p
-                     : -widget.parallaxFactor * width);
+            : (under
+                  ? -widget.parallaxFactor * width * p
+                  : -widget.parallaxFactor * width);
         return Offstage(
           offstage: offstage,
-          child: IgnorePointer(
-            ignoring: !isTop,
-            child: Stack(
-              fit: StackFit.expand,
-              children: <Widget>[
-                Transform.translate(
-                  key: const ValueKey<String>('ios-subpage-offset'),
-                  offset: Offset(dx, 0),
-                  // RepaintBoundary 放在位移的**内侧**：平移只改这一层位图的
-                  // 绘制偏移，推入 / 退出 / 右滑跟手那 350ms 里子页一次都不
-                  // 重绘（不改 Transform 外层，否则整棵子树每帧都要重画）。
-                  child: RepaintBoundary(
-                    key: ValueKey<String>(
-                      'ios-subpage-boundary-${entry.id}',
-                    ),
-                    child: canvas == null
-                        ? child!
-                        : DecoratedBox(
-                            key: ValueKey<String>(
-                              'ios-subpage-canvas-${entry.id}',
-                            ),
-                            decoration: canvas,
-                            child: child!,
-                          ),
-                  ),
-                ),
-                if (isTop && dx > 0.5)
-                  Positioned(
-                    key: const ValueKey<String>('ios-subpage-shadow'),
-                    left: dx - widget.shadowWidth,
-                    top: 0,
-                    bottom: 0,
-                    width: widget.shadowWidth,
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.centerLeft,
-                            end: Alignment.centerRight,
-                            colors: <Color>[
-                              const Color(0x00000000),
-                              // 投影强度随滑入进度加深：刚露头时几乎看不见，
-                              // 落位前一刻最实（与 iOS 的层次感一致）。
-                              Color.fromRGBO(
-                                0,
-                                0,
-                                0,
-                                0.24 * (1 - p).clamp(0.0, 1.0),
+          // 被盖住的设置页祖先既停 Ticker（不再空转动画）又绝不抢焦点。
+          child: ExcludeFocus(
+            excluding: !isTop,
+            child: TickerMode(
+              enabled: !offstage,
+              child: IgnorePointer(
+                ignoring: !isTop,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    Transform.translate(
+                      key: const ValueKey<String>('ios-subpage-offset'),
+                      offset: Offset(dx, 0),
+                      // RepaintBoundary 放在位移的**内侧**：平移只改这一层位图的
+                      // 绘制偏移，推入 / 退出 / 右滑跟手那 350ms 里子页一次都不
+                      // 重绘（不改 Transform 外层，否则整棵子树每帧都要重画）。
+                      child: RepaintBoundary(
+                        key: ValueKey<String>(
+                          'ios-subpage-boundary-${entry.id}',
+                        ),
+                        child: canvas == null
+                            ? child!
+                            : DecoratedBox(
+                                key: ValueKey<String>(
+                                  'ios-subpage-canvas-${entry.id}',
+                                ),
+                                decoration: canvas,
+                                child: child!,
                               ),
-                            ],
+                      ),
+                    ),
+                    if (isTop && dx > 0.5)
+                      Positioned(
+                        key: const ValueKey<String>('ios-subpage-shadow'),
+                        left: dx - widget.shadowWidth,
+                        top: 0,
+                        bottom: 0,
+                        width: widget.shadowWidth,
+                        child: IgnorePointer(
+                          // 静态渐变 + Opacity 代替每帧重建 Gradient；
+                          // 0x3D/255≈0.24，乘 (1-p) 与原来视觉完全一致。
+                          child: Opacity(
+                            opacity: (1 - p).clamp(0.0, 1.0),
+                            child: const DecoratedBox(
+                              decoration: _shadowDecoration,
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (under)
+                      IgnorePointer(
+                        child: ColoredBox(
+                          key: ValueKey<String>('ios-subpage-dim-${entry.id}'),
+                          color: Colors.black.withValues(
+                            alpha: widget.dimOpacity * p,
                           ),
                         ),
                       ),
-                    ),
-                  )
-                else if (under)
-                  IgnorePointer(
-                    child: ColoredBox(
-                      key: ValueKey<String>('ios-subpage-dim-${entry.id}'),
-                      color: Colors.black.withValues(
-                        alpha: widget.dimOpacity * p,
-                      ),
-                    ),
-                  ),
-              ],
+                  ],
+                ),
+              ),
             ),
           ),
         );

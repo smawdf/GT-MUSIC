@@ -4,6 +4,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart'
     show CupertinoActivityIndicator, CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../account/account_platform.dart';
@@ -776,14 +777,7 @@ class _DiscoverViewState extends State<DiscoverView> {
     // 后者是 black-on-black，滑动时指示器根本看不见。
     return Stack(
       children: <Widget>[
-        AnimatedContainer(
-          // 底色跟上游 FindMusicScreen.kt:92 走纯白（深色纯黑），和首页同一条规则；
-          // 纯色风格下这两页仍是纯白；渐变风格下统一走主题渐变。
-          duration: MeiloSkin.accentMorph,
-          curve: Curves.easeInOut,
-          decoration: const BoxDecoration(color: Colors.transparent),
-          child: body,
-        ),
+        RepaintBoundary(child: body),
         Positioned(
           top: 0,
           left: 0,
@@ -810,9 +804,11 @@ class _DiscoverViewState extends State<DiscoverView> {
 
   Widget _scrollable(BuildContext context, bool dark, HomeFeed feed) {
     final double width = MediaQuery.sizeOf(context).width;
-    return CustomScrollView(
+    return RepaintBoundary(
+      child: CustomScrollView(
       key: const PageStorageKey<String>('view-discover'),
       controller: _scroll,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
@@ -847,6 +843,7 @@ class _DiscoverViewState extends State<DiscoverView> {
           ),
         ),
       ],
+      ),
     );
   }
 
@@ -1733,9 +1730,11 @@ class _DiscoverViewState extends State<DiscoverView> {
 
   Widget _musicScrollable(BuildContext context, bool dark) {
     final double width = MediaQuery.sizeOf(context).width;
-    return CustomScrollView(
+    return RepaintBoundary(
+      child: CustomScrollView(
       key: const PageStorageKey<String>('view-discover-music'),
       controller: _scroll,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
@@ -1802,6 +1801,7 @@ class _DiscoverViewState extends State<DiscoverView> {
           },
         ),
       ],
+      ),
     );
   }
 

@@ -244,6 +244,11 @@ typedef LxFetcher = Future<LxHttpResponse> Function(LxHttpRequest request);
 LxFetcher createLxFetcher({HttpClient? client}) {
   final http = client ?? HttpClient();
   http.connectionTimeout = const Duration(seconds: 8);
+  // 只有自己新建的默认 client 才设空闲超时：后台放久了会复用已经死掉的
+  // keep-alive 连接；注入的自定义 client（含单测假 client）保持原样。
+  if (client == null) {
+    http.idleTimeout = const Duration(seconds: 15);
+  }
 
   return (LxHttpRequest request) async {
     final uri = Uri.parse(request.url);

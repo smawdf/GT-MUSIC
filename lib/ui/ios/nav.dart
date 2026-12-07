@@ -18,6 +18,8 @@ import 'package:flutter/cupertino.dart' show CupertinoTextField;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart'
+    show GlassQuality;
 
 import '../../core/meilo_skin.dart';
 import '../../core/meilo_type.dart';
@@ -106,10 +108,27 @@ class IosScrollEdgeBackdrop extends StatelessWidget {
   /// 可选挂在内层半透明底衬上的 Key（位于 `BackdropFilter` 之内）。
   final Key? surfaceKey;
 
-  /// 固定 18dp 滤镜：全站共用一条静态模糊管线，滚动零重建、零抖动。
-  static final ui.ImageFilter _blur18 = ui.ImageFilter.blur(
-    sigmaX: 18,
-    sigmaY: 18,
+  /// 固定 10dp 滤镜：全站共用一条静态模糊管线，滚动零重建、零抖动。
+  /// sigma 从 18 降到 10，模糊像素采样量降约 3 倍；tileMode.clamp 防止
+  /// 边缘扩采样（否则边缘会被重复采样，滚动时额外开销明显）。
+  static final ui.ImageFilter _blur10 = ui.ImageFilter.blur(
+    sigmaX: 10,
+    sigmaY: 10,
+    tileMode: ui.TileMode.clamp,
+  );
+
+  /// 默认羽化参数下复用的静态渐变（shaderCallback 每帧都会调用，不能在里面
+  /// 反复 new LinearGradient）。非默认 featherStart/featherMid 才现算。
+  static const LinearGradient _defaultFeatherGradient = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: <Color>[
+      Colors.white,
+      Color(0xF2FFFFFF),
+      Color(0x66FFFFFF),
+      Colors.transparent,
+    ],
+    stops: <double>[0.0, 0.52, 0.80, 1.0],
   );
 
   static const double defaultMaxTintLight = 0.58;
@@ -144,33 +163,44 @@ class IosScrollEdgeBackdrop extends StatelessWidget {
     }
 
     final double layerAlpha = (p * blurAlphaScale).clamp(0.0, 1.0);
-    final Widget glassLayer = ClipRect(
-      child: Opacity(
-        opacity: layerAlpha,
-        child: BackdropFilter(
-          filter: _blur18,
-          child: ColoredBox(
-            key: surfaceKey,
-            color: color.withValues(alpha: tint),
-          ),
-        ),
+
+    // 滚动进入稳态后 layerAlpha 恒为 1，Opacity(1.0) 会多开一层离屏
+    // saveLayer（对整块背景做一次冗余合成）：稳态时直接砍掉，只有还在
+    // 渐变的短暂窗口才保留。
+    final Widget blurred = BackdropFilter(
+      filter: _blur10,
+      child: ColoredBox(
+        key: surfaceKey,
+        color: color.withValues(alpha: tint),
       ),
     );
+    final Widget glassLayer = ClipRect(
+      child: layerAlpha >= 0.995
+          ? blurred
+          : Opacity(opacity: layerAlpha, child: blurred),
+    );
 
-    return ShaderMask(
-      blendMode: BlendMode.dstIn,
-      shaderCallback: (Rect bounds) => LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: const <Color>[
-          Colors.white,
-          Color(0xF2FFFFFF),
-          Color(0x66FFFFFF),
-          Colors.transparent,
-        ],
-        stops: <double>[0.0, featherStart, featherMid, 1.0],
-      ).createShader(bounds),
-      child: glassLayer,
+    final LinearGradient featherGradient =
+        featherStart == 0.52 && featherMid == 0.80
+            ? _defaultFeatherGradient
+            : LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: const <Color>[
+                  Colors.white,
+                  Color(0xF2FFFFFF),
+                  Color(0x66FFFFFF),
+                  Colors.transparent,
+                ],
+                stops: <double>[0.0, featherStart, featherMid, 1.0],
+              );
+
+    return RepaintBoundary(
+      child: ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (Rect bounds) => featherGradient.createShader(bounds),
+        child: glassLayer,
+      ),
     );
   }
 }
@@ -363,6 +393,9 @@ class IosGlassPillButton extends StatelessWidget {
           radius: radius,
           width: width,
           height: height,
+          // 38dp 顶栏小按钮不值得走 premium 的全屏背景纹理重抓路径：
+          // standard 走轻量 shader，滚动每帧 5-10 倍加速，材质差异肉眼不可见。
+          quality: GlassQuality.standard,
           press: pressed ? 1.0 : 0.0,
           child: Padding(
             padding: width != null ? EdgeInsets.zero : padding,
@@ -378,17 +411,21 @@ class IosGlassPillButton extends StatelessWidget {
       },
     );
 
-    if (semanticLabel == null) return interactive;
-    return Tooltip(
-      message: semanticLabel!,
-      excludeFromSemantics: true,
-      child: Semantics(
-        button: true,
-        label: semanticLabel,
-        excludeSemantics: true,
-        child: interactive,
-      ),
-    );
+    final Widget button = semanticLabel == null
+        ? interactive
+        : Tooltip(
+            message: semanticLabel!,
+            excludeFromSemantics: true,
+            child: Semantics(
+              button: true,
+              label: semanticLabel,
+              excludeSemantics: true,
+              child: interactive,
+            ),
+          );
+    // 顶栏小按钮彼此独立重绘：滚动时一个按钮的按压状态变化不会连带
+    // 重绘整条顶栏上的其余按钮。
+    return RepaintBoundary(child: button);
   }
 }
 

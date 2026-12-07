@@ -320,9 +320,8 @@ class _PingshuAppState extends State<PingshuApp> with WidgetsBindingObserver {
             final double tracking =
                 skin?.letterSpacing ?? MeiloType.defaultTracking;
             final bool liquidAnimating = _revealController.isAnimating;
-            final ThemeMode effectiveMode = _revealController.effectiveThemeMode(
-              widget.themeController.themeMode,
-            );
+            final ThemeMode effectiveMode = _revealController
+                .effectiveThemeMode(widget.themeController.themeMode);
             return ListenableBuilder(
               listenable: Listenable.merge(<Listenable>[
                 kCoverSeed,
@@ -991,7 +990,9 @@ class _ShellState extends State<Shell>
           unawaited(_state.savePlayback(force: true));
         }
       case AppLifecycleState.resumed:
-        break;
+        // 后台因网络 / 装载失败停在错误态时安全自愈；_player 是本 State 自己
+        // 持有的 late final，进入 resumed 时必然已装配完成，无 late 风险。
+        unawaited(_player.onAppResumed());
     }
   }
 
@@ -2016,8 +2017,7 @@ class _ShellState extends State<Shell>
       _layerEnter.duration = kLayerExitDuration;
       _layerEnter.animateBack(0).whenCompleteOrCancel(() {
         if (!mounted || animGen != _layerAnimGen) return;
-        if (_closingEntryIds.contains(entry.id) ||
-            _topEntry?.id == entry.id) {
+        if (_closingEntryIds.contains(entry.id) || _topEntry?.id == entry.id) {
           _dropEntry(entry);
         }
       });
@@ -3081,7 +3081,8 @@ class _ShellState extends State<Shell>
                           // 收起时同路收回去。
                           if (p > 0.001) {
                             final double underRadius =
-                                18 * Curves.easeOutCubic.transform(
+                                18 *
+                                Curves.easeOutCubic.transform(
                                   p.clamp(0.0, 1.0),
                                 );
                             if (underRadius > 0.5) {
@@ -3145,9 +3146,7 @@ class _ShellState extends State<Shell>
                     _layerSlot(
                       context,
                       entry,
-                      key: entry.layer == _Layer.nowPlaying
-                          ? _npSlotKey
-                          : null,
+                      key: entry.layer == _Layer.nowPlaying ? _npSlotKey : null,
                     ),
               ],
             ),
@@ -3732,34 +3731,49 @@ class _ShellState extends State<Shell>
     // 覆盖层）。写在 build 顶部就会一直拿着旧值 —— 退场动画照跑，但这一层
     // 的位移始终是 0，看起来就是「点了返回，页面定住不动」。
     final screenWidth = MediaQuery.sizeOf(context).width;
+    // 页面位图精确缓存：RepaintBoundary 放在 Transform.translate 的**内侧**，
+    // 推入 / 退场每帧只平移已栅格化的 GPU 纹理，整页 0 重绘（放外侧则每帧
+    // 缓存失效，几百行列表都会被重新栅格化）。
+    final cachedSwipeChild = RepaintBoundary(child: swipeChild);
+    // static const：18dp 左缘线性渐变阴影条，与 IosSubpageStack /
+    // IosEdgeSwipeBack 同一观感；零全屏高斯模糊，零每帧对象重建。
+    const shadowBoxDecoration = BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: <Color>[Color(0x00000000), Color(0x47000000)],
+      ),
+    );
     final content = AnimatedBuilder(
       animation: _layerEnter,
-      child: swipeChild,
+      child: cachedSwipeChild,
       builder: (context, inner) {
         final animate = entry.id == _animEntryId && !Motion.reduced(context);
         final t = animate ? _layerEnterProgress() : 1.0;
-        Widget page = inner!;
-        // 推入 / 退出期间在新页左缘压一道 18dp 柔和投影：两页之间的分界靠
-        // 阴影读出来，不靠描边或色差。落位（t→1）时投影一起淡到 0，
-        // 静止态一个像素都不多画。
-        if (animate && t < 0.999) {
-          page = DecoratedBox(
-            decoration: BoxDecoration(
-              boxShadow: <BoxShadow>[
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.26 * (1 - t)),
-                  blurRadius: kLayerPushShadowBlur,
-                  spreadRadius: -2,
-                  offset: const Offset(-6, 0),
+        final dx = (1 - t) * screenWidth;
+        final showShadow = animate && t < 0.999;
+        final Widget translated = Transform.translate(
+          offset: Offset(dx, 0),
+          child: inner!,
+        );
+        if (!showShadow) return translated;
+        return Stack(
+          fit: StackFit.passthrough,
+          children: <Widget>[
+            translated,
+            Positioned(
+              left: dx - kLayerPushShadowBlur,
+              top: 0,
+              bottom: 0,
+              width: kLayerPushShadowBlur,
+              child: IgnorePointer(
+                child: Opacity(
+                  opacity: (1 - t).clamp(0.0, 1.0),
+                  child: const DecoratedBox(decoration: shadowBoxDecoration),
                 ),
-              ],
+              ),
             ),
-            child: page,
-          );
-        }
-        return Transform.translate(
-          offset: Offset((1 - t) * screenWidth, 0),
-          child: page,
+          ],
         );
       },
     );
@@ -3782,9 +3796,9 @@ class _ShellState extends State<Shell>
           _playEnter,
           _edgeSwipeProgress,
         ]),
-        // 过渡期间这一层也会被画出来；用一层缓存把它冻住，别让弹簧每帧
-        // 把底下的搜索结果（可能有几百行）重新栅格化。
-        child: RepaintBoundary(child: content),
+        // 内侧页面位图已被 RepaintBoundary 精确缓存；外层不再包一层
+        // RepaintBoundary —— 视差平移只移动 GPU 纹理，底层 0 重绘。
+        child: content,
         builder: (context, inner) {
           final bool animatingTop =
               (_animEntryId == _topEntry?.id && _layerEnter.value < 0.999) ||
@@ -4229,10 +4243,7 @@ class _OpeningHud extends StatelessWidget {
             alignment: Alignment.center,
             child: Container(
               constraints: const BoxConstraints(maxWidth: 260),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 22,
-                vertical: 18,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 18),
               decoration: BoxDecoration(
                 // 与全局 elevated 纸面同源：深色下不再是一块偏蓝的硬编码 0xFF1B1E26。
                 color: MeiloSkin.elevated(isDark),

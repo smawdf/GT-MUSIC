@@ -9,6 +9,7 @@ import 'ios/nav.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart' show CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../account/account_platform.dart';
@@ -1059,21 +1060,19 @@ class _HomeViewState extends State<HomeView> {
     // 的 RefreshIndicator（深色主题下那颗黑转圈是它的 Android 材质，非常违和）。
     // 骨架/错误态没滚动视图，也就没得刷，不碍事。
     final Widget content = body;
+    // 顶部玻璃按钮不随折叠进度变化：在 ValueListenableBuilder 外只构建一次，
+    // 由闭包捕获复用，杜绝滚动每帧重建（液态玻璃的离屏合成非常昂贵）。
+    final topActions = _topActions(context, isDark);
     return Stack(
       children: <Widget>[
-        AnimatedContainer(
-          duration: MeiloSkin.accentMorph,
-          curve: Curves.easeInOut,
-          decoration: const BoxDecoration(color: Colors.transparent),
-          child: content,
-        ),
+        RepaintBoundary(child: content),
         Positioned(
           top: 0,
           left: 0,
           right: 0,
           child: ValueListenableBuilder<double>(
             valueListenable: _collapse,
-            builder: (context, p, _) => IosTopBar(
+            builder: (context, p, child) => IosTopBar(
               key: const ValueKey<String>('home-top-bar'),
               progress: p,
               title: '首页',
@@ -1081,7 +1080,7 @@ class _HomeViewState extends State<HomeView> {
               // 内容会从状态栏底下透出来。底衬跟页面面色一致，滚动中不露接缝。
               includeStatusBar: true,
               backgroundColor: MeiloSkin.pageTop(isDark),
-              actions: _topActions(context, isDark),
+              actions: topActions,
             ),
           ),
         ),
@@ -1124,6 +1123,7 @@ class _HomeViewState extends State<HomeView> {
     return CustomScrollView(
       key: const PageStorageKey<String>('view-home'),
       controller: _scroll,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
@@ -1810,6 +1810,7 @@ class _HomeViewState extends State<HomeView> {
     return CustomScrollView(
       key: const PageStorageKey<String>('view-home-music'),
       controller: _scroll,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
@@ -2402,14 +2403,12 @@ class _RecommendCard extends StatelessWidget {
                 right: 0,
                 top: -(_kRecommendCover - _kReflectHeight),
                 height: _kRecommendCover,
-                child: ColorFiltered(
-                  colorFilter: _kSaturate15,
-                  child: _netImage(
-                    context,
-                    cover,
-                    width,
-                    height: _kRecommendCover,
-                  ),
+                // 去掉 ColorFiltered 离屏 saveLayer：下方半透明黑渐隐已足够自然。
+                child: _netImage(
+                  context,
+                  cover,
+                  width,
+                  height: _kRecommendCover,
                 ),
               ),
             ],

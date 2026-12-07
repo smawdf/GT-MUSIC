@@ -195,6 +195,9 @@ class _TuneSheetContentState extends State<TuneSheetContent> {
   }
 
   void _pickPlatform(MusicPlatform p) {
+    // 与点搜索按钮一致：切平台前先收掉键盘，别让菜单关闭后的焦点归还
+    // 下钻到同页唯一的 TextField，把软键盘带出来。
+    FocusScope.of(context).unfocus();
     if (p == _platform) return;
     setState(() {
       _platform = p;
