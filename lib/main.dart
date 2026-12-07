@@ -654,8 +654,8 @@ class _ShellState extends State<Shell>
   /// 这里只负责把它同步进去、并把三条 SourceSpec 交给调度器。
   late final _lxHub = LxSourceHub(
     scripts: _state.lxScripts,
-    // 单条脚本最多等 4 秒；12 条逐个试时 6 秒×N 的尾部等待太长。
-    attemptTimeout: const Duration(seconds: 4),
+    // 单条脚本最多等 6 秒：后台息屏冷握手 + 上游代理往返常需 4~5 秒，4 秒容易误杀。
+    attemptTimeout: const Duration(seconds: 6),
   );
   late final _player = PlayerService(
     _state,

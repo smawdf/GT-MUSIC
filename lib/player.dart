@@ -550,6 +550,27 @@ class PlayerService {
   Timer? _stallTimer;
   Duration _stallAnchor = Duration.zero;
 
+  /// 缓冲/加载态下位置纹丝不动的连续看门狗窗口数。慢网缓冲宽容一个窗口，
+  /// 连续两个窗口（默认 ~18s）都不动就换源/重建，绝不无限续杯。
+  int _bufferingStallTicks = 0;
+
+  /// 当前真正装载在 [_player] 底层里的曲目身份（`$bookId:${ep.rid}`）。
+  /// just_audio 的 `stop()` 不会清空 `audioSource`，切歌失败时底层仍留着上一首；
+  /// 任何沿用旧通道起播/重播的入口必须核对这一项，绝不能在 B 的封面下把 A 播出来。
+  String? _loadedTrackKey;
+
+  String? get _currentTrackKey {
+    final bookId = state.bookId;
+    final ep = state.episode(bookId, state.epIndex);
+    if (bookId.isEmpty || ep == null || ep.rid.isEmpty) return null;
+    return '$bookId:${ep.rid}';
+  }
+
+  bool get _hasLoadedCurrentTrack =>
+      _player.audioSource != null &&
+      _loadedTrackKey != null &&
+      _loadedTrackKey == _currentTrackKey;
+
   /// 同一次故障里允许重试/重建的次数上限，防止在死链路上打转。
   int _glitchRetries = 0;
 
@@ -716,10 +737,29 @@ class PlayerService {
 
   bool _isCurrentLoad(int generation) => !_disposed && generation == _gen;
 
+  /// 静音并暂停旧轨：只用 pause() 而不是 stop() —— just_audio 的 stop() 会把
+  /// 状态打成 idle，导致 Android AudioService 退出前台服务并释放 WakeLock/WifiLock。
+  Future<void> _pauseStaleTrack() async {
+    if (_disposed || !_player.playing) return;
+    _selfPausing = true;
+    try {
+      await _player.pause().timeout(const Duration(milliseconds: 300));
+    } catch (_) {
+    } finally {
+      _selfPausing = false;
+    }
+  }
+
   void _setError(String message) {
     _stallTimer?.cancel();
     _startFallback?.cancel();
     _pausePending = false;
+    _bufferingStallTicks = 0;
+    // 当前曲目没真正装进底层：把残留的旧轨按停，绝不让下面的封面 B 播旧 A。
+    if (!_hasLoadedCurrentTrack) {
+      _loadedTrackKey = null;
+      unawaited(_pauseStaleTrack());
+    }
     state.logEvent('放弃：$message');
     lastError = message;
     isLoading = false;
@@ -1050,7 +1090,16 @@ class PlayerService {
   /// 那时 [_shouldPlayAfterLoad] 已经是 true，这里只是重复写一次，无副作用。
   FutureOr<bool> _onPlayCommand() {
     if (_disposed) return false;
-    if (!isLoading && (_player.audioSource == null || lastError != null)) {
+    // 装载中绝不放行通知栏/线控的 play：此时底层可能还是上一首 A，
+    // 放行会让 just_audio_background 直接 play() 旧轨，形成「封面 B 出声 A」。
+    if (isLoading) {
+      if (_externalPauseGen == _gen) {
+        _externalPauseGen = null;
+        _shouldPlayAfterLoad = true;
+      }
+      return false;
+    }
+    if (!_hasLoadedCurrentTrack || lastError != null) {
       if (state.resumePosition == Duration.zero &&
           state.position > Duration.zero) {
         state.resumePosition = state.position;
@@ -1063,10 +1112,8 @@ class PlayerService {
     // 自家 [play] / 装载自动起播已经盖过章：这条只是它的回声，不必再判。
     if (_shouldPlayAfterLoad) {
       _externalPauseGen = null;
-      if (!isLoading) {
-        state.markPlaying(true);
-        if (_stallTimer?.isActive != true) _armStallWatch();
-      }
+      state.markPlaying(true);
+      if (_stallTimer?.isActive != true) _armStallWatch();
       return handleSystemInterruptions ? _preparePlayback() : true;
     }
     final ended = _interruptionEndedAt;
@@ -1695,12 +1742,30 @@ class PlayerService {
       // 这是 [_adoptExternalPause] 之外的第二道闸 —— 通知暂停一旦漏到这里，
       // 看门狗会重建播放器并从原位置续播，用户按的那一下暂停就白按了。
       if (!_player.playing) return;
-      // 慢网缓冲会造成同样的「位置不动」，那不是僵死 —— 判死之前先看这个。
+      // 慢网缓冲会造成同样的「位置不动」，那不是僵死 —— 但 TCP 僵死也会
+      // 永远停在 buffering 不吐 error。宽容一个窗口，连续两窗口纹丝不动就自愈。
       if (_player.processingState == ProcessingState.buffering ||
           _player.processingState == ProcessingState.loading) {
-        _armStallWatch();
+        final moved = _player.position - _stallAnchor;
+        if (moved > const Duration(milliseconds: 800)) {
+          _bufferingStallTicks = 0;
+          _armStallWatch();
+          return;
+        }
+        _bufferingStallTicks++;
+        if (_bufferingStallTicks < 2) {
+          _armStallWatch();
+          return;
+        }
+        _bufferingStallTicks = 0;
+        if (_glitchRetries < _maxGlitchRetries) {
+          unawaited(_reloadAfterGlitch('缓冲卡顿超时'));
+          return;
+        }
+        unawaited(_recoverStall());
         return;
       }
+      _bufferingStallTicks = 0;
       final moved = _player.position - _stallAnchor;
       if (moved > const Duration(milliseconds: 800)) {
         _armStallWatch();
@@ -1763,6 +1828,7 @@ class PlayerService {
     _durSub = null;
     _stSub = null;
     _errSub = null;
+    _loadedTrackKey = null;
     try {
       await _player.dispose().timeout(limit);
     } catch (_) {
@@ -2232,7 +2298,9 @@ class PlayerService {
     _startFallback = Timer(const Duration(milliseconds: 600), () {
       if (!_isCurrentLoad(g) ||
           !_shouldPlayAfterLoad ||
+          isLoading ||
           lastError != null ||
+          !_hasLoadedCurrentTrack ||
           _player.playing) {
         _pausePending = false;
         return;
@@ -2271,6 +2339,17 @@ class PlayerService {
       _setError('该回目不在音源库中');
       return;
     }
+    // 切到不同曲目：底层还留着上一首的 audioSource，立即按停防止解析失败后
+    // 旧歌继续漏音；用 pause() 而非 stop()，保住 AudioService 前台服务与 WakeLock/WifiLock。
+    final targetKey = '$bookId:${ep.rid}';
+    if (_loadedTrackKey != targetKey) {
+      _loadedTrackKey = null;
+      if (_player.audioSource != null) {
+        await _pauseStaleTrack();
+        if (!_isCurrentLoad(gen)) return;
+      }
+    }
+    _bufferingStallTicks = 0;
     lastError = null;
     isLoading = true;
     _outroFired = false;
@@ -2600,6 +2679,10 @@ class PlayerService {
 
     if (!_isCurrentLoad(gen)) return;
 
+    // 所有成功装载路径（本地 / 缓存 / 智能换源 / 直连）在此汇合：现在底层
+    // 才是真正装上了当前曲目，才允许沿用这条通道起播。
+    if (loaded) _loadedTrackKey = targetKey;
+
     if (!loaded) {
       _failStreak += 1;
       // _setError 会清播放意图，先快照：只有「本来就想放 + 在后台」才记自愈。
@@ -2822,6 +2905,7 @@ class PlayerService {
 
   Future<void> play() async {
     _failedWhileIntendingPlay = false;
+    _bufferingStallTicks = 0;
     crossfade.cancel();
     _preparedCrossfadeSource = null;
     _crossfadePrepPending = false;
@@ -2834,7 +2918,7 @@ class PlayerService {
     _externalPauseGen = null;
     _pausedBeforeInterruption = false;
     _resumeAfterInterruption = false;
-    if (_player.audioSource == null || lastError != null) {
+    if (!_hasLoadedCurrentTrack || lastError != null) {
       state.logEvent('点播放（重新装载）');
       if (state.resumePosition == Duration.zero &&
           state.position > Duration.zero) {
@@ -2893,6 +2977,7 @@ class PlayerService {
     _shouldPlayAfterLoad = false;
     state.markPlaying(false);
     _externalPauseGen = null;
+    _bufferingStallTicks = 0;
     _startFallback?.cancel();
     _pausePending = false;
     _stallTimer?.cancel();
@@ -3003,7 +3088,7 @@ class PlayerService {
     }
     final previousQuality = currentQualityRid == rid ? currentQuality : null;
     final hasLivePlayback =
-        _player.audioSource != null && lastError == null && !isLoading;
+        _hasLoadedCurrentTrack && lastError == null && !isLoading;
 
     // 没在出声（报错/未装载）：没有原音质可保，走老链路允许降级出声。
     // 由调用方在 switched 时提交偏好，这里先把 target 显式塞进解析用的 spec，
@@ -3209,6 +3294,8 @@ class PlayerService {
       _currentSourceId = spec?.id ?? resolved.source.id;
       currentQuality = actualTier;
       currentQualityRid = rid;
+      // 新源已真正装进底层：登记曲目身份，之后的通知栏 play 才可放行。
+      _loadedTrackKey = '$snapBookId:$rid';
       _playingCachedFile = null;
       state.markActivePlaybackRid(newPlaybackRid ?? '');
       await _player.setSpeed(state.speed);
@@ -3543,6 +3630,9 @@ class PlayerService {
       target = q.peekNext(auto: auto);
     }
     if (target == null) {
+      // 失败态手动「下一首」不能静默吞掉：返回 false 让 next() 外层继续走
+      // _promoteMusicSeed() 补歌 / 本书下一回，避免「按了没反应」。
+      if (!auto && lastError != null) return false;
       // 无限播放：队列已到末尾且没有下一首，异步补货并无缝切到第一首新歌。
       // 只对「音乐单曲」生效，多回目听书不走这条路。
       if (q.autoPlay &&
@@ -3593,8 +3683,12 @@ class PlayerService {
         current.bookId == state.bookId &&
         current.epIndex == state.epIndex &&
         q.trimmedBookId == state.bookId) {
-      if (q.shouldRestartOnPrev(state.position)) await _restartCurrent();
-      return true;
+      if (lastError == null &&
+          _hasLoadedCurrentTrack &&
+          q.shouldRestartOnPrev(state.position)) {
+        await _restartCurrent();
+        return true;
+      }
     }
     if (!q.hasMultiple) return false;
     // 播过 3 秒再按「上一首」是重播当前这首 —— 这是单曲（音乐）的肌肉记忆。
@@ -3602,7 +3696,10 @@ class PlayerService {
     // 就是没反应。这里按「这本书是不是只有一回」判断，不能看 isMusic ——
     // AppMode 已收口成 music，听书时它同样是 true。
     final singleTrack = state.totalOf(state.bookId) <= 1;
-    if (singleTrack && q.shouldRestartOnPrev(state.position)) {
+    if (singleTrack &&
+        lastError == null &&
+        _hasLoadedCurrentTrack &&
+        q.shouldRestartOnPrev(state.position)) {
       await _restartCurrent();
       return true;
     }
@@ -3618,6 +3715,13 @@ class PlayerService {
   Future<void> _restartCurrent() async {
     _autoNextEp = null;
     _outroFired = false;
+    if (!_hasLoadedCurrentTrack || lastError != null) {
+      // 底层装的不是当前曲目（解析失败的 B）时绝不对旧轨 seek + play。
+      state.position = Duration.zero;
+      state.resumePosition = Duration.zero;
+      await load(autoplay: true);
+      return;
+    }
     try {
       await _player.seek(Duration.zero);
     } catch (_) {}
@@ -3800,11 +3904,14 @@ class PlayerService {
     _preparedCrossfadeSource = null;
     if (handoffFailed) {
       // 主控没接上：副轨已停，必须回落到单轨装载，绝不能让 isLoading 卡住。
+      _loadedTrackKey = null;
       isLoading = false;
       _autoNextEp = null;
       await _loadInternal(gen, autoplay: _shouldPlayAfterLoad);
       return;
     }
+    // 主轨已真正换装成功：现在才允许沿用这条通道起播。
+    if (ep != null) _loadedTrackKey = '${t.bookId}:${ep.rid}';
     // 预加载对象必须在 [_schedulePrefetch] 之前写好：预取由起播后的第一个
     // 进度回调触发，读到的是那一刻的 _preloadBook / _preloadEp。
     _preloadBook = state.book(t.bookId);
@@ -4079,6 +4186,7 @@ class PlayerService {
     _cancelFade();
     _cancelHandoff(clearLoading: true, userCancel: true);
     _playingCachedFile = null;
+    _loadedTrackKey = null;
     AudioCache.protectFile(null);
     unawaited(crossfade.dispose());
     _prefetchTimer?.cancel();

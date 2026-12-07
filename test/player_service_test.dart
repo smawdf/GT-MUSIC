@@ -851,6 +851,22 @@ class FakeAudioPlayerPlatform extends AudioPlayerPlatform {
     );
   }
 
+  /// 模拟卡在 buffering/loading 且位置不动（TCP 僵死，不吐 error）。
+  void emitBuffering(Duration position) {
+    _eventController.add(
+      PlaybackEventMessage(
+        processingState: ProcessingStateMessage.buffering,
+        updatePosition: position,
+        updateTime: DateTime.now(),
+        bufferedPosition: position,
+        duration: const Duration(seconds: 1200),
+        icyMetadata: null,
+        currentIndex: 0,
+        androidAudioSessionId: null,
+      ),
+    );
+  }
+
   /// 只改平台层的 playing 标记，不碰播放位置。
   ///
   /// 两种真实场景都靠它复现：just_audio 起播那一刻会先报一帧 playing=false，

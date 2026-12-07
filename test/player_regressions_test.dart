@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_background/just_audio_background.dart';
 // ignore: depend_on_referenced_packages
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -748,6 +749,73 @@ void main() {
     expect(await cache.exists(), isFalse, reason: '旧档缓存已清理');
     expect(service.state.playing, isTrue);
     expect(resolutions, contains('wy:7'));
+  });
+
+  test('回归：解析失败切歌不沿用旧轨，play()/prev() 不播旧曲 A', () async {
+    final state = stateWith([track(1), track(2)]);
+    final service = serviceFor(state, offlineFn: () => state.bookId == 'wy:2');
+    await service.init();
+    service.state.setBook('wy:1');
+    await service.load();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    final uriA = platform.lastPlayer!.loadedUri;
+    expect(uriA, 'https://mock.cdn/wy:1.mp3');
+
+    // 切到解析失败的 B。
+    state.applyQueueItem(QueueItem('wy:2', 1));
+    await service.load();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(service.lastError, isNotNull);
+    expect(service.isLoading, isFalse);
+
+    // 失败后底层旧轨被停/清空，play() 必须重新装载 B，而不是沿用旧 A 通道。
+    await service.play();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(
+      state.eventLog.join('|'),
+      contains('点播放（重新装载）'),
+    );
+    expect(resolutions, contains('wy:2'));
+  });
+
+  test('回归：装载中 _onPlayCommand 返回 false，不放行原生重播旧轨', () async {
+    final state = stateWith([track(1), track(2)]);
+    final service = serviceFor(
+      state,
+      fetchDelay: const Duration(milliseconds: 120),
+      offlineFn: () => state.bookId == 'wy:2',
+    );
+    await service.init();
+    await service.load();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+
+    state.applyQueueItem(QueueItem('wy:2', 1));
+    final pending = service.load();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    final hook = JustAudioBackground.onPlayCommand;
+    expect(hook, isNotNull);
+    expect(hook!(), isFalse);
+    await pending;
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(state.eventLog.join('|'), isNot(contains('通知/线控播放')));
+  });
+
+  test('回归：buffering 卡住两窗口后自动换源自愈，不再无限续杯', () async {
+    final state = stateWith([track(1)]);
+    final service = serviceFor(state);
+    await service.init();
+    service.stallWindow = const Duration(milliseconds: 40);
+    await service.load();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+
+    state.eventLog.clear();
+    platform.lastPlayer!.emitPlaying(true);
+    platform.lastPlayer!.emitBuffering(Duration.zero);
+    await Future<void>.delayed(const Duration(milliseconds: 130));
+    expect(
+      state.eventLog.join('|'),
+      contains('换源重载'),
+    );
   });
 }
 

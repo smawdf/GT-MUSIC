@@ -11,6 +11,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -279,6 +280,7 @@ public class AudioService extends MediaBrowserServiceCompat {
     private FlutterEngine flutterEngine;
     private AudioServiceConfig config;
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     private MediaSessionCompat mediaSession;
     private MediaSessionCallback mediaSessionCallback;
     private List<MediaControl> controls = new ArrayList<>();
@@ -336,6 +338,23 @@ public class AudioService extends MediaBrowserServiceCompat {
 
         PowerManager pm = (PowerManager)getSystemService(Context.POWER_SERVICE);
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, AudioService.class.getName());
+        // PARTIAL_WAKE_LOCK 只保 CPU，不保 Wi‑Fi：息屏后网络休眠会让后台 QuickJS
+        // 解析与 HTTP 请求超时（前台点开屏幕又能解析）。这里按播放态同步持一把
+        // 高性能 Wi‑Fi 锁，让后台解析全程有网络；失败/暂停时随 WakeLock 一起释放。
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, AudioService.class.getName() + ":wifi");
+                if (wifiLock != null) {
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+        } catch (Exception ignored) {
+            wifiLock = null;
+        }
 
         // Get max available VM memory, exceeding this amount will throw an
         // OutOfMemory exception. Stored in kilobytes as LruCache takes an
@@ -859,11 +878,23 @@ public class AudioService extends MediaBrowserServiceCompat {
     private void acquireWakeLock() {
         if (!wakeLock.isHeld())
             wakeLock.acquire();
+        if (wifiLock != null && !wifiLock.isHeld()) {
+            try {
+                wifiLock.acquire();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private void releaseWakeLock() {
         if (wakeLock.isHeld())
             wakeLock.release();
+        if (wifiLock != null && wifiLock.isHeld()) {
+            try {
+                wifiLock.release();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private void activateMediaSession() {
