@@ -769,6 +769,22 @@ class PlayerService {
     }
   }
 
+  /// 智能解析失败时异步抓一次网络/后台状态日志；任何异常都吞掉。
+  /// 用 timeout 兜底，避免诊断通道卡住拖慢失败流程。
+  void _logBackgroundDiagIfNeeded() {
+    unawaited(() async {
+      try {
+        final diag = await readBackgroundNetworkDiag()
+            .timeout(const Duration(milliseconds: 500));
+        if (diag != null) {
+          state.logEvent('网络/后台状态：${diag.toShortLog()}');
+        }
+      } catch (_) {
+        // 诊断日志永远不该影响播放失败处理。
+      }
+    }());
+  }
+
   void _setError(String message) {
     _stallTimer?.cancel();
     _startFallback?.cancel();
@@ -2052,8 +2068,15 @@ class PlayerService {
             ? -1
             : order.indexWhere((item) => identical(item, cur));
         if (at >= 0) {
-          for (var i = at + 1; i < order.length && targets.length < ahead; i++) {
-            final item = order[i];
+          // 列表循环时末尾也要预载：从下一首开始绕回首曲，跳过当前 at，
+          // 至多取 order.length - 1 首，绝不把当前曲重复塞进预载队列。
+          final loop = state.queue.repeat == RepeatMode.all;
+          for (var n = 1;
+              n < order.length && targets.length < ahead;
+              n++) {
+            final idx = at + n;
+            if (idx >= order.length && !loop) break;
+            final item = order[loop ? idx % order.length : idx];
             final itemEp = state.episode(item.bookId, item.epIndex);
             if (itemEp != null) targets.add(PreloadTarget(item.bookId, itemEp));
           }
@@ -2589,6 +2612,9 @@ class PlayerService {
       } on Object catch (e) {
         if (!_isCurrentLoad(gen)) return;
         lastLoadError = e;
+        // 失败打点：500ms 内拿不到诊断就彻底沉默。非 Android / 单测里
+        // readBackgroundNetworkDiag 返回 null，不会写日志也不会抛异常。
+        _logBackgroundDiagIfNeeded();
       }
     }
 
@@ -3095,6 +3121,8 @@ class PlayerService {
   /// 回前台时补一次自愈：只认「后台装载失败 + 用户本来就想放 + 现在没有主动
   /// 暂停」。用户按过暂停会把 [_failedWhileIntendingPlay] 清掉，这里绝不误播。
   Future<void> onAppResumed() async {
+    // 回前台先解冻被失败冷却的脚本，让自愈能立刻重试。
+    lxHub?.resetCooldowns();
     if (_disposed ||
         isLoading ||
         !_failedWhileIntendingPlay ||
@@ -3726,6 +3754,11 @@ class PlayerService {
   /// 首页却已经拉到几十首 —— 那份列表比队列更接近用户心里的「下一首」。
   /// 返回是否真的补出了多首（补不出就不必再走一次 [_followQueue]）。
   bool _promoteMusicSeed() {
+    // 已有明确多曲队列（艺术家 / 歌单 / 专辑等）或用户手动把队列删空到只剩当前这首时，
+    // 绝不能在队尾或解析失败切歌时把整份队列偷换成首页推荐列表；musicSeed 只用于兜底
+    // 冷启动恢复出的单曲状态。
+    if (state.queue.hasMultiple) return false;
+    if (state.queue.trimmedBookId == state.bookId) return false;
     // 消费 musicSeed 时再过滤一次：只有音乐单曲（超链接 rid 能反查到音乐平台、
     // 且只有一回）才能进待播队列，有声书 / 多 P B 站绝不从这里被劫持播放。
     final seed = state.musicSeed

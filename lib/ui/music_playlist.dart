@@ -363,6 +363,8 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
           startAt: shuffle ? 0 : songs.indexOf(song),
           shuffle: shuffle,
         );
+      } else {
+        widget.state.queue.setSingle(book.id, 1);
       }
       await widget.onOpenBook(book.id);
     } finally {

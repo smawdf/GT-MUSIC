@@ -587,11 +587,16 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
       if (songs.length > 1) {
         final books = [for (final s in songs) musicBook(s)];
         widget.state.adoptMany(books);
+        final startAt = songs.indexOf(song);
         widget.state.queue.setList(
           [for (final b in books) QueueItem(b.id, 1)],
-          startAt: songs.indexOf(song),
+          startAt: startAt >= 0 ? startAt : 0,
           shuffle: false,
         );
+      } else {
+        // 单曲歌手：必须显式换掉整份旧队列，否则 onOpenBook 的 syncExternal
+        // 只挪指针，上一份歌单/专辑还会留在队列里继续播。
+        widget.state.queue.setSingle(book.id, 1);
       }
       await widget.onOpenBook(book.id);
     } finally {
