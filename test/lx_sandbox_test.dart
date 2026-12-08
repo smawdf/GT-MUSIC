@@ -6,6 +6,8 @@
 //   3. 脚本不给话时宿主必须自己超时收场，不能把播放链路吊死；
 //   4. 释放之后的调用一律 closed，不允许半死状态继续接活。
 import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/lx_script.dart';
@@ -168,6 +170,8 @@ final class FakeEngine implements LxEngine {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('跑起来后拿到脚本声明的能力表，并把档位原样递进去', () async {
     final engine = FakeEngine();
     final box = await LxSandbox.create(
@@ -373,5 +377,58 @@ void main() {
         isA<LxScriptError>().having((e) => e.kind, 'kind', LxErrorKind.closed),
       ),
     );
+  });
+
+  // 真 QuickJS + 真 preload：wy 脚本用别名声明档位，Dart 侧应看到规范名，
+  // 而脚本 request 收到的 info.type 必须是它自己当初声明的别名字符串。
+  test('wy 别名双向归一：atmos/master 暴露给 Dart，脚本收到 sky/jymaster', () async {
+    bool hasQuickJs() {
+      if (!Platform.isWindows) return false;
+      try {
+        DynamicLibrary.open('quickjs_c_bridge.dll');
+        return true;
+      } on Object {
+        return false;
+      }
+    }
+
+    if (!hasQuickJs()) return; // 没原生库就跳过这层端到端校验。
+
+    const raw = r'''
+/* @name 别名源
+ * @author gt
+ */
+lx.on('request', async ({ source, action, info }) => {
+  return 'http://cdn.test/' + info.type
+})
+lx.send('inited', { sources: {
+  wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k', '320k', 'flac', 'jyeffect', 'sky', 'jymaster'] },
+} })
+''';
+    final box = await LxSandbox.create(
+      script: LxScript.parse(raw)!,
+      fetch: (request) async => const LxHttpResponse(statusCode: 200, body: ''),
+    );
+    final qualities = box.capabilities['wy']!.qualitys;
+    expect(qualities, contains('atmos'));
+    expect(qualities, contains('master'));
+    // 别名本身不该透给 Dart。
+    expect(qualities, isNot(contains('sky')));
+    expect(qualities, isNot(contains('jymaster')));
+
+    final master = await box.musicUrl(
+      source: 'wy',
+      quality: 'master',
+      info: <String, Object?>{'musicId': 1},
+    );
+    expect(master.url, 'http://cdn.test/jymaster');
+    final atmos = await box.musicUrl(
+      source: 'wy',
+      quality: 'atmos',
+      info: <String, Object?>{'musicId': 1},
+    );
+    // sky 优先级高于 jyeffect，两个都声明时回传 sky。
+    expect(atmos.url, 'http://cdn.test/sky');
+    box.dispose();
   });
 }

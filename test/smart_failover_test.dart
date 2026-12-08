@@ -397,6 +397,118 @@ void main() {
       expect(backend.calls, <String>['wy|a|flac']);
     });
 
+    test('预算耗尽前已缓存低档可播直链：结束时救回该档', () async {
+      final backend = _Backend();
+      // 要母带，实得全景声（可播）——会被缓存。atmos 不在 master 的降级
+      // ladder 里（ladderFor 排除了非用户主动选的 atmos），所以只有结尾
+      // 的 rescue 能把它救回来。
+      backend.ok(
+        MusicPlatform.netease,
+        'a',
+        MusicQuality.master,
+        actual: MusicQuality.atmos,
+      );
+      var callCount = 0;
+      Future<SmartLinkOutcome> delayedAttempt({
+        required MusicPlatform platform,
+        required String rid,
+        required MusicQuality tier,
+        required String scriptId,
+        required String scriptName,
+      }) async {
+        callCount++;
+        if (callCount == 2) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        return backend.attempt(
+          platform: platform,
+          rid: rid,
+          tier: tier,
+          scriptId: scriptId,
+          scriptName: scriptName,
+        );
+      }
+
+      final resolver = SmartMusicResolver(
+        attempt: delayedAttempt,
+        findCandidates: _Candidates().find,
+        budget: const Duration(milliseconds: 1),
+      );
+      final cfg = SmartFailoverConfig.defaults.copyWith(
+        crossPlatform: false,
+        crossScript: false,
+        qualityMode: QualityFallbackMode.stepDown,
+        strategyOrder: const <FallbackStrategy>[
+          FallbackStrategy.downgradeQuality,
+        ],
+      );
+      final hit = await resolver.resolve(
+        _request(
+          scripts: const <LxScriptRef>[LxScriptRef(id: 'a', name: '主音源')],
+          config: cfg,
+          wanted: MusicQuality.master,
+        ),
+      );
+      expect(hit.actualTier, MusicQuality.atmos);
+      expect(hit.qualityDowngraded, isTrue);
+      expect(hit.reusedCache, isTrue);
+      expect(hit.url, 'https://mock.cdn/wy_a_master.mp3');
+    });
+
+    test('QualityFallbackMode.off：即使有缓存低档可播也绝不救回', () async {
+      final backend = _Backend();
+      backend.ok(
+        MusicPlatform.netease,
+        'a',
+        MusicQuality.master,
+        actual: MusicQuality.atmos,
+      );
+      var callCount = 0;
+      Future<SmartLinkOutcome> delayedAttempt({
+        required MusicPlatform platform,
+        required String rid,
+        required MusicQuality tier,
+        required String scriptId,
+        required String scriptName,
+      }) async {
+        callCount++;
+        if (callCount == 2) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        return backend.attempt(
+          platform: platform,
+          rid: rid,
+          tier: tier,
+          scriptId: scriptId,
+          scriptName: scriptName,
+        );
+      }
+
+      final resolver = SmartMusicResolver(
+        attempt: delayedAttempt,
+        findCandidates: _Candidates().find,
+        budget: const Duration(milliseconds: 1),
+      );
+      final cfg = SmartFailoverConfig.defaults.copyWith(
+        crossPlatform: false,
+        crossScript: false,
+        qualityMode: QualityFallbackMode.off,
+        strategyOrder: const <FallbackStrategy>[
+          FallbackStrategy.downgradeQuality,
+        ],
+      );
+      await expectLater(
+        resolver.resolve(
+          _request(
+            scripts: const <LxScriptRef>[LxScriptRef(id: 'a', name: '主音源')],
+            config: cfg,
+            wanted: MusicQuality.master,
+          ),
+        ),
+        throwsA(isA<SourceException>()),
+      );
+    });
+
     test('isCancelled：用户切歌后立刻中止，不继续下一条脚本', () async {
       final backend = _Backend();
       var cancelled = false;

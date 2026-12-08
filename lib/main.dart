@@ -611,10 +611,14 @@ class Shell extends StatefulWidget {
   /// 见 [PingshuApp.rules]。
   final SourceRuleSet rules;
 
+  /// 仅测试注入：让测试在没有真实播放时也能构造出「已播放过」的迷你条。
+  final AppState? testState;
+
   const Shell({
     super.key,
     this.themeController,
     this.rules = SourceRuleSet.empty,
+    this.testState,
   });
 
   @override
@@ -623,7 +627,7 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell>
     with TickerProviderStateMixin, WidgetsBindingObserver {
-  final _state = AppState();
+  late final AppState _state;
 
   /// 音源路由器只建一套：播放、整本下载、换源后的直链失效都要打在同一个实例上
   /// （各建一套等于三份直链缓存、三份权重统计，谁也不知道对方刚把哪家拉黑）。
@@ -721,6 +725,26 @@ class _ShellState extends State<Shell>
     value: 0,
   );
 
+  /// 子页只留迷你条时底栏的退场进度（0 = 顶栏在，1 = 只剩播放条）。
+  late final AnimationController _navHide = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+    reverseDuration: const Duration(milliseconds: 220),
+    value: 0,
+  );
+
+  /// 目标变化时把 [_navHide] 平滑推到 0/1；只在目标真翻转时起跑。
+  void _syncNavVisibility() {
+    if (!mounted) return;
+    if (_inSubpage) {
+      if (_navHide.value < 1) {
+        _navHide.animateTo(1.0, curve: Curves.easeOutCubic);
+      }
+    } else if (_navHide.value > 0) {
+      _navHide.animateTo(0.0, curve: Curves.easeOutCubic);
+    }
+  }
+
   /// 底栏形变的唯一物理参数 —— 与库组件收窄药丸用的那条**完全一样**：
   /// `TabBarSearchableLayout._kSpring`（mass 1 / stiffness 350 / damping 30）。
   ///
@@ -773,6 +797,17 @@ class _ShellState extends State<Shell>
 
   final List<_LayerEntry> _layerStack = <_LayerEntry>[];
   int _nextLayerId = 0;
+
+  /// 唯一口径：当前是否停在「非顶层 Tab」的子页。
+  ///
+  /// 播放页不算子页（它有自己的全屏壳）；正在退场（[_closingEntryIds]）的
+  /// 浏览层也算「已经离开」，好让底栏在页面右滑出去时同步淡回来。
+  /// 设置页二级板块不在 [_layerStack] 里，单独按 [_tabIndex]/[_settingsDeep] 判。
+  bool get _inSubpage =>
+      _layerStack.any(
+        (e) => e.layer != _Layer.nowPlaying && !_closingEntryIds.contains(e.id),
+      ) ||
+      (_tabIndex == 3 && _settingsDeep);
 
   static const int _maxLayerDepth = 16;
 
@@ -953,6 +988,7 @@ class _ShellState extends State<Shell>
   @override
   void initState() {
     super.initState();
+    _state = widget.testState ?? AppState();
     // 退后台要强存断点（见 didChangeAppLifecycleState）。
     WidgetsBinding.instance.addObserver(this);
     // 形变在进行时把大半径模糊收掉（订阅方见 lib/core/anim_scope.dart）。
@@ -962,6 +998,7 @@ class _ShellState extends State<Shell>
     // setState，不能再挂一个无条件的 listener。
     _playEnter.addStatusListener(_onPlayEnterStatus);
     _dockMorph.addStatusListener(_onMorphStatus);
+    _navHide.addStatusListener(_onNavHideStatus);
     // 封面主色与第二色相变化都要让主壳重建：底栏留白 / 各 Tab 的纸面是在 Shell
     // 里画的，只靠 MaterialApp.builder 重建会漏掉它们，看起来就是“换歌背景不变”。
     kCoverSeed.addListener(_onCoverSeedChange);
@@ -1039,7 +1076,18 @@ class _ShellState extends State<Shell>
     // 写回去会让三个内容页的底部留白跟着缩 50dp，内容不足一屏的短列表
     // 当场被弹回顶部（P2-1）。留白恒按展开态预留。
     if (_dockCompact) return;
-    if (_bottomClusterPx > 0) {
+    if (!_inSubpage && _bottomClusterPx > 0) {
+      _state.markBottomClusterHeight(_bottomClusterPx);
+    }
+  }
+
+  /// 退场落地时把实测高度回填一次（中途不广播，见 [_bottomClusterPx]）。
+  void _onNavHideStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed &&
+        status != AnimationStatus.dismissed) {
+      return;
+    }
+    if (!_inSubpage && !_dockCompact && _bottomClusterPx > 0) {
       _state.markBottomClusterHeight(_bottomClusterPx);
     }
   }
@@ -1781,6 +1829,7 @@ class _ShellState extends State<Shell>
         _animEntryId = entry.id;
         _layerEnter.value = 0; // 先归零，下面 setState 后第一帧就是收起态
       }
+      _syncNavVisibility();
     });
     if (animateLayer) {
       final int animId = entry.id;
@@ -2010,6 +2059,7 @@ class _ShellState extends State<Shell>
       // 写在 setState 外面的话主 build 不重跑、AnimatedBuilder 也不会立刻醒（P0-3）。
       setState(() {
         _closingEntryIds.add(entry.id);
+      _syncNavVisibility();
         _animEntryId = entry.id;
       });
       // 320ms 是「满行程」的时长：animateBack 会按剩余行程等比缩短，
@@ -2145,6 +2195,7 @@ class _ShellState extends State<Shell>
     setState(() {
       _closingEntryIds.remove(entry.id);
       _layerStack.removeWhere((e) => e.id == entry.id);
+      _syncNavVisibility();
       // 搜索页一关就丢掉它的检索条件：下次从题材/名家进来会重新给，从底栏
       // 搜索进来则是干净的一页。
       if (entry.layer == _Layer.search) {
@@ -2655,9 +2706,13 @@ class _ShellState extends State<Shell>
       if (_layerStack.any((e) => e.layer != _Layer.nowPlaying)) {
         HapticFeedback.selectionClick();
         setState(_clearBrowseLayers);
+        _syncNavVisibility();
         // 回到根视图后再按它自己的滚动位置定底栏形态（与切 Tab 同一套）。
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _syncDockToTab();
+          if (mounted) {
+            if (!_inSubpage) _syncDockToTab();
+            _syncNavVisibility();
+          }
         });
         return;
       }
@@ -2676,10 +2731,14 @@ class _ShellState extends State<Shell>
       _dockManuallyExpanded = false;
       _dockExpandDragStartPixels = null;
     });
+    _syncNavVisibility();
     // 新 Tab 可能停在中段（切走再切回）：形态按它自己的滚动位置定，不是
     // 无条件摊开 —— 否则「只有滑到顶部才展开」在切 Tab 这一步就破了。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _syncDockToTab();
+      if (mounted) {
+        if (!_inSubpage) _syncDockToTab();
+        _syncNavVisibility();
+      }
     });
   }
 
@@ -2772,7 +2831,7 @@ class _ShellState extends State<Shell>
   /// 分类药丸）。通知能把所有后代滚动统一收上来，而且带 `metrics.axis`，
   /// 横向一票否决；换成控制器就得给每一处插线，还漏掉内部 ListView。
   bool _onPageScroll(ScrollNotification n) {
-    if (_has(_Layer.nowPlaying)) return false;
+    if (_has(_Layer.nowPlaying) || _inSubpage) return false;
     final metrics = n.metrics;
     // 横向轮播（发现页封面滑轨、搜索分类药丸）不参与底栏形态。
     if (metrics.axis != Axis.vertical) return false;
@@ -2860,6 +2919,8 @@ class _ShellState extends State<Shell>
     _layerEnter.dispose();
     _edgeSwipeProgress.dispose();
     _dockMorph.dispose();
+    _navHide.removeStatusListener(_onNavHideStatus);
+    _navHide.dispose();
     _downloads.dispose();
     _homeWidget.dispose();
     _player.dispose();
@@ -3193,8 +3254,12 @@ class _ShellState extends State<Shell>
                       // live 高度：只喂下载胶囊的 `bottom`（它必须跟着真实高度走，
                       // 收折那 320ms 里才不会悬在半空）。
                       _liveBottomClusterPx = size.height;
-                      // 形变途中只记账不广播，落地由 [_onMorphStatus] 补一次。
-                      if (_dockMorph.isAnimating) return;
+                      // 形变/子页退场途中只记账不广播，落地由
+                      // [_onMorphStatus] / [_onNavHideStatus] 补一次。
+                      if (_dockMorph.isAnimating || _navHide.isAnimating) {
+                        return;
+                      }
+                      if (_inSubpage) return;
                       // 收折态量到的是 68dp 的紧凑高度：**不**写回内容页的留白。
                       // 写回去等于「一折叠，三页的底部留白跟着缩 50dp」，内容不足
                       // 一屏的短列表会被弹回顶部（P2-1）。留白恒按展开态预留。
@@ -3274,6 +3339,7 @@ class _ShellState extends State<Shell>
           listenable: Listenable.merge(<Listenable>[
             _state.structuralChanges,
             _dockMorph,
+            _navHide,
           ]),
           builder: (context, _) => Positioned(
             left: 0,
@@ -3926,7 +3992,33 @@ class _ShellState extends State<Shell>
       },
     );
 
-    if (!hasPlayed) return Padding(padding: padding, child: dock);
+    if (!hasPlayed) {
+      return AnimatedBuilder(
+        animation: _navHide,
+        child: dock,
+        builder: (context, child) {
+          final h = _navHide.value.clamp(0.0, 1.0);
+          if (h >= 0.999) return const SizedBox.shrink();
+          if (h <= 0.001) return Padding(padding: padding, child: child);
+          return ClipRect(
+            child: Align(
+              alignment: Alignment.topCenter,
+              heightFactor: (1.0 - h).clamp(0.0, 1.0),
+              child: Padding(
+                padding: padding,
+                child: Opacity(
+                  opacity: (1.0 - h).clamp(0.0, 1.0),
+                  child: Transform.translate(
+                    offset: Offset(0, 14 * h),
+                    child: child,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    }
 
     // 迷你条与底栏是同一条控制台的**两态**（照 MeiloX 实机）：
     // 普通态 = 迷你条独占一行 + 满宽四格；下翻到一定程度后四格收成一枚圆，
@@ -3956,7 +4048,9 @@ class _ShellState extends State<Shell>
         // 必须传 [morph]（可能在下面被钉成 AlwaysStoppedAnimation(0)），
         // **不能**传 live 的 [_dockMorph]：否则「没有迷你条 / 关掉自动收起」
         // 这两档里胶囊仍然按滚动进度收窄，跟钉死的外壳打起来。
-        compact: morph,
+        compact: _inSubpage
+            ? const AlwaysStoppedAnimation<double>(0)
+            : morph,
         sheetProgress: _has(_Layer.nowPlaying)
             ? _playEnter
             : const AlwaysStoppedAnimation<double>(0),
@@ -3983,13 +4077,14 @@ class _ShellState extends State<Shell>
     );
 
     return AnimatedBuilder(
-      animation: morph,
+      animation: Listenable.merge(<Listenable>[morph, _navHide]),
       child: capsule,
       builder: (context, child) {
         // 弹簧会过冲（stiffness 350 / damping 30 大约到 1.02）：不 clamp 的话
         // `lerpDouble` 会算出比紧凑圆还小的高度、胶囊边界也越过紧凑位，
         // 最后一帧能看到整条底栏「弹一下再回来」。Figma 里那两态是硬边界。
-        final compact = morph.value.clamp(0.0, 1.0);
+        final c = morph.value.clamp(0.0, 1.0);
+        final h = _navHide.value.clamp(0.0, 1.0);
         // 高度：播放条恒为 dockMiniHeight(50)；合并态整条导航栏也收到同一高度
         // （kDockCompactDiameter = 50，收的动作在 MeiloDock 自己的形变里）——
         // 2026-11-23 YG：「合并也变成 50 吧，就是导航栏缩小成和播放条一样高的」。
@@ -3997,13 +4092,13 @@ class _ShellState extends State<Shell>
         const double barHeight = MeiloSkin.dockHeight;
         const double miniHeight = MeiloSkin.dockMiniHeight;
         const double compactRow = kDockCompactDiameter; // = miniHeight
-        final hostHeight = lerpDouble(
+        final mainTabHeight = lerpDouble(
           miniHeight + MeiloSkin.gapTight + barHeight,
           compactRow,
-          compact,
+          c,
         )!;
+        final hostHeight = lerpDouble(mainTabHeight, miniHeight, h)!;
         // 胶囊恒贴顶：展开态它独占上面的那一行；合并态行高就是 50，贴顶即填满。
-        const double miniTop = 0;
         final bounds = dockCompactMiniBounds(MeiloSkin.gapTight);
         return Padding(
           padding: padding,
@@ -4012,13 +4107,30 @@ class _ShellState extends State<Shell>
             child: Stack(
               children: <Widget>[
                 Positioned(
-                  left: lerpDouble(0, bounds.left, compact),
-                  right: lerpDouble(0, bounds.right, compact),
-                  top: miniTop,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: Offstage(
+                    offstage: h >= 0.999,
+                    child: IgnorePointer(
+                      ignoring: _inSubpage || h > 0.01,
+                      child: Opacity(
+                        opacity: (1.0 - h).clamp(0.0, 1.0),
+                        child: Transform.translate(
+                          offset: Offset(0, 14 * h),
+                          child: dock,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: lerpDouble(0, bounds.left, c * (1.0 - h)),
+                  right: lerpDouble(0, bounds.right, c * (1.0 - h)),
+                  top: 0,
                   height: miniHeight,
                   child: child!,
                 ),
-                Positioned(left: 0, right: 0, bottom: 0, child: dock),
               ],
             ),
           ),
@@ -4099,6 +4211,8 @@ class _ShellState extends State<Shell>
           onDeepChanged: (deep) {
             if (!mounted || deep == _settingsDeep) return;
             setState(() => _settingsDeep = deep);
+            _syncNavVisibility();
+            if (!_inSubpage) _syncDockToTab();
           },
         );
       // 0 = 首页。HomeView 的构造签名是契约（另一条线在填内部），

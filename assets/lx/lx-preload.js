@@ -768,6 +768,20 @@ globalThis.lx_setup = function (key, id, name, description, version, author, hom
   var isInitedApi = false
   var isShowedUpdateAlert = false
 
+  // 部分社区脚本（anni-exclusive-v5 / kulao-svip-v3 等）用自家别名声明档位。
+  // 宿主统一认识规范名，回传請求时再翻回脚本当初声明的 wire 字符串。
+  // jyeffect 与 sky 都指 atmos，同时声明时优先 sky（更精确的全景声别名）。
+  var QUALITY_ALIASES = {
+    jymaster: { canonical: 'master', priority: 1 },
+    sky: { canonical: 'atmos', priority: 2 },
+    jyeffect: { canonical: 'atmos', priority: 1 },
+    lossless: { canonical: 'flac', priority: 1 },
+    exhigh: { canonical: '320k', priority: 1 },
+    standard: { canonical: '128k', priority: 1 },
+  }
+  // wireQuality[source][canonical] = 脚本原始别名字符串。
+  var wireQuality = {}
+
   var verifyLyricInfo = function (info) {
     if (!info || typeof info !== 'object') throw new Error('lyric info invalid')
     var check = function (value, max) {
@@ -795,9 +809,34 @@ globalThis.lx_setup = function (key, id, name, description, version, author, hom
         var source = ALL_SOURCES[i]
         var userSource = info.sources[source]
         if (!userSource || userSource.type !== 'music') continue
-        var qualitys = (userSource.qualitys || []).filter(function (q) {
+        var declared = (userSource.qualitys || []).slice()
+        // 保留脚本显式声明的规范档位，一字不改。
+        var qualitys = declared.filter(function (q) {
           return SUPPORT_QUALITYS[source].indexOf(q) >= 0
         })
+        // 别名 → 规范档：仅当规范档在该平台白名单内、且脚本没显式声明时补上。
+        var aliasFor = {}
+        for (var j = 0; j < declared.length; j++) {
+          var alias = declared[j]
+          var rule = QUALITY_ALIASES[alias]
+          if (!rule) continue
+          var canonical = rule.canonical
+          if (SUPPORT_QUALITYS[source].indexOf(canonical) < 0) continue
+          if (declared.indexOf(canonical) >= 0) continue
+          if (qualitys.indexOf(canonical) < 0) qualitys.push(canonical)
+          var prev = aliasFor[canonical]
+          if (!prev || rule.priority > prev.priority) {
+            aliasFor[canonical] = { alias: alias, priority: rule.priority }
+          }
+        }
+        if (Object.keys(aliasFor).length) {
+          if (!wireQuality[source]) wireQuality[source] = {}
+          for (var c in aliasFor) {
+            if (Object.prototype.hasOwnProperty.call(aliasFor, c)) {
+              wireQuality[source][c] = aliasFor[c].alias
+            }
+          }
+        }
         var actions = (userSource.actions || []).filter(function (a) {
           return SUPPORT_ACTIONS[source].indexOf(a) >= 0
         })
@@ -830,12 +869,21 @@ globalThis.lx_setup = function (key, id, name, description, version, author, hom
     var respond = function (payload) {
       sendNative('response', payload)
     }
+    // 宿主发给脚本的 info.type 是规范名；脚本当初用别名声明时，翻回它的原名。
+    // 这样 getMusicUrl 里 switch(info.type) case 'jymaster' 的脚本才收得到。
+    var requestInfo = data.info
+    if (data.action === 'musicUrl' && requestInfo && requestInfo.type != null) {
+      var alias = wireQuality[data.source] && wireQuality[data.source][requestInfo.type]
+      if (alias) {
+        requestInfo = Object.assign({}, requestInfo, { type: alias })
+      }
+    }
     try {
       Promise.resolve(
         events.request.call(globalThis.lx, {
           source: data.source,
           action: data.action,
-          info: data.info,
+          info: requestInfo,
         })
       )
         .then(function (response) {

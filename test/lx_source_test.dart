@@ -118,7 +118,12 @@ void main() {
     );
     expect(link.url, 'http://cdn.test/wy/master');
     expect(link.quality, MusicQuality.master);
-    expect((engine.requests.single['info']! as Map)['musicId'], 186016);
+    final info = engine.requests.single['info']! as Map;
+    expect(info['musicId'], 186016);
+    // wy 脚本取链字段五花八门，四个 ID 字段都得给齐。
+    expect(info['songmid'], 186016);
+    expect(info['id'], 186016);
+    expect(info['hash'], '186016');
   });
 
   test('脚本只声明 128k 时，请求母带会被筛掉、接过 128k', () async {

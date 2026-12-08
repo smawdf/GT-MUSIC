@@ -770,7 +770,7 @@ final class LxSourceHub {
       final cap = _known[script.id]?[lxSource];
       if (cap == null || !cap.canMusicUrl) continue;
       for (final id in cap.qualitys) {
-        final tier = MusicQuality.tryOf(id);
+        final tier = _qualityOfAlias(id);
         if (tier != null) got.add(tier);
       }
     }
@@ -1064,7 +1064,15 @@ final class LxSourceHub {
       case 'wy':
         final id = neteaseIdOf(rid);
         if (id == null) return null;
-        return <String, Object?>{'musicId': id, 'songmid': id, ...extra};
+        // 社区脚本取链字段五花八门：musicId / songmid / id / hash 都填上，
+        // 少一个都可能让「拿 id 直接换链」的脚本扑空。
+        return <String, Object?>{
+          'musicId': id,
+          'songmid': id,
+          'id': id,
+          'hash': '$id',
+          ...extra,
+        };
       case 'tx':
         final track = qqTrackOf(rid);
         if (track == null) return null;
@@ -1164,9 +1172,23 @@ final class LxSourceHub {
     String type,
     MusicQuality asked,
   ) {
-    final got = MusicQuality.tryOf(type.trim());
+    final got = _qualityOfAlias(type.trim());
     if (got == null) return asked;
     return MusicQuality.tiersOf(platform).contains(got) ? got : asked;
+  }
+
+  /// 脚本自报的档位字符串 → GT 档位。NetEase 社区脚本爱用别名，这里
+  /// 统一收口；认不出的仍走 [MusicQuality.tryOf]。
+  static MusicQuality? _qualityOfAlias(String? id) {
+    if (id == null) return null;
+    return switch (id.trim()) {
+      'jymaster' => MusicQuality.master,
+      'sky' || 'jyeffect' => MusicQuality.atmos,
+      'lossless' => MusicQuality.flac,
+      'exhigh' => MusicQuality.k320,
+      'standard' => MusicQuality.k128,
+      _ => MusicQuality.tryOf(id),
+    };
   }
 
   void dispose() {

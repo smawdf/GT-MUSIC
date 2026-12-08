@@ -214,9 +214,28 @@ class PlayerService {
   /// 没有脚本时（测试 / 老设备）保持原来的 [SourceRouter] 调度不变，
   /// 既有播放行为零变化。
   bool smartEligible(String rid) {
-    if (lxHub == null) return false;
-    if (MusicPlatform.fromRid(rid) == null) return false;
-    return state.lxScripts.any((s) => s.enabled);
+    final hub = lxHub;
+    if (hub == null) return false;
+    final platform = MusicPlatform.fromRid(rid);
+    if (platform == null) return false;
+    final enabled = state.lxScripts.where((s) => s.enabled).toList();
+    if (enabled.isEmpty) return false;
+
+    // 平台感知：lxHub 已经知道所有启用脚本的能力表时，若没有一条声明支持
+    // 这个平台，就别让智能换源劫持它 —— 直接走内置音源，免得白跑一轮必然
+    // 失败的脚本（还可能把 built-in 的 fallback 挡在门外）。
+    final known = hub.known;
+    if (known.isNotEmpty && enabled.every((s) => known.containsKey(s.id))) {
+      final code = LxSourceHub.lxCodeOf(platform);
+      if (code != null &&
+          enabled.every((s) {
+            final cap = known[s.id]?[code];
+            return cap == null || !cap.canMusicUrl;
+          })) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// 把一次「平台 + 脚本 + 档位」的解析接到 LX 容器上。
@@ -765,6 +784,9 @@ class PlayerService {
     isLoading = false;
     _cancelFade();
     _shouldPlayAfterLoad = false;
+    // 装载失败也要解冻歌词时钟：此前 _loadInternal 乐观地 markBuffering(true)，
+    // 不在这里复位的话 LyricsView 会永远停在「缓冲中」不动。
+    state.markBuffering(false);
     state.markPlaying(false);
     state.notifyStateChanged();
   }
@@ -2352,6 +2374,10 @@ class PlayerService {
     _bufferingStallTicks = 0;
     lastError = null;
     isLoading = true;
+    // 起播前冻住歌词时钟：autoplay 会乐观地把 state.playing 点亮好让播放按钮
+    // 立刻响应，但 lyrics 必须等真实音频就绪才走。_effectivePlaying =
+    // _playing && !_buffering，这里先钉 buffering，等真正起播 / 暂停 / 出错再复位。
+    state.markBuffering(true);
     _outroFired = false;
     _preloader.stop();
     // 新一轮装载：上一条的预取作废，等这一条起播后重新排。
@@ -2566,7 +2592,26 @@ class PlayerService {
       }
     }
 
-    if (!loaded && !smartTried) {
+    // 智能换源失败后并非绝路：只要还有未被尝试的内置音源接受该 rid，就降级
+    // 走一轮内置链路。LX 脚本这一轮已经跑过，绝不再重复执行。
+    Object? smartError;
+    final hasBuiltInFallback = smartTried &&
+        sources.specs.any(
+          (s) =>
+              !s.id.startsWith(kLxSpecPrefix) &&
+              !triedSourceIds.contains(s.id) &&
+              (s.accepts?.call(ep.rid) ?? true),
+        );
+    if (!loaded && (!smartTried || hasBuiltInFallback)) {
+      if (smartTried && hasBuiltInFallback) {
+        smartError = lastLoadError;
+        // 凡是这一轮试过的 lx- 脚本链路全部排除，避免第二次执行。
+        triedSourceIds.addAll(
+          sources.specs
+              .where((s) => s.id.startsWith(kLxSpecPrefix))
+              .map((s) => s.id),
+        );
+      }
       for (var attempt = 0; !loaded && attempt <= candidateCount; attempt++) {
         if (!_isCurrentLoad(gen)) return;
 
@@ -2678,6 +2723,9 @@ class PlayerService {
     }
 
     if (!_isCurrentLoad(gen)) return;
+    // 内置兜底也失败时别把智能换源的真实失败原因冲掉（它通常信息量更大）。
+    // 命中成功时 loaded 已为 true，lastLoadError 早已被清成 null，这里不干预。
+    if (!loaded && smartError != null) lastLoadError = smartError;
 
     // 所有成功装载路径（本地 / 缓存 / 智能换源 / 直连）在此汇合：现在底层
     // 才是真正装上了当前曲目，才允许沿用这条通道起播。
@@ -2792,11 +2840,18 @@ class PlayerService {
         try {
           await _applyEffectiveVolume();
         } catch (_) {}
+        // 停在暂停态：没有音频要起播，立刻解冻歌词时钟。
+        state.markBuffering(false);
         state.markPlaying(false);
         isLoading = false;
         return;
       }
 
+      // 先把 isLoading 落下，再调 _playPlayer()：底层可能在 play() 里同步
+      // 吐出 playing=true / ready（FakeAudioPlayer 就是），那几帧必须让 _stSub
+      // 收得到，才能把_buffering 复位、歌词时钟正常起跑。若等 _playPlayer()
+      // 之后再落 isLoading，那些帧被「装载中」守卫丢掉，buffering 会卡住。
+      isLoading = false;
       // 启动播放（关键：不 await play()，否则在 just_audio 中会一直阻塞至暂停或播完！）
       unawaited(
         _playPlayer().catchError((e) {
@@ -2804,7 +2859,14 @@ class PlayerService {
         }),
       );
 
-      isLoading = false;
+      // 若底层在 _playPlayer() 里已同步进入 ready 且 playing，则 _stSub 已经把
+      // buffering 复位；否则保持 buffering=true，等真实的 playerStateStream /
+      // positionStream 到达后再解冻（见 _stSub / _posSub）。
+      if (_player.playing &&
+          _player.processingState == ProcessingState.ready &&
+          state.buffering) {
+        state.markBuffering(false);
+      }
       state.markPlaying(true);
       state.logEvent(
         '起播 ${_sourceLogLabel(ep)} · ${_startLogTitle(notifyBook, ep)}',
@@ -2929,6 +2991,12 @@ class PlayerService {
     }
     lastError = null;
     _shouldPlayAfterLoad = true;
+    // 从暂停态续播但底层还在 loading/buffering：歌词时钟先冻住，
+    // 等真实 ready 帧到了再走（_stSub / _posSub 会复位）。
+    if (_player.processingState == ProcessingState.loading ||
+        _player.processingState == ProcessingState.buffering) {
+      state.markBuffering(true);
+    }
     state.markPlaying(true);
     state.logEvent('点播放（沿用现有通道）');
     if (state.crossFade) {
@@ -2975,6 +3043,8 @@ class PlayerService {
     // 系统中断触发的 pause(userInitiated: false) 不清它，留给中断结束后续播。
     if (userInitiated) _cancelInterruptionResume();
     _shouldPlayAfterLoad = false;
+    // 用户按暂停：歌词时钟必须解冻（否则缓冲态残留会让歌词一直停着）。
+    state.markBuffering(false);
     state.markPlaying(false);
     _externalPauseGen = null;
     _bufferingStallTicks = 0;
@@ -4226,6 +4296,7 @@ class PlayerService {
     // 收尾再钉一次：dispose 期间可能还有一次在飞的 handoff 收尾把 isLoading
     // 抬起来（已 dispose 的实例不该再对外显示「正在加载」）。
     isLoading = false;
+    state.markBuffering(false);
   }
 }
 

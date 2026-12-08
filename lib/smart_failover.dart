@@ -743,7 +743,60 @@ final class SmartMusicResolver {
       if (hit != null) return hit;
     }
 
+    // 最后一搏：前面的策略可能在预算耗尽 / 没走到降音质阶段之前，就已经
+    // 由「要母带实得 320K」这类请求缓存过一条实测可播的低档直链。
+    // 严格尊重总开关与降音质开关 —— QualityFallbackMode.off 一律不救，
+    // 保证「只要精确档位」的用例 100% 不变。
+    if (config.enabled && config.downgradeEnabled && _cache.isNotEmpty) {
+      final best = _bestCachedLink(origin, primaryId);
+      if (best != null) {
+        return _hitOf(
+          request: request,
+          origin: origin,
+          originScriptId: primaryId,
+          platform: best.platform,
+          rid: best.rid,
+          tier: best.actual,
+          actual: best.actual,
+          script: best.script,
+          url: best.url,
+          reused: true,
+        );
+      }
+    }
+
     throw SourceException(_failureText(), kind: SourceErrorKind.parse);
+  }
+
+  /// 从缓存里挑最好的一条可播直链：实测档位最高者优先；同档位时优先
+  /// 原平台 → 首选脚本 → 第一次缓存到的（_cache 保留插入顺序）。
+  _CachedLink? _bestCachedLink(MusicPlatform origin, String? primaryId) {
+    _CachedLink? best;
+    for (final cached in _cache.values) {
+      if (best == null) {
+        best = cached;
+        continue;
+      }
+      final rankCmp = cached.actual.rank.compareTo(best.actual.rank);
+      if (rankCmp > 0) {
+        best = cached;
+        continue;
+      }
+      if (rankCmp < 0) continue;
+      // 同档：原平台优先。
+      final platformCmp = (cached.platform == origin ? 1 : 0)
+          .compareTo(best.platform == origin ? 1 : 0);
+      if (platformCmp > 0) {
+        best = cached;
+        continue;
+      }
+      if (platformCmp < 0) continue;
+      // 同平台：首选脚本优先。
+      final scriptCmp = (cached.script.id == primaryId ? 1 : 0)
+          .compareTo(best.script.id == primaryId ? 1 : 0);
+      if (scriptCmp > 0) best = cached;
+    }
+    return best;
   }
 
   // ── 策略 ────────────────────────────────────────────────────────────────
@@ -1057,6 +1110,9 @@ final class SmartMusicResolver {
     _cache[_key(platform, script.id, actual)] = _CachedLink(
       outcome.url!,
       actual,
+      platform,
+      rid,
+      script,
     );
 
     if (actual.rank < tier.rank) {
@@ -1147,9 +1203,12 @@ final class SmartMusicResolver {
 }
 
 final class _CachedLink {
-  const _CachedLink(this.url, this.actual);
+  const _CachedLink(this.url, this.actual, this.platform, this.rid, this.script);
   final String url;
   final MusicQuality actual;
+  final MusicPlatform platform;
+  final String rid;
+  final LxScriptRef script;
 }
 
 /// 档位的人话（轻提示用）。与音质表同一套口径。
