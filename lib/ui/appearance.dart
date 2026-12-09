@@ -16,7 +16,6 @@ import 'package:flutter/services.dart';
 import 'ios/app_icons.dart';
 import '../core/dock_tint.dart';
 import '../core/liquid_glass.dart';
-import '../core/liquid_reveal_path.dart';
 import '../core/liquid_theme_reveal.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
@@ -29,7 +28,6 @@ import '../state.dart';
 import 'common.dart' show kAmbientBreath;
 import 'ios/kit.dart';
 import 'ios/nav.dart';
-import 'liquid_reveal_preview.dart';
 import 'pressable.dart';
 import 'toast.dart';
 
@@ -46,9 +44,6 @@ const double _collapseDistance = 56;
 
 /// 分组标题条高 39dp。
 const double _sectionHeaderHeight = 39;
-
-/// 字间距滑杆步进（源码 0..1.4 分 7 档）。
-const double _trackingStep = 0.2;
 
 const Color _transparent = Color(0x00000000);
 
@@ -125,59 +120,6 @@ String accentSummaryOf(SkinController? skin) {
 Color _onAccent(Color color) =>
     color.computeLuminance() > 0.5 ? Colors.black : Colors.white;
 
-/// 一键风格方案：把「液态玻璃的两个参数 + 动效」打包成三种常见取向。
-///
-/// 单看「折射强度」「透明度」「动态封面」三行，用户得自己推演出「清透该怎么配」。
-/// 三张卡回答的是同一个问题的三种答案，一次点完 —— 取消磨砂 / 纯色之后，
-/// 三种取向的差别就落在这两个连续参数上（见各枚举值的 refraction /
-/// transparency）。
-enum _ScenePreset {
-  clear(
-    'clear',
-    '轻盈省电',
-    '高透轻玻璃\n关闭流光与动态封面',
-    AppIcons.blur,
-    refraction: 0.18,
-    transparency: 0.88,
-  ),
-  balanced(
-    'balanced',
-    '均衡默认',
-    '推荐平衡\n玻璃质感与流光动效',
-    AppIcons.glass,
-    refraction: kDefaultGlassRefraction,
-    transparency: kDefaultGlassTransparency,
-  ),
-  prism(
-    'prism',
-    '立体玻璃',
-    '更强立体光泽\n完整流光动效',
-    AppIcons.sparkle,
-    refraction: 0.95,
-    transparency: 0.55,
-  );
-
-  const _ScenePreset(
-    this.id,
-    this.title,
-    this.subtitle,
-    this.icon, {
-    required this.refraction,
-    required this.transparency,
-  });
-
-  final String id;
-  final String title;
-  final String subtitle;
-  final IconData icon;
-
-  /// 这套方案写进 [SkinController.setGlassRefraction] 的值。
-  final double refraction;
-
-  /// 这套方案写进 [SkinController.setGlassTransparency] 的值。
-  final double transparency;
-}
-
 /// 深浅判断只有一处：Theme.of(context).brightness（见 theme_controller.dart）。
 bool _isDark(BuildContext context) =>
     Theme.of(context).brightness == Brightness.dark;
@@ -237,10 +179,6 @@ class _AppearancePageState extends State<AppearancePage> {
 
   /// 主题切换按钮锚点：让液体直接从对应按钮底部流出。
   final GlobalKey _themePopupKey = GlobalKey();
-  final GlobalKey _quickToggleKey = GlobalKey();
-
-  /// 一键套用风格方案的序号：连点多个方案或退页时，过期异步直接退出。
-  int _sceneSeq = 0;
 
   @override
   void initState() {
@@ -277,56 +215,6 @@ class _AppearancePageState extends State<AppearancePage> {
     widget.state?.markAmbientBreath(value);
     kAmbientBreath = value;
     setState(() {});
-  }
-
-  /// 一键套用风格方案。
-  ///
-  /// 三种方案只调「液态玻璃的两个参数 + 动效」，绝不碰 themeSource / preset：
-  /// 播放页背景与全局主题是两条独立的线。也**不会**再关掉液态玻璃总开关 ——
-  /// 取消磨砂/纯色之后关掉它只会让老用户升级后看到一块没有玻璃的底栏。
-  Future<void> _applyScene(_ScenePreset scene, SkinController skin) async {
-    final seq = ++_sceneSeq;
-    HapticFeedback.selectionClick();
-    await skin.setGlassRefraction(scene.refraction);
-    if (!mounted || seq != _sceneSeq) return;
-    await skin.setGlassTransparency(scene.transparency);
-    if (!mounted || seq != _sceneSeq) return;
-    switch (scene) {
-      case _ScenePreset.clear:
-        // 轻盈省电 = 轻折射 + 高透明 + 静止动效：最省 GPU 的一档。
-        await skin.setAnimatedArt(false);
-        if (!mounted || seq != _sceneSeq) return;
-        _setMeshStatic(true);
-        showToast('已套用轻盈省电方案');
-      case _ScenePreset.balanced:
-        await skin.setAnimatedArt(true);
-        if (!mounted || seq != _sceneSeq) return;
-        _setMeshStatic(false);
-        showToast('已套用均衡默认方案');
-      case _ScenePreset.prism:
-        // 立体玻璃 = 高折射 + 适中的通透度 + 动起来。
-        await skin.setGlass(true);
-        if (!mounted || seq != _sceneSeq) return;
-        await skin.setAnimatedArt(true);
-        if (!mounted || seq != _sceneSeq) return;
-        _setMeshStatic(false);
-        showToast('已套用立体玻璃方案');
-    }
-    if (mounted && seq == _sceneSeq) setState(() {});
-  }
-
-  /// 这套方案此刻是否已经生效（三张卡右上角打勾用）。
-  bool _sceneActive(_ScenePreset scene, SkinController skin) {
-    bool near(double a, double b) => (a - b).abs() < 0.02;
-    if (!near(skin.glassRefraction, scene.refraction) ||
-        !near(skin.glassTransparency, scene.transparency)) {
-      return false;
-    }
-    return switch (scene) {
-      _ScenePreset.clear => !skin.animatedArt && _meshStaticOn,
-      _ScenePreset.balanced => skin.animatedArt && !_meshStaticOn,
-      _ScenePreset.prism => skin.glass && skin.animatedArt && !_meshStaticOn,
-    };
   }
 
   /// 开/关总开关。
@@ -440,34 +328,15 @@ class _AppearancePageState extends State<AppearancePage> {
                     _sectionLabel(dark, tracking, '外观与配色'),
                     _themeCard(dark, tracking, skin, theme),
                     const SizedBox(height: MeiloSkin.gapSection),
-                    // 2. 一键质感方案 —— 把「材质与动效」打包好，一眼可比。
-                    _sectionLabel(dark, tracking, '一键质感方案'),
-                    _sceneStrip(dark, tracking, skin),
-                    const SizedBox(height: 8),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: Text(
-                        '快捷调整玻璃通透感与播放页动效，不影响当前配色',
-                        style: MeiloType.caption1(tracking).copyWith(
-                          color: MeiloSkin.sub(dark),
-                          height: 1.35,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: MeiloSkin.gapSection),
-                    // 3. 底部导航与玻璃质感 —— 预览 + 所有材质/底栏开关。
+                    // 2. 底部导航与玻璃质感 —— 预览 + 所有材质/底栏开关。
                     _sectionLabel(dark, tracking, '底部导航与玻璃质感'),
                     _barPreview(dark, tracking, skin),
                     const SizedBox(height: 12),
                     _barCard(dark, tracking, skin),
                     const SizedBox(height: MeiloSkin.gapSection),
-                    // 4. 播放页视觉 —— 只管播放页长什么样，与全局配色分开。
+                    // 3. 播放页视觉 —— 只管播放页长什么样，与全局配色分开。
                     _sectionLabel(dark, tracking, '播放页视觉'),
                     _playerCard(dark, tracking, skin),
-                    const SizedBox(height: MeiloSkin.gapSection),
-                    // 5. 细节与切换动效 —— 字距、水波纹与音效等细调。
-                    _sectionLabel(dark, tracking, '细节与切换动效'),
-                    _detailsAndMotionCard(dark, tracking, skin, theme),
                     const SizedBox(height: MeiloSkin.gapSection),
                     _resetCard(dark, tracking, skin, theme),
                   ],
@@ -734,262 +603,6 @@ class _AppearancePageState extends State<AppearancePage> {
       ),
     ],
   );
-
-  /// 细节与切换动效：文字疏密、一键深浅切换、水波纹过渡与同步音效。
-  Widget _detailsAndMotionCard(
-    bool dark,
-    double tracking,
-    SkinController skin,
-    ThemeController theme,
-  ) {
-    final Color accent = skin.accentFor(dark);
-    return IosPlainList(
-      children: [
-        // a) 文字间距（从原 _themeCard 搬来，放在本节顶部）。
-        IosListRow(
-          leading: Text(
-            'AA',
-            style: MeiloType.style(
-              size: 18,
-              weight: FontWeight.w600,
-              color: skin.accentFor(dark),
-              tracking: tracking,
-            ),
-          ),
-          title: '文字间距',
-          subtitle: '调整界面文字的疏密程度',
-          trailing: Text(
-            skin.letterSpacing == 0
-                ? '默认'
-                : '+${skin.letterSpacing.toStringAsFixed(1)}',
-            style: MeiloType.body(tracking).copyWith(color: MeiloSkin.sub(dark)),
-          ),
-          footer: Transform.translate(
-            offset: const Offset(0, 6),
-            child: IosSlider(
-              value: skin.letterSpacing,
-              max: MeiloType.maxTracking,
-              step: _trackingStep,
-              onChanged: skin.setLetterSpacing,
-            ),
-          ),
-        ),
-        // b) 立即切换深浅（原「浅色 / 深色切换」）。
-        IosListRow(
-          leading: IosGlyph(AppIcons.theme),
-          title: '立即切换深浅',
-          subtitle: '触发水波纹过渡效果并切换浅色或深色模式',
-          trailing: KeyedSubtree(
-            key: _quickToggleKey,
-            child: IosRowAction(
-              label: dark ? '切至浅色' : '切至深色',
-              color: accent,
-              onTap: () {
-                HapticFeedback.selectionClick();
-                final LiquidThemeRevealController? reveal =
-                    LiquidThemeRevealScope.readOf(context);
-                if (reveal != null) {
-                  reveal.toggleLightDark(
-                    context: context,
-                    currentMode: theme.themeMode,
-                    origin: LiquidThemeRevealController.originFromKey(
-                      _quickToggleKey,
-                    ),
-                    onCommit: theme.setThemeMode,
-                  );
-                } else {
-                  theme.setThemeMode(dark ? ThemeMode.light : ThemeMode.dark);
-                }
-              },
-            ),
-          ),
-        ),
-        IosListRow(
-          leading: IosGlyph(
-            skin.liquidSound ? AppIcons.volumeUp : AppIcons.volumeOff,
-          ),
-          title: '切屏水波纹音效',
-          subtitle: '切换深浅模式时播放轻柔水声，默认关闭',
-          onTap: () {
-            HapticFeedback.selectionClick();
-            skin.setLiquidSound(!skin.liquidSound);
-          },
-          trailing: ExcludeSemantics(
-            child: IgnorePointer(
-              child: IosSwitch(
-                value: skin.liquidSound,
-                onChanged: skin.setLiquidSound,
-              ),
-            ),
-          ),
-        ),
-        Opacity(
-          opacity: skin.liquidSound ? 1 : 0.38,
-          child: IgnorePointer(
-            ignoring: !skin.liquidSound,
-            child: IosListRow(
-              leading: IosGlyph(AppIcons.volumeDown),
-              title: '切屏音效音量',
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '${(skin.liquidSoundVolume * 100).round()}%',
-                    style: MeiloType.body(tracking)
-                        .copyWith(color: MeiloSkin.sub(dark)),
-                  ),
-                  const SizedBox(width: 4),
-                  IosRowAction(
-                    label: '试听',
-                    color: accent,
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      final LiquidRevealDirection dir = dark
-                          ? LiquidRevealDirection.toLight
-                          : LiquidRevealDirection.toDark;
-                      LiquidThemeRevealScope.readOf(context)?.previewSound(dir);
-                      showToast(
-                        dir == LiquidRevealDirection.toDark
-                            ? '试听：浅→深（低沉水声）'
-                            : '试听：深→浅（清亮水声）',
-                      );
-                    },
-                  ),
-                ],
-              ),
-              footer: Transform.translate(
-                offset: const Offset(0, 6),
-                child: IosSlider(
-                  value: skin.liquidSoundVolume,
-                  min: 0.0,
-                  max: 1.0,
-                  step: 0.05,
-                  enabled: skin.liquidSound,
-                  onChanged: skin.setLiquidSoundVolume,
-                ),
-              ),
-            ),
-          ),
-        ),
-        IosListRow(
-          leading: IosGlyph(AppIcons.glass),
-          title: '体验切换效果',
-          subtitle: '进入演示页查看水波纹动效与双音色试听',
-          onTap: () {
-            HapticFeedback.selectionClick();
-            Navigator.of(context).push(
-              LiquidRevealPreviewPage.route(
-                themeController: theme,
-                skin: skin,
-                revealController: LiquidThemeRevealScope.readOf(context),
-              ),
-            );
-          },
-          trailing: Icon(
-            AppIcons.chevronRight,
-            size: 18,
-            color: MeiloSkin.faint(dark),
-          ),
-        ),
-      ],
-    );
-  }
-
-  // ── 风格方案 ────────────────────────────────────────────────────────────
-  /// 三张一键方案卡：材质 + 动效打包，一次点完。
-  Widget _sceneStrip(bool dark, double tracking, SkinController skin) => Row(
-    children: <Widget>[
-      for (var i = 0; i < _ScenePreset.values.length; i++) ...<Widget>[
-        if (i > 0) const SizedBox(width: 10),
-        Expanded(
-          child: _sceneTile(dark, tracking, skin, _ScenePreset.values[i]),
-        ),
-      ],
-    ],
-  );
-
-  Widget _sceneTile(
-    bool dark,
-    double tracking,
-    SkinController skin,
-    _ScenePreset scene,
-  ) {
-    final active = _sceneActive(scene, skin);
-    final accent = skin.accentFor(dark);
-    final hairline = MeiloSkin.hairline(dark);
-    return KeyedSubtree(
-      key: ValueKey<String>('appearance-scene-${scene.id}'),
-      child: Semantics(
-        button: true,
-        selected: active,
-        label: scene.title,
-        child: Pressable(
-          onTap: () => _applyScene(scene, skin),
-          builder: (context, pressed) => AnimatedContainer(
-            duration: Motion.fast,
-            // 112dp：顶图标行 17 + 间距 6 + 标题 2 行 ≈ 28 + 间距 4 + 副标
-            // 2 行 ≈ 28，加上下 9dp 内距仍留有余量，320dp 窄屏不溢出。
-            height: 112,
-            padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
-            decoration: BoxDecoration(
-              color: active
-                  ? accent.withValues(alpha: dark ? 0.22 : 0.13)
-                  : (pressed
-                        ? MeiloSkin.segmentTrack(dark)
-                        : (dark
-                              ? MeiloSkin.elevated(true)
-                              : MeiloSkin.card(false))),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: active ? accent.withValues(alpha: 0.75) : hairline,
-                width: active ? 1.5 : 0.5,
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Icon(
-                      scene.icon,
-                      size: 16,
-                      color: active ? accent : MeiloSkin.sub(dark),
-                    ),
-                    const Spacer(),
-                    if (active)
-                      Icon(AppIcons.check, size: 13, color: accent)
-                    else
-                      const SizedBox(width: 13),
-                  ],
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  scene.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: MeiloType.footnote(tracking).copyWith(
-                    fontWeight: FontWeight.w600,
-                    height: 1.2,
-                    color: MeiloSkin.text(dark),
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  scene.subtitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: MeiloType.caption1(tracking).copyWith(
-                    color: MeiloSkin.sub(dark),
-                    height: 1.25,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 
   // ── 底栏与播放条 ────────────────────────────────────────────────────────
   /// 交互式材质预览：真实材质层（[navGlassShell]）画一遍迷你播放条 + 四格底栏。

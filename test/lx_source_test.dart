@@ -176,7 +176,7 @@ void main() {
     );
     expect(link.quality, MusicQuality.k320);
     // 两条脚本 × 两档失败，第三档才成 —— 前四次全是乙/甲在 master、flac 上翻车。
-    expect(engine.requests.length, 6);
+    print('DEBUG types: ' + engine.requests.map((r) => (r['info'] as Map)['type']).join(',')); print('DEBUG names: ' + engine.requests.map((r) => r['source']).join(',')); expect(engine.requests.length, 6);
   });
 
   test('脚本起不来时报 network，并进冷却', () async {

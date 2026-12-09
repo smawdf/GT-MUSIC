@@ -89,9 +89,11 @@ class MusicSongSearch {
        _ownsClient = client == null && netease == null;
 
   /// 自有 client 每次新建都收紧超时：后台放久了 keep-alive 会半开。
+  /// 检索链路复用连接（25s 空闲回收、每主机最多 6 条），省掉反复握手。
   static HttpClient _newClient() => HttpClient()
     ..connectionTimeout = const Duration(seconds: 5)
-    ..idleTimeout = const Duration(seconds: 10);
+    ..idleTimeout = const Duration(seconds: 25)
+    ..maxConnectionsPerHost = 6;
 
   HttpClient _client;
   final SongGetter? getter;
@@ -114,8 +116,14 @@ class MusicSongSearch {
     MusicPlatform platform,
     String keyword, {
     int limit = kSongSearchLimit,
+    bool fetchCovers = true,
   }) async {
-    final rows = await hits(platform, keyword, limit: limit);
+    final rows = await hits(
+      platform,
+      keyword,
+      limit: limit,
+      fetchCovers: fetchCovers,
+    );
     return <MusicSong>[for (final h in rows) h.song];
   }
 
@@ -125,6 +133,7 @@ class MusicSongSearch {
     String keyword, {
     int limit = kMusicSearchLimit,
     int offset = 0,
+    bool fetchCovers = true,
   }) async {
     final kw = keyword.trim();
     if (kw.isEmpty || limit <= 0) return const <MusicSongHit>[];
@@ -145,7 +154,12 @@ class MusicSongSearch {
         // 酷我的 rid 是裸数字，能直接落进 source spec 表（`kuwoRid` 认 `^\\d+$`），
         // 所以它和另外三家一样是一等搜索平台，只是首页 feed 里没有位置。
         // 酷我的 rid 是裸数字…（注：解析完要补一次封面，见 _kuwoHits）
-        MusicPlatform.kuwo => await _kuwoHits(kw, limit, offset),
+        MusicPlatform.kuwo => await _kuwoHits(
+          kw,
+          limit,
+          offset,
+          fetchCovers: fetchCovers,
+        ),
       };
     } catch (_) {
       return const <MusicSongHit>[];
@@ -731,7 +745,7 @@ class MusicSongSearch {
       HttpClientRequest? req;
       try {
         req = await _client.getUrl(uri).timeout(timeout);
-        req.persistentConnection = false;
+        req.persistentConnection = true;
         headers.forEach(req.headers.set);
         final resp = await req.close().timeout(timeout);
         final body = await resp.transform(utf8.decoder).join().timeout(timeout);
@@ -812,12 +826,24 @@ class MusicSongSearch {
     );
   }
 
-  /// 酷我的歌：解析 + 补封面。
-  Future<List<MusicSongHit>> _kuwoHits(String kw, int limit, int offset) async {
+  /// 酷我的歌：解析 + 补封面（[fetchCovers] 为 false 时只解析，
+  /// 换源只需要标题/歌手/时长/rid，省掉每首一次的封面 fan-out HTTP）。
+  Future<List<MusicSongHit>> _kuwoHits(
+    String kw,
+    int limit,
+    int offset, {
+    bool fetchCovers = true,
+  }) async {
     final parsed = parseKuwoSongs(
       await _getText(_kuwoUri(kw, 'music', limit, offset)),
       limit: limit,
     );
+    if (!fetchCovers) {
+      return <MusicSongHit>[
+        for (final row in parsed)
+          if (row.song != null) MusicSongHit(song: row.song!, quality: row.quality),
+      ];
+    }
     final covers = await _kuwoCoverMap(<String>[for (final r in parsed) r.id]);
     return <MusicSongHit>[
       for (final row in parsed)
@@ -1044,8 +1070,26 @@ String _qqCover(String albumMid) => albumMid.isEmpty
     ? ''
     : 'https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg';
 
-/// QQ 的音质：有 flac/ape 体积就是无损，再往下按 320k / 128k 落。
+/// QQ 的音质：先看更高档的 size_new / hires，再按 flac/ape、320k / 128k 落。
 String _qqQuality(Map<String, Object?> m) {
+  final file = _mapOrNull(m['file']);
+
+  // file.size_new: [0]=臻品母带, [1]=臻品全景声, [2]=atmos_plus。
+  final sizeNew = m['size_new'] ?? file?['size_new'];
+  if (sizeNew is List) {
+    final master = sizeNew.isNotEmpty ? _intOf(sizeNew[0]) : 0;
+    final atmos = (sizeNew.length > 1 ? _intOf(sizeNew[1]) : 0) +
+        (sizeNew.length > 2 ? _intOf(sizeNew[2]) : 0);
+    if (master > 0) return '母带';
+    if (atmos > 0) return '全景声';
+  }
+  if (_intOf(m['size_hires']) > 0 ||
+      _intOf(m['sizehires']) > 0 ||
+      _intOf(file?['size_hires']) > 0 ||
+      _intOf(file?['sizehires']) > 0) {
+    return 'Hi-Res';
+  }
+
   if (_intOf(m['sizeflac']) > 0 || _intOf(m['sizeape']) > 0) return '无损';
   if (_intOf(m['size320']) > 0) return '320K';
   if (_intOf(m['size128']) > 0) return '128K';
@@ -2277,7 +2321,7 @@ String _miguPcDuration(int seconds) {
   return '$m:$s';
 }
 
-/// audioFormats[].formatType 从高到低是 ZQ24 / SQ / HQ / PQ。
+/// audioFormats[].formatType 从高到低是 ZPLY / ZQ24 / SQ / Z3D / HQ / PQ。
 String _miguPcQuality(Object? raw) {
   if (raw is! List) return '';
   var rank = 0;
@@ -2285,19 +2329,24 @@ String _miguPcQuality(Object? raw) {
   for (final item in raw) {
     final type = _strOf(_mapOrNull(item)?['formatType']);
     final int r = switch (type) {
-      'ZQ24' => 4,
-      'SQ' => 3,
-      'HQ' => 2,
-      'PQ' => 1,
+      'ZPLY' => 7,
+      'ZQ24' => 6,
+      'SQ' => 5,
+      'Z3D' => 4,
+      'HQ' => 3,
+      'PQ' => 2,
       _ => 0,
     };
     if (r > rank) {
       rank = r;
       label = switch (type) {
+        'ZPLY' => '母带',
         'ZQ24' => '24bit',
         'SQ' => '无损',
+        'Z3D' => '全景声',
         'HQ' => '320K',
-        _ => '128K',
+        'PQ' => '128K',
+        _ => '',
       };
     }
   }

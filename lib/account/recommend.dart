@@ -136,15 +136,17 @@ RecommendFeed parseNeteaseRecommend(String body, {bool personalized = false}) {
   } catch (_) {
     return RecommendFeed.failed(AccountPlatform.netease, '返回不是 JSON');
   }
-  if (raw is! Map)
+  if (raw is! Map) {
     return RecommendFeed.failed(AccountPlatform.netease, '返回不是对象');
+  }
   final code = raw['code'];
   if (code is int && code != 200) {
     return RecommendFeed.failed(AccountPlatform.netease, '接口报 code=$code');
   }
   final list = raw['result'];
-  if (list is! List)
+  if (list is! List) {
     return RecommendFeed.failed(AccountPlatform.netease, '没有 result 字段');
+  }
 
   final cards = <RecommendCard>[];
   for (final e in list) {
@@ -174,8 +176,9 @@ RecommendFeed parseNeteaseRecommend(String body, {bool personalized = false}) {
       ),
     );
   }
-  if (cards.isEmpty)
+  if (cards.isEmpty) {
     return RecommendFeed.failed(AccountPlatform.netease, '没有歌单');
+  }
   return RecommendFeed(
     platform: AccountPlatform.netease,
     cards: cards,
@@ -219,11 +222,13 @@ RecommendFeed parseKugouRecommend(String body) {
   }
   if (raw is! Map) return RecommendFeed.failed(AccountPlatform.kugou, '返回不是对象');
   final data = raw['data'];
-  if (data is! Map)
+  if (data is! Map) {
     return RecommendFeed.failed(AccountPlatform.kugou, '没有 data 字段');
+  }
   final list = data['info'];
-  if (list is! List)
+  if (list is! List) {
     return RecommendFeed.failed(AccountPlatform.kugou, '没有 info 字段');
+  }
 
   final cards = <RecommendCard>[];
   for (final e in list) {
@@ -342,8 +347,9 @@ RecommendFeed parseKugouDaily(String body) {
     return RecommendFeed.failed(AccountPlatform.kugou, '没有 data 字段（$msg）');
   }
   final list = data['song_list'];
-  if (list is! List)
+  if (list is! List) {
     return RecommendFeed.failed(AccountPlatform.kugou, '没有 song_list 字段');
+  }
 
   final plainCover = data['cover_img_url'] is String
       ? data['cover_img_url'] as String
@@ -368,8 +374,9 @@ RecommendFeed parseKugouDaily(String body) {
       ),
     );
   }
-  if (cards.isEmpty)
+  if (cards.isEmpty) {
     return RecommendFeed.failed(AccountPlatform.kugou, '每日推荐为空');
+  }
   final size = data['song_list_size'] is int
       ? data['song_list_size'] as int
       : cards.length;
@@ -387,8 +394,9 @@ Future<RecommendFeed> fetchKugouDaily({
   int limit = 10,
 }) async {
   final auth = parseKugouCookie(cookie);
-  if (auth == null)
+  if (auth == null) {
     return RecommendFeed.failed(AccountPlatform.kugou, '没有登录态，拉不到每日推荐');
+  }
   try {
     final feed = parseKugouDaily(await fetch(auth.token, auth.userid));
     if (feed.cards.length <= limit) return feed;

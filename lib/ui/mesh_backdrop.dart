@@ -673,6 +673,7 @@ class _MeshPainter extends CustomPainter {
   final ui.FragmentProgram? program;
 
   ui.FragmentShader? _shader;
+  final Paint _shaderPaint = Paint();
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -680,7 +681,7 @@ class _MeshPainter extends CustomPainter {
 
     final shader = _shaderFor(size);
     if (shader != null) {
-      canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
+      canvas.drawRect(Offset.zero & size, _shaderPaint..shader = shader);
       return;
     }
     AmbientSoftPainter(
@@ -730,6 +731,24 @@ class AmbientSoftPainter {
   final double time;
   final double brightness;
 
+  // 复用 Paint 实例：降级路径每帧要画 1 底 + 6 光斑 + 1 暗角，原来每帧新建
+  // 8+ 个 Paint 对象；这些字段常量部分不变，逐帧只改 shader/color。
+  static final Paint _basePaint = Paint();
+  static final Paint _blobPaint = Paint();
+  static final Paint _vignettePaint = Paint()
+    ..shader = ui.Gradient.radial(
+      const Offset(0.5, 0.5),
+      0.82,
+      const <Color>[
+        Color(0x00000000),
+        Color(0x14000000),
+        Color(0x38000000),
+        Color(0x5C000000),
+        Color(0x6E000000),
+      ],
+      const <double>[0.36, 0.53, 0.70, 0.86, 1.0],
+    );
+
   /// 光斑各自的锚点（相对画布 0..1）。
   static const List<List<double>> anchors = <List<double>>[
     <double>[0.22, 0.24],
@@ -744,7 +763,7 @@ class AmbientSoftPainter {
     if (size.isEmpty) return;
     final rect = Offset.zero & size;
     final base = brightness.clamp(0.0, 2.0);
-    canvas.drawRect(rect, Paint()..color = _scale(const Color(0xFF0B0D12), base));
+    canvas.drawRect(rect, _basePaint..color = _scale(const Color(0xFF0B0D12), base));
 
     if (colors.isEmpty) return;
     final short = size.shortestSide;
@@ -772,28 +791,13 @@ class AmbientSoftPainter {
         ],
         const <double>[0.0, 0.55, 1.0],
       );
-      canvas.drawRect(rect, Paint()..shader = shader);
+      canvas.drawRect(rect, _blobPaint..shader = shader);
     }
 
     // 柔和暗角：与 shader 内那条同配方，保证两条路径的观感一致。
     canvas.save();
     canvas.scale(size.width, size.height);
-    final vignette = ui.Gradient.radial(
-      const Offset(0.5, 0.5),
-      0.82,
-      const <Color>[
-        Color(0x00000000),
-        Color(0x14000000),
-        Color(0x38000000),
-        Color(0x5C000000),
-        Color(0x6E000000),
-      ],
-      const <double>[0.36, 0.53, 0.70, 0.86, 1.0],
-    );
-    canvas.drawRect(
-      const Rect.fromLTWH(0, 0, 1, 1),
-      Paint()..shader = vignette,
-    );
+    canvas.drawRect(const Rect.fromLTWH(0, 0, 1, 1), _vignettePaint);
     canvas.restore();
   }
 

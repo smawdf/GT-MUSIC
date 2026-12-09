@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'ios/app_icons.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../core/dock_compact.dart';
@@ -432,7 +433,7 @@ class _MorphFade extends StatelessWidget {
 /// 一个 [navGlassShell]。左侧选中圆恒定 [kDockCompactDiameter]（只做透明度
 /// 与绽放缩放）；右侧搜索圆按 [diameter] 从 60 收到 50（P1-5，展开与紧凑
 /// 共用同一枚，不参与 bar 的 scaleX 形变）。
-class _CompactGlassCircle extends StatelessWidget {
+class _CompactGlassCircle extends StatefulWidget {
   const _CompactGlassCircle({
     super.key,
     required this.dark,
@@ -474,32 +475,63 @@ class _CompactGlassCircle extends StatelessWidget {
   final Key? buttonKey;
 
   @override
+  State<_CompactGlassCircle> createState() => _CompactGlassCircleState();
+}
+
+class _CompactGlassCircleState extends State<_CompactGlassCircle> {
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed == value || !mounted) return;
+    setState(() => _pressed = value);
+  }
+
+  void _handleTap() {
+    if (widget.onTap == null) return;
+    HapticFeedback.selectionClick();
+    widget.onTap!();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final reduced = Motion.reduced(context);
+    final pressScale = _pressed && !reduced ? 0.94 : 1.0;
     return Opacity(
-      opacity: visible.clamp(0.0, 1.0),
+      opacity: widget.visible.clamp(0.0, 1.0),
       child: Transform.scale(
-        scale: scale,
+        scale: widget.scale,
         child: IgnorePointer(
-          ignoring: visible < 0.5,
+          ignoring: widget.visible < 0.5,
           child: Semantics(
             button: true,
-            label: semantic,
+            label: widget.semantic,
             child: GestureDetector(
-              key: buttonKey,
+              key: widget.buttonKey,
               behavior: HitTestBehavior.opaque,
-              onTap: onTap,
-              child: navGlassShell(
-                dark: dark,
-                settings: settings,
-                radius: BorderRadius.circular(diameter / 2),
-                width: diameter,
-                height: diameter,
-                quality: quality,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: <Widget>[
-                    Icon(icon, size: MeiloSkin.dockIcon, color: color),
-                  ],
+              onTapDown: (_) => _setPressed(true),
+              onTapUp: (_) => _setPressed(false),
+              onTapCancel: () => _setPressed(false),
+              onTap: _handleTap,
+              child: AnimatedScale(
+                scale: pressScale,
+                duration: reduced
+                    ? Duration.zero
+                    : const Duration(milliseconds: 120),
+                curve: Curves.easeOutCubic,
+                child: navGlassShell(
+                  dark: widget.dark,
+                  settings: widget.settings,
+                  radius: BorderRadius.circular(widget.diameter / 2),
+                  width: widget.diameter,
+                  height: widget.diameter,
+                  quality: widget.quality,
+                  press: _pressed ? 1.0 : 0.0,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: <Widget>[
+                      Icon(widget.icon, size: MeiloSkin.dockIcon, color: widget.color),
+                    ],
+                  ),
                 ),
               ),
             ),

@@ -249,6 +249,14 @@ class ListeningStatsStore {
   Future<SharedPreferences> get _prefs async =>
       _preferences ?? await SharedPreferences.getInstance();
 
+  // recordPlay 每次都全量 jsonDecode/jsonEncode 最多 1000 条，切一次歌就要做
+  // 近 2000 次序列化。这里只缓存最近一次读到的字符串行与事件对象；写入时
+  // 仅追加/裁掉这一条的新 JSON。SharedPreferences 在测试里会被
+  // setMockInitialValues 整体替换，用 identical 比较即可自动失效缓存。
+  static SharedPreferences? _cachedPrefs;
+  static List<String>? _cachedRows;
+  static List<ListeningEvent>? _cachedEvents;
+
   /// 读全量事件。
   ///
   /// 刻意**不**排在 [_writeChain] 后面：调用方要「先 flush 再读」时是自己
@@ -258,18 +266,30 @@ class ListeningStatsStore {
   Future<List<ListeningEvent>> load() => _read();
 
   /// 不排队的读本体：写链内部也用它（否则自己等自己会死锁）。
-  Future<List<ListeningEvent>> _read() async {
+  Future<List<ListeningEvent>> _read([SharedPreferences? prefs]) async {
     try {
-      final prefs = await _prefs;
-      final rows = prefs.getStringList(prefsKey) ?? const <String>[];
+      prefs ??= await _prefs;
+      // setMockInitialValues / resetStatic 会换掉 SharedPreferences 实例；
+      // identical 不成立就丢弃旧缓存，避免读回上一个测试的账本。
+      if (identical(prefs, _cachedPrefs) &&
+          _cachedRows != null &&
+          _cachedEvents != null) {
+        return _cachedEvents!;
+      }
+      final rows = List<String>.of(
+        prefs.getStringList(prefsKey) ?? const <String>[],
+      );
       final events = <ListeningEvent>[];
       for (final row in rows) {
         try {
           events.add(ListeningEvent.fromJson(jsonDecode(row)));
         } catch (_) {
-          // 坏一条丢一条，不让整本账本失效。
+          // 坏一条丢一条，不让整本账本失效；写回时也不保留坏行。
         }
       }
+      _cachedPrefs = prefs;
+      _cachedRows = rows;
+      _cachedEvents = events;
       return events;
     } catch (_) {
       return const <ListeningEvent>[];
@@ -287,25 +307,27 @@ class ListeningStatsStore {
   }) => _serialized(() async {
     if (seconds < minRecordSeconds && !force) return;
     try {
-      final events = await _read();
-      events.add(
-        ListeningEvent(
-          bookId: bookId,
-          title: title,
-          artist: artist,
-          cover: cover,
-          seconds: seconds < 0 ? 0 : seconds,
-          atMs: atMs ?? DateTime.now().millisecondsSinceEpoch,
-        ),
-      );
-      if (events.length > maxEvents) {
-        events.removeRange(0, events.length - maxEvents);
-      }
       final prefs = await _prefs;
-      final saved = await prefs.setStringList(
-        prefsKey,
-        events.map((e) => jsonEncode(e.toJson())).toList(growable: false),
+      // 缓存命中时不再全量解码/编码历史，只追加这一条的新 JSON。
+      await _read(prefs);
+      final event = ListeningEvent(
+        bookId: bookId,
+        title: title,
+        artist: artist,
+        cover: cover,
+        seconds: seconds < 0 ? 0 : seconds,
+        atMs: atMs ?? DateTime.now().millisecondsSinceEpoch,
       );
+      final events = _cachedEvents!;
+      final rows = _cachedRows!;
+      events.add(event);
+      rows.add(jsonEncode(event.toJson()));
+      if (events.length > maxEvents) {
+        final drop = events.length - maxEvents;
+        events.removeRange(0, drop);
+        rows.removeRange(0, drop);
+      }
+      final saved = await prefs.setStringList(prefsKey, rows);
       if (saved) revision.value++;
     } catch (_) {
       // 统计写盘失败：播放继续，绝不往上抛。
@@ -316,6 +338,14 @@ class ListeningStatsStore {
     try {
       final prefs = await _prefs;
       await prefs.remove(prefsKey);
+      if (identical(prefs, _cachedPrefs)) {
+        _cachedRows = <String>[];
+        _cachedEvents = <ListeningEvent>[];
+      } else {
+        _cachedPrefs = null;
+        _cachedRows = null;
+        _cachedEvents = null;
+      }
       // 本来就没有这个键也算「现在是空的」：回忆页照样该重画一次。
       revision.value++;
     } catch (_) {}

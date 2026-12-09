@@ -142,7 +142,12 @@ void main() {
     ]);
   });
 
-  test('平台根本没有这一档就跳过，不白花一次请求', () async {
+  test('酷我/咪咕现在七档齐全：母带真去问，失败才按档位链降下来', () async {
+    // 能力面已与界面选择面对齐：酷我 ZPLY/ZPGA501、咪咕 ZPLY/Z3D 都能要到
+    // 母带与全景声。supports() 是能力面的判据，换源循环据此决定是否发请求。
+    expect(MusicQuality.supports(MusicPlatform.kuwo, MusicQuality.master), isTrue);
+    expect(MusicQuality.supports(MusicPlatform.migu, MusicQuality.atmos), isTrue);
+
     const high = CrossSourceRequest(
       title: '七里香',
       artist: '周杰伦',
@@ -150,23 +155,41 @@ void main() {
       wanted: MusicQuality.master,
       seconds: 299,
     );
-    final resolver = CrossSourceResolver(
+
+    // 先看正常路径：酷我这一档拿得到，就不该再降档、也不该去问咪咕。
+    final ok = CrossSourceResolver(
       router: routerFor(),
       search: searcher(<MusicSong>[
-        // 酷我 / 咪咕 都没有母带，也没有全景声（见 MusicQuality.capabilities）。
         songOf(MusicPlatform.kuwo, '七里香', rid: 'kw:186016'),
         songOf(MusicPlatform.migu, '七里香', rid: 'mg:186016'),
       ]),
     );
-
-    final hit = await resolver.resolve(high);
-
-    // 母带这一档酷我/咪咕都没有 → 一次 master 都不该发；降一档到它们真有的
-    // Hi-Res，落在酷我。
-    expect(calls.where((c) => c.contains('master')), isEmpty);
+    final hit = await ok.resolve(high);
     expect(hit.platform, MusicPlatform.kuwo);
-    expect(hit.tier, MusicQuality.hires);
+    expect(hit.tier, MusicQuality.master);
     expect(calls.where((c) => c.startsWith('fake-')).toList(), <String>[
+      'fake-kw|kw:186016|master',
+    ]);
+
+    // 再看失败路径：把酷我/咪咕的 master 和全景声都弄挂，按 ladderFor 的
+    // 档位顺序（master → hires，全景声不顶母带）先问完两家再降到 hires。
+    calls.clear();
+    broken.addAll(<String>[
+      'kw|master', 'mg|master', 'kw|atmos', 'mg|atmos',
+    ]);
+    final degraded = CrossSourceResolver(
+      router: routerFor(),
+      search: searcher(<MusicSong>[
+        songOf(MusicPlatform.kuwo, '七里香', rid: 'kw:186016'),
+        songOf(MusicPlatform.migu, '七里香', rid: 'mg:186016'),
+      ]),
+    );
+    final fallbackHit = await degraded.resolve(high);
+    expect(fallbackHit.platform, MusicPlatform.kuwo);
+    expect(fallbackHit.tier, MusicQuality.hires);
+    expect(calls.where((c) => c.startsWith('fake-')).toList(), <String>[
+      'fake-kw|kw:186016|master',
+      'fake-mg|mg:186016|master',
       'fake-kw|kw:186016|hires',
     ]);
   });

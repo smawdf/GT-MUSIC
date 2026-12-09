@@ -464,11 +464,8 @@ void main() {
       await tester.tap(find.text('打开外观'));
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.text('轻盈省电'));
       await tester.pumpAndSettle();
       // 连续点两个风格方案后立即退页。
-      await tester.tap(find.text('轻盈省电'));
-      await tester.tap(find.text('立体玻璃'));
       Navigator.of(tester.element(find.byType(AppearancePage))).pop();
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 3));
@@ -701,8 +698,8 @@ void main() {
     });
   });
 
-  group('6b. 音源与媒体库四组分离', () {
-    testWidgets('音乐音源 / 听书源 / 自建媒体库 / 可用性检测各自成组', (tester) async {
+  group('6b. 音源管理只保留音乐音源', () {
+    testWidgets('只有音乐音源一组，不再有听书源/自建库/可用性检测', (tester) async {
       final state = AppState();
       final player = PlayerService(state);
 
@@ -720,34 +717,28 @@ void main() {
       );
       await tester.pumpAndSettle();
       await tester.dragUntilVisible(
-        find.text('音源与媒体库').last,
+        find.text('音源管理').last,
         find.byType(CustomScrollView),
         const Offset(0, -160),
       );
-      await tester.tap(find.text('音源与媒体库').last);
+      await tester.tap(find.text('音源管理').last);
       await tester.pumpAndSettle();
 
-      for (final section in <String>[
-        '音乐音源',
-        '听书源',
-        '自建媒体库',
-        '可用性检测',
-      ]) {
-        expect(find.text(section), findsOneWidget, reason: section);
-      }
+      // 音源管理页只保留「音乐音源」一组，听书源/自建库/可用性检测均已移除。
+      expect(find.text('音乐音源'), findsOneWidget);
+      expect(find.text('听书源'), findsNothing);
+      expect(find.text('自建媒体库'), findsNothing);
+      expect(find.text('可用性检测'), findsNothing);
       expect(find.text('扩展音源'), findsOneWidget);
       expect(find.text('智能换源'), findsOneWidget);
       expect(find.text('音源优先级'), findsOneWidget);
-      expect(find.text('听书播放线路'), findsOneWidget);
-      expect(find.text('音源检测'), findsOneWidget);
+      expect(find.text('听书播放线路'), findsNothing);
+      expect(find.text('音源检测'), findsNothing);
       expect(
         find.text('歌曲播不了时自动切换其他音源或平台'),
         findsOneWidget,
       );
-      expect(
-        find.text('检测音乐音源与听书源是否可用'),
-        findsOneWidget,
-      );
+      expect(find.text('检测音乐音源与听书源是否可用'), findsNothing);
     });
   });
 

@@ -17,20 +17,32 @@ import android.media.AudioManager
 import android.view.KeyEvent
 import android.widget.RemoteViews
 import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class MusicAppWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
-        val saved = prefs(context)
-        updateAll(
-            context,
-            saved.getString(KEY_TITLE, "") ?: "",
-            saved.getString(KEY_ARTIST, "") ?: "",
-            saved.getBoolean(KEY_PLAYING, false),
-            saved.getInt(KEY_ACCENT, DEFAULT_ACCENT),
-            saved.getString(KEY_COVER, "") ?: "",
-            saved.getBoolean(KEY_HAS_TRACK, false),
-        )
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        updateExecutor.execute {
+            try {
+                val saved = prefs(appContext)
+                updateAll(
+                    appContext,
+                    saved.getString(KEY_TITLE, "") ?: "",
+                    saved.getString(KEY_ARTIST, "") ?: "",
+                    saved.getBoolean(KEY_PLAYING, false),
+                    saved.getInt(KEY_ACCENT, DEFAULT_ACCENT),
+                    saved.getString(KEY_COVER, "") ?: "",
+                    saved.getBoolean(KEY_HAS_TRACK, false),
+                )
+            } catch (t: Throwable) {
+                // 刷新失败只是桌面还停在上一帧，不影响播放器。
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -73,6 +85,13 @@ class MusicAppWidgetProvider : AppWidgetProvider() {
         /// Flutter 侧还活着时由 MainActivity 注入；界面销毁后清空。
         @Volatile
         var actionListener: ((String) -> Unit)? = null
+
+        // 封面解码 + AppWidgetManager IPC 全部走单条 daemon 线程，桌面刷新
+        // 再重也不占主线程；onUpdate 用 goAsync 把 PendingIntent 的生命周期
+        // 交给这条线程，结束（无论成败）必须 finish。
+        private val updateExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "gt-widget-update").apply { isDaemon = true }
+        }
 
         private fun prefs(context: Context) =
             context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

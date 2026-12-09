@@ -102,19 +102,16 @@ enum MusicQuality {
   /// 与 [byPlatform] 分工：[byPlatform] 是**界面选择面**（七档全摆，人人可选）；这张
   /// 是**链路能力面**，决定「该不该向一个平台要某一档」，不向它索要拿不到的档。
   ///
-  /// 取值来自两份主力社区音源 ikun音源 v26 / 聆澜音源 v8.7.0 的 `MUSIC_QUALITY`
-  /// 声明取并集，再按 preload 白名单（`assets/lx/lx-preload.js` 的 SUPPORT_QUALITYS）
-  /// 收敛：
-  ///   · 网易云 / QQ / 酷狗：两个脚本都声明齐七档（QQ 多出的 atmos_plus 不在七档闭集，丢弃）；
-  ///   · 酷我：两个脚本都只到 Hi-Res，无全景声、无母带；
-  ///   · 咪咕：只有聆澜声明；已在 preload 白名单放开 24Bit —— 128k/320k/无损/24Bit/Hi-Res。
+  /// 每个平台按真实链路能力声明可请求的档位（低 → 高）。LX 脚本仍会在自己的
+  /// `cap.qualitys` 里逐脚本再过滤一遍，内置链路也能用更窄的 `capability` 收窄。
   static const Map<MusicPlatform, List<MusicQuality>> capabilities =
       <MusicPlatform, List<MusicQuality>>{
         MusicPlatform.netease: appTiers,
         MusicPlatform.qq: appTiers,
         MusicPlatform.kugou: appTiers,
-        MusicPlatform.kuwo: <MusicQuality>[k128, k320, flac, flac24bit, hires],
-        MusicPlatform.migu: <MusicQuality>[k128, k320, flac, flac24bit, hires],
+        // 酷我 ZPGA501 / ZPLY、咪咕 Z3D / ZPLY 都能要到全景声与母带。
+        MusicPlatform.kuwo: appTiers,
+        MusicPlatform.migu: appTiers,
       };
 
   /// 音质表从上到下的排列：**招牌顺序**，不是 [rank] 的高低顺序。
@@ -137,7 +134,7 @@ enum MusicQuality {
   static List<MusicQuality> tiersOf(MusicPlatform platform) =>
       byPlatform[platform] ?? const <MusicQuality>[k128, k320, flac];
 
-  /// 这个平台给不给这一档（落盘值校验要用：`qq:hires` 是坏数据）。
+  /// 这个平台给不给这一档（落盘值校验用，例如校验已保存的档位是否仍合法）。
   static bool supports(MusicPlatform platform, MusicQuality q) =>
       capabilities[platform]?.contains(q) ?? false;
 
@@ -185,8 +182,7 @@ enum MusicQuality {
 ///
 /// 默认档按「代价 / 收益」挑，不按「哪个最响」挑：
 /// - 网易云：ikun 换链原生收 `quality`，默认无损；
-/// - QQ：官方直连匿名只到免费歌的 128K（320K/无损要会员），默认 128K；登录
-///   以后想听更高档，在设置里自己选 —— 选了就按选的试，拿不到再退回来；
+/// - QQ：默认无损（flac），拿不到再按降级链退回较低档；
 /// - 酷狗：四档都能拿，但 Hi-Res 一首歌 58MB、无损 32MB，默认 320k；要更高
 ///   自己在设置里选，选了就按选的来。
 ///

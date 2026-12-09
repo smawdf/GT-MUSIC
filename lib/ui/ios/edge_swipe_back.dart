@@ -121,6 +121,9 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
   /// 是否有一段弹簧收尾动画在跑。落定时按 [_settleTarget] 对齐并提交。
   bool _settling = false;
 
+  /// 本轮拖动是否已越过提交阈值（物理「卡位」），只响一次。
+  bool _crossedCommit = false;
+
   @override
   void initState() {
     super.initState();
@@ -169,6 +172,7 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
   void _stopSettle() {
     if (_controller.isAnimating) _controller.stop();
     _settling = false;
+    _crossedCommit = false;
   }
 
   void _setProgress(double progress) {
@@ -187,6 +191,14 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
     final dx = details.primaryDelta ?? 0;
     final next = ((_progress * width + dx).clamp(0.0, width)) / width;
     _setProgress(next.clamp(0.0, 1.0));
+    // 越过「松手就返回」的物理卡位时给一次选择反馈；回退 5% 后可再触发。
+    if (!_crossedCommit && next >= kEdgeSwipeDismissFraction) {
+      _crossedCommit = true;
+      HapticFeedback.selectionClick();
+    } else if (_crossedCommit &&
+        next < kEdgeSwipeDismissFraction - 0.05) {
+      _crossedCommit = false;
+    }
   }
 
   void _finish(double velocityPxPerSec) {

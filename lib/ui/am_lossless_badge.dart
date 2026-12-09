@@ -81,8 +81,8 @@ class _AppleLosslessWavePainter extends CustomPainter {
     if (span <= 0) return;
 
     // 主波从下往上穿过中线，次波相位差半周（从上往下），幅度略小。
-    double mainY(double t) => mid - 0.30 * h * math.sin(2 * math.pi * t);
-    double secondaryY(double t) => mid + 0.26 * h * math.sin(2 * math.pi * t);
+    double mainY(double t) => mid - 0.34 * h * math.sin(2 * math.pi * t);
+    double secondaryY(double t) => mid + 0.30 * h * math.sin(2 * math.pi * t);
 
     // 端点向垂直中线收束：开口幅度 = 0，中段保持满幅。
     double taper(double t) {
@@ -113,15 +113,15 @@ class _AppleLosslessWavePainter extends CustomPainter {
       ..isAntiAlias = true
       ..style = PaintingStyle.stroke
       ..color = color
-      ..strokeWidth = 1.35
+      ..strokeWidth = 1.25
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
 
     final secondary = Paint()
       ..isAntiAlias = true
       ..style = PaintingStyle.stroke
-      ..color = color.withValues(alpha: color.a * 0.62)
-      ..strokeWidth = 1.15
+      ..color = color.withValues(alpha: color.a * 0.78)
+      ..strokeWidth = 1.05
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
 

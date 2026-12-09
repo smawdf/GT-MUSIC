@@ -64,8 +64,8 @@ void main() {
     );
 
     // 「外观与主题」现在直达 AppearancePage（独立 Navigator 路由），不再经过
-    // IosSubpageStack 二级目录页；改用「音源与媒体库」测栈的第二层画布。
-    await tester.tap(find.text('音源与媒体库'));
+    // IosSubpageStack 二级目录页；改用「音源管理」测栈的第二层画布。
+    await tester.tap(find.text('音源管理'));
     await tester.pumpAndSettle();
 
     final canvas = find.byKey(
@@ -93,11 +93,11 @@ void main() {
       );
     }
 
-    // 三级页同样带背板：从当前「音源与媒体库」页进入「听书源」深层页。
-    await tester.tap(find.text('听书播放线路'));
+    // 第三层只保留音乐扩展音源相关页面（音源优先级）。
+    await tester.tap(find.text('音源优先级'));
     await tester.pumpAndSettle();
     final deepCanvas = find.byKey(
-      const ValueKey<String>('ios-subpage-canvas-settings-deep-src'),
+      const ValueKey<String>('ios-subpage-canvas-settings-deep-prio'),
       skipOffstage: false,
     );
     expect(deepCanvas, findsOneWidget);

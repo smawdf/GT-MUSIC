@@ -98,11 +98,52 @@ class Preloader {
   Future<void> runTargets(List<PreloadTarget> targets) async {
     final gen = ++_gen;
     if (targets.isEmpty) return;
+    // 串行下载前，先把「尚未缓存且没有外带直链」的前两首并发解析出来。
+    // 这一步只暖 SmartMusicResolver / SourceRouter 的共享结果缓存，不碰文件：
+    // 即使下载还没结束、或者用户切歌打断了本轮，下一首的解析也已经提前完成。
+    final preResolved = <String, Resolved?>{};
+    final warming = <String>{};
+    final warm = <Future<void>>[];
+    for (final t in targets) {
+      if (preResolved.length >= 2) {
+        break;
+      }
+      final rid = t.episode.rid;
+      if (t.resolved != null ||
+          preResolved.containsKey(rid) ||
+          warming.contains(rid)) {
+        continue;
+      }
+      if (await AudioCache.ready(t.bookId, rid) != null) {
+        continue;
+      }
+      if (gen != _gen) return;
+      preResolved[rid] = null; // 占住名额，解析结果稍后覆盖。
+      warming.add(rid);
+      final targetResolver = _resolveTarget;
+      final Future<Resolved> future = targetResolver != null
+          ? targetResolver(t.bookId, t.episode, () => gen != _gen)
+          : _resolve(rid);
+      warm.add(future.then((value) {
+        if (gen == _gen) preResolved[rid] = value;
+      }).catchError((_) {
+        // 单条解析失败静默：下载阶段会按需重解析。
+        if (gen == _gen) warming.remove(rid);
+      }));
+    }
+    await Future.wait(warm, eagerError: false);
+    if (gen != _gen) return;
+
     for (final t in targets) {
       if (gen != _gen) return;
       if (await AudioCache.ready(t.bookId, t.episode.rid) != null) continue;
       if (gen != _gen) return;
-      await _download(t.bookId, t.episode, gen, preResolved: t.resolved);
+      await _download(
+        t.bookId,
+        t.episode,
+        gen,
+        preResolved: t.resolved ?? preResolved[t.episode.rid],
+      );
     }
     if (gen != _gen) return;
     await AudioCache.trim();

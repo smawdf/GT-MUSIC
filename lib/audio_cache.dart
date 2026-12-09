@@ -29,6 +29,19 @@ class AudioCache {
 
   static Directory? _dir;
 
+  /// trim() 的最近一次全量扫描结果与预算快照。写入口都同步维护，
+  /// 明显没超预算时就不必每集都全目录 list + stat。
+  static int? _cachedTotalBytes;
+  static int? _trimmedBudget;
+  static DateTime? _lastTrimAt;
+  static const Duration _trimScanInterval = Duration(seconds: 30);
+
+  static void _invalidateTrimScan() {
+    _cachedTotalBytes = null;
+    _trimmedBudget = null;
+    _lastTrimAt = null;
+  }
+
   /// 当前正在播放的缓存文件。trim() 不允许淘汰它 —— 正在播的文件被删掉，
   /// just_audio 的句柄会断在半路，用户听到的是「放着放着突然没声」。
   static String? _protectedPath;
@@ -46,6 +59,7 @@ class AudioCache {
   static void useDirectory(Directory? dir) {
     _dirOverride = dir;
     _dir = null;
+    _invalidateTrimScan();
   }
 
   static Directory? _dirOverride;
@@ -137,6 +151,9 @@ class AudioCache {
       if (await file.length() < minBytes) return;
       final marker = await _markerFor(file);
       await marker.writeAsString('ok', flush: true);
+      if (_cachedTotalBytes != null) {
+        _cachedTotalBytes = _cachedTotalBytes! + await file.length();
+      }
     } catch (_) {
       // 标记写不进去只是下次多走一次网络，不该冒到播放链路上。
     }
@@ -158,6 +175,7 @@ class AudioCache {
         await part.delete();
       }
       if (await file.exists()) await file.delete();
+      _invalidateTrimScan();
     } catch (_) {
       // 删不掉也无所谓：下次命中前还有体积和标记两道判断。
     }
@@ -220,6 +238,7 @@ class AudioCache {
         if (!await audio.exists()) await file.delete();
       }
       await _sweepStaleParts(files);
+      _invalidateTrimScan();
     } catch (_) {
       // 清不掉就留着，下次超预算还会自动淘汰。
     }
@@ -244,6 +263,18 @@ class AudioCache {
   static Future<void> trim({int? budget}) async {
     final limit = budget ?? maxBudgetBytes;
     if (limit <= 0) return;
+    // 预算变严格 / 第一次 / 缓存已超预算：一律全量扫；否则短窗口内直接跳过
+    // 昂贵的目录遍历。注意 stale .part 的收走也放到真实扫描分支里，短窗口
+    // 跳过扫描不会漏掉它们（下一次真实扫描仍会收走）。
+    final now = DateTime.now();
+    final recent = _lastTrimAt;
+    if (_cachedTotalBytes != null &&
+        _trimmedBudget == limit &&
+        _cachedTotalBytes! <= limit &&
+        recent != null &&
+        now.difference(recent) < _trimScanInterval) {
+      return;
+    }
     try {
       final dir = await _directory();
       final all = <File>[];
@@ -265,6 +296,9 @@ class AudioCache {
         total += stat.size;
         entries.add((file: file, at: stat.modified, size: stat.size));
       }
+      _cachedTotalBytes = total;
+      _trimmedBudget = limit;
+      _lastTrimAt = DateTime.now();
       if (total <= limit) return;
 
       entries.sort((a, b) => a.at.compareTo(b.at));
@@ -273,6 +307,7 @@ class AudioCache {
         await drop(entry.file);
         total -= entry.size;
       }
+      _cachedTotalBytes = total;
     } catch (_) {
       // 清理失败只是占点空间，不影响播放。
     }

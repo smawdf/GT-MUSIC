@@ -284,6 +284,8 @@ final class LxSourceHub {
     this.mediaProbe,
     this.attemptTimeout = const Duration(seconds: 10),
     this.backgroundAttemptTimeout = const Duration(seconds: 18),
+    this.hedgeDelay = const Duration(milliseconds: 180),
+    this.maxRaceConcurrency = 3,
   }) : _scripts = List<LxScript>.of(scripts),
        _engineFactory = engineFactory ?? QuickJsLxEngine.create;
 
@@ -293,6 +295,13 @@ final class LxSourceHub {
 
   /// 后台息屏冷握手/代理往返更慢：调用方把这条预算传给 [askScript] 的 timeout。
   final Duration backgroundAttemptTimeout;
+
+  /// 对冲延迟：首个尝试在此时长内没完成才启动下一个脚本。
+  /// 脚本在微任务里秒回时后一个根本不会被调用（保留单测调用次数契约）。
+  final Duration hedgeDelay;
+
+  /// 同一档位最多同时跑几条脚本（含首个立即启动的）。
+  final int maxRaceConcurrency;
 
   final LxEngineFactory _engineFactory;
 
@@ -328,6 +337,14 @@ final class LxSourceHub {
   /// 脚本 id → 最近一次「测试音源」的完整结论（含回包体积/容器/档位不符）。
   /// 播放路径上的真失败不写这里 —— 这里是「试过一首歌」的证据，不是统计。
   final Map<String, LxScriptTest> _health = <String, LxScriptTest>{};
+
+  /// `(scriptId, lxSource)` → 成功 RTT 的 EWMA（毫秒）与连续失败次数。
+  /// 只影响排序，不改变用户显式顺序的稳定性：没见过的脚本一律保持原序。
+  final Map<String, double> _ewmaMs = <String, double>{};
+  final Map<String, int> _failStreak = <String, int>{};
+
+  static String _perfKey(String scriptId, String lxSource) =>
+      '$scriptId\u0000$lxSource';
 
   bool _disposed = false;
 
@@ -577,6 +594,14 @@ final class LxSourceHub {
       if (after[entry.key] != null && after[entry.key] == entry.value) continue;
       _drop(entry.key);
     }
+    // 自适应排序的权重只属于仍保留且 raw 未变的脚本。被移除或内容换过的
+    // 脚本，它的历史延迟/失败数据不再代表新代码，连同旧沙箱一起丢弃。
+    for (final key in {..._ewmaMs.keys, ..._failStreak.keys}) {
+      final id = key.split('\u0000').first;
+      if (after[id] == before[id]) continue; // id 和 raw 都没变 → 保留学到的权重
+      _ewmaMs.remove(key);
+      _failStreak.remove(key);
+    }
     // 关掉的脚本同样释放沙箱，没理由留着 QuickJS 堆直到 App 退出。
     // 但用户频繁关/开同一条脚本时会反复冷启（原测试契约是「只改开关不重开」），
     // 所以只释放「被移出列表」的；禁用状态由 _enabled 过滤，不占播放路径。
@@ -665,6 +690,52 @@ final class LxSourceHub {
     return false;
   }
 
+  /// 按历史表现给脚本排序（稳定的：同分项保持输入原序）。
+  ///
+  /// 顺序规则：
+  ///   1. 不在 `_badUntil` 冷却里的优先；
+  ///   2. 连续失败次数少的优先；
+  ///   3. 同一 lxSource 上次给出直链的优先；
+  ///   4. 有 EWMA 的按快到慢排；
+  ///   5. 都没见过的保持原序 —— 单测里脚本调用顺序 100% 可预测。
+  List<T> rankForSource<T>(
+    String lxSource,
+    Iterable<T> items,
+    String Function(T) idOf,
+  ) {
+    final now = DateTime.now();
+    final goodId = _lastGood[lxSource];
+    final ordered = items.toList();
+    // List.sort 在 Dart 里稳定（TimSort），同分项自然保留用户原序。
+    final score = <T, (int, int, int, double, int)>{};
+    var index = 0;
+    for (final item in items) {
+      final id = idOf(item);
+      final until = _badUntil[id];
+      score[item] = (
+        until != null && until.isAfter(now) ? 1 : 0,
+        _failStreak[_perfKey(id, lxSource)] ?? 0,
+        id == goodId ? 0 : 1,
+        _ewmaMs[_perfKey(id, lxSource)] ?? 0,
+        index++,
+      );
+    }
+    ordered.sort((a, b) {
+      final x = score[a]!;
+      final y = score[b]!;
+      final c = x.$1.compareTo(y.$1);
+      if (c != 0) return c;
+      final f = x.$2.compareTo(y.$2);
+      if (f != 0) return f;
+      final g = x.$3.compareTo(y.$3);
+      if (g != 0) return g;
+      final e = x.$4.compareTo(y.$4);
+      if (e != 0) return e;
+      return x.$5.compareTo(y.$5);
+    });
+    return ordered;
+  }
+
   /// 取直链。[quality] 为 null = 按该平台最高档要（播放器不给档位时）。
   ///
   /// 退档顺序是「档位优先」：先问遍所有脚本要母带，全都不给才问 flac。
@@ -705,44 +776,117 @@ final class LxSourceHub {
             exact: exact && quality != null,
           );
     final errors = <String>[];
-    // 上次成功的脚本排第一，其余保持原顺序；同一平台连播时至少省掉一轮
-    // 前 N 条脚本的失败等待（第一首仍要按原顺序探）。
-    final enabled = _enabled;
-    final goodId = _lastGood[lxSource];
-    final ordered = <LxScript>[
-      ...enabled.where((s) => s.id == goodId),
-      ...enabled.where((s) => s.id != goodId),
-    ];
     for (final tier in tiers) {
-      for (final script in ordered) {
-        if (isCancelled?.call() ?? false) {
-          throw const SourceException('已取消', kind: SourceErrorKind.network);
+      final ordered = rankForSource(
+        lxSource,
+        _enabled.where((s) => _maybeSupports(s, lxSource, tier)),
+        (s) => s.id,
+      );
+      if (ordered.isEmpty) continue;
+
+      // 对冲竞速：脚本 0 立刻起；只有它超过 hedgeDelay 还没完成时才起脚本 1，
+      // 依此类推到 maxRaceConcurrency。任一条给出直链就取消所有定时器和未决尝试。
+      var next = 0;
+      var active = 0;
+      var done = false;
+      final hedgeTimers = <Timer>[];
+      final attempts = <Future<void>>[];
+      SourceLink? result;
+      final completer = Completer<void>();
+
+      void cancelTimers() {
+        for (final timer in hedgeTimers) {
+          timer.cancel();
         }
-        if (!_maybeSupports(script, lxSource, tier)) continue;
-        try {
-          final got = await _ask(
-            script,
-            lxSource: lxSource,
-            tier: tier,
-            info: info,
-          );
-          if (isCancelled?.call() ?? false) {
-            throw const SourceException('已取消', kind: SourceErrorKind.network);
-          }
-          _lastGood[lxSource] = script.id;
-          return SourceLink(
-            got.url,
-            quality: isBili
-                ? _servedBili(got.type, tier)
-                : _served(platform!, got.type, tier),
-          );
-        } on Object catch (error) {
-          if (isCancelled?.call() ?? false) {
-            throw const SourceException('已取消', kind: SourceErrorKind.network);
-          }
-          errors.add('${script.name}: $error');
-        }
+        hedgeTimers.clear();
       }
+
+      void Function()? launchRef;
+
+      void scheduleHedge() {
+        if (done || next >= ordered.length || active >= maxRaceConcurrency) {
+          return;
+        }
+        hedgeTimers.add(
+          Timer(hedgeDelay, () {
+            hedgeTimers.clear();
+            if (!done && active < maxRaceConcurrency && next < ordered.length) {
+              launchRef!();
+              scheduleHedge();
+            }
+          }),
+        );
+      }
+
+      void launch() {
+        if (done || next >= ordered.length || active >= maxRaceConcurrency) {
+          return;
+        }
+        final script = ordered[next++];
+        active++;
+        attempts.add(() async {
+          try {
+            final watch = Stopwatch()..start();
+            final got = await _ask(
+              script,
+              lxSource: lxSource,
+              tier: tier,
+              info: info,
+            );
+            watch.stop();
+            if (!done && !(isCancelled?.call() ?? false)) {
+              done = true;
+              cancelTimers();
+              final key = _perfKey(script.id, lxSource);
+              final ms = watch.elapsedMilliseconds.toDouble();
+              final prev = _ewmaMs[key];
+              _ewmaMs[key] = prev == null ? ms : prev * 0.8 + ms * 0.2;
+              _failStreak[key] = 0;
+              _lastGood[lxSource] = script.id;
+              result = SourceLink(
+                got.url,
+                quality: isBili
+                    ? _servedBili(got.type, tier)
+                    : _served(platform!, got.type, tier),
+              );
+            }
+          } on Object catch (error) {
+            final key = _perfKey(script.id, lxSource);
+            _failStreak[key] = (_failStreak[key] ?? 0) + 1;
+            if (!done) {
+              if (isCancelled?.call() ?? false) {
+                done = true;
+                cancelTimers();
+              } else {
+                errors.add('${script.name}: $error');
+              }
+            }
+          } finally {
+            active--;
+            if (!done) {
+              // 失败立即补位，不必等 hedgeDelay；成功已完成。
+              if (active < maxRaceConcurrency && next < ordered.length) {
+                launch();
+                scheduleHedge();
+              } else if (active == 0) {
+                done = true;
+              }
+            }
+            if (done && !completer.isCompleted) completer.complete();
+          }
+        }());
+      }
+      launchRef = launch;
+
+      launch(); // 脚本 0：立即、同步进入 _ask。
+      scheduleHedge(); // 只有它超过 hedgeDelay 仍没完成才起脚本 1。
+      // 首个脚本在微任务内成功时 Timer 从未被调度/触发，脚本 1 不会被调用。
+      await completer.future;
+      if (isCancelled?.call() ?? false) {
+        throw const SourceException('已取消', kind: SourceErrorKind.network);
+      }
+      final link = result;
+      if (link != null) return link;
     }
     throw SourceException(
       errors.isEmpty ? '没有启用的脚本支持 $lxSource' : 'LX 脚本都没给：${errors.join('；')}',
@@ -1207,6 +1351,53 @@ final class LxSourceHub {
   /// 立刻清掉，不必等 2 分钟。不改 _known / _lastGood，只是放行重试。
   void resetCooldowns() {
     _badUntil.clear();
+  }
+
+  /// 智能冷却救援：当支持 [lxSource] 的启用脚本**全部**在冷却里时，清空它们的
+  /// 冷却并放行一次重试；只要还有一条可用就保持原状（不冤枉已经冷却的坏脚本）。
+  bool ensureAnyAvailable(String lxSource) {
+    final candidates = <LxScript>[
+      for (final s in _enabled)
+        if (_known[s.id]?[lxSource]?.canMusicUrl == true) s,
+    ];
+    if (candidates.isEmpty) return false;
+    final now = DateTime.now();
+    var anyAvailable = false;
+    for (final s in candidates) {
+      final until = _badUntil[s.id];
+      if (until == null || !until.isAfter(now)) {
+        anyAvailable = true;
+        break;
+      }
+    }
+    if (anyAvailable) return false;
+    for (final s in candidates) {
+      _badUntil.remove(s.id);
+    }
+    return true;
+  }
+
+  /// 后台预热：并发（受限并发）给启用脚本建好沙箱，吞掉单条初始化失败。
+  /// 首次播放/后台故障切换不必再等 QuickJS 冷启。
+  Future<void> warmUpEnabled({int concurrency = 3}) async {
+    if (_disposed || concurrency < 1) return;
+    final pending = _enabled.where((s) => !_sandboxes.containsKey(s.id)).toList();
+    var next = 0;
+    Future<void> worker() async {
+      while (next < pending.length && !_disposed) {
+        final script = pending[next++];
+        try {
+          await _sandboxFor(script);
+        } on Object catch (_) {
+          // 单条初始化失败不影响其余脚本预热。
+        }
+      }
+    }
+
+    final workers = <Future<void>>[
+      for (var i = 0; i < concurrency && i < pending.length; i++) worker(),
+    ];
+    await Future.wait(workers);
   }
 
   void dispose() {

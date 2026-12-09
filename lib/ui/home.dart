@@ -2155,6 +2155,7 @@ class _SquareCard extends StatelessWidget {
       weight: FontWeight.w700,
       tracking: _track(context, 0.06),
       color: MeiloSkin.sub(isDark),
+      tabular: true,
     );
 
     return Semantics(
@@ -2618,10 +2619,11 @@ class _SongCard extends StatelessWidget {
     );
     final metricStyle = MeiloType.style(
       size: 11,
-      lineHeight: 16,
+      lineHeight: 13,
       weight: FontWeight.w700,
       tracking: _track(context, 0.06),
       color: MeiloSkin.sub(isDark),
+      tabular: true,
     );
 
     return Semantics(

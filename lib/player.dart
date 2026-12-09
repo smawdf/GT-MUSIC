@@ -17,6 +17,7 @@ import 'cover_cache.dart';
 import 'cross_source.dart';
 import 'listening_stats.dart';
 import 'local_music.dart';
+import 'lx_sandbox.dart';
 import 'lx_source.dart';
 import 'models.dart';
 import 'music_book.dart';
@@ -200,6 +201,7 @@ class PlayerService {
     findCandidates: _findSmartCandidates,
     canServe: (id, platform, tier) =>
         lxHub?.canScriptServe(id, platform, tier) ?? true,
+    enableResultCache: true,
   );
 
   /// 回前台自愈：后台装载失败时若用户本来就想放，记一笔；用户自己按暂停 / 主动
@@ -427,6 +429,9 @@ class PlayerService {
   Future<void> refreshNetworkTransport() async {
     _lastTransport = await networkBackend.current();
     _lastNetworkRefreshAt = DateTime.now();
+    // Wi-Fi/5G 切换或后台唤醒后，LX 脚本共享 HTTP 池里的旧 socket 可能已经
+    // 被链路层悄悄断掉；立刻清掉，下一次取链直接建新连接。
+    resetLxSharedHttpClient();
   }
 
   /// 预加载：把当前回之后的几回提前下成完整缓存（见 preload.dart）。
@@ -458,6 +463,7 @@ class PlayerService {
   /// 拿不到才降一档，重走全平台（见 cross_source.dart）。
   late final CrossSourceResolver crossSource = CrossSourceResolver(
     router: sources,
+    hedgeDelay: const Duration(milliseconds: 600),
   );
 
   /// 关掉就退回纯单平台行为（排障与测试用）。
@@ -1911,8 +1917,19 @@ class PlayerService {
     _attachAudioFx();
   }
 
+  bool _lxWarmUpStarted = false;
+
+  /// 首次播放时把启用脚本的 QuickJS 沙箱预热好，故障切换时不会再付冷启时间。
+  /// 单飞：失败也只尝试一次，后续脚本导入可按显式重试再唤醒。
+  void _warmUpLxSandboxesOnce() {
+    if (_lxWarmUpStarted || lxHub == null) return;
+    _lxWarmUpStarted = true;
+    unawaited(lxHub!.warmUpEnabled());
+  }
+
   /// 载入当前 [AppState.epIndex] 并（可选）自动播放。
   Future<void> load({bool autoplay = true}) async {
+    _warmUpLxSandboxesOnce();
     _failedWhileIntendingPlay = false;
     final gen = ++_gen;
     await _loadInternal(gen, autoplay: autoplay);
@@ -2589,14 +2606,20 @@ class PlayerService {
     if (!loaded && smartRequest != null) {
       smartTried = true;
       _smartGen = gen;
-      // 后台冷网络的瞬时抖动不该让上一首把唯一可用脚本冷却 2 分钟。
-      if (!appInForeground.value) lxHub?.resetCooldowns();
+      // 后台冷网络的瞬时抖动不该让唯一可用脚本冷却 2 分钟；但只要还有一条
+      // 可用脚本就别冤枉已经冷却的坏脚本，仅在「全军覆没」时放行一次重试。
+      if (!appInForeground.value) {
+        final platform = smartRequest.platform;
+        final lxSource =
+            platform == null ? null : LxSourceHub.lxCodeOf(platform);
+        if (lxSource != null) lxHub?.ensureAnyAvailable(lxSource);
+      }
       try {
         // 后台给智能换源 65s 总预算（前台维持 28s），配合更长的单脚本超时。
         final SmartMusicResolver resolver = appInForeground.value
             ? smartResolver
             : smartResolver.fork(budget: const Duration(seconds: 65));
-        final hit = await resolver.resolve(smartRequest);
+        SmartHit hit = await resolver.resolve(smartRequest);
         if (!_isCurrentLoad(gen)) return;
         state.logEvent(
           '智能换源：${hit.platform.label}/${hit.script.name} '
@@ -2605,33 +2628,60 @@ class PlayerService {
         for (final msg in hit.notifications(state.smartFailover)) {
           onToast?.call(msg);
         }
-        final spec = lxHub?.specForPlatform(hit.platform);
-        final resolved = Resolved(
-          hit.url,
-          spec ?? sources.specs.first,
-          0,
-          headers: spec?.headers ?? const <String, String>{},
-          quality: hit.actualTier,
-        );
         final artPath = await artFuture;
         if (!_isCurrentLoad(gen)) return;
         final artUri = artPath != null
             ? Uri.file(artPath)
             : (cover.isEmpty ? null : Uri.tryParse(cover));
-        loadedDuration = await _setRemoteSource(
-          resolved: resolved,
-          bookId: bookId,
-          episode: ep,
-          tag: mediaItem(artUri),
-          gen: gen,
-        );
+
+        // 坏缓存 / 预览直链不能只靠内置兜底：立刻失效这一 rid，命中缓存时
+        // 再新鲜解析一次，尽量在同一次装载里救回来。
+        Future<Duration?> setSource(SmartHit candidate) async {
+          final spec = lxHub?.specForPlatform(candidate.platform);
+          if (spec == null && sources.specs.isEmpty) return null;
+          final resolved = Resolved(
+            candidate.url,
+            spec ?? sources.specs.first,
+            0,
+            headers: spec?.headers ?? const <String, String>{},
+            quality: candidate.actualTier,
+          );
+          final duration = await _setRemoteSource(
+            resolved: resolved,
+            bookId: bookId,
+            episode: ep,
+            tag: mediaItem(artUri),
+            gen: gen,
+          );
+          if (!_isCurrentLoad(gen)) return duration;
+          activeResolved = resolved;
+          return duration;
+        }
+
+        bool isBad(SmartHit candidate, Duration? duration) =>
+            duration == null || _isPreview(ep, duration);
+        loadedDuration = await setSource(hit);
         if (!_isCurrentLoad(gen)) return;
-        activeResolved = resolved;
+        if (isBad(hit, loadedDuration)) {
+          final reused = hit.reusedCache;
+          smartResolver.invalidateHit(ep.rid);
+          if (reused) {
+            final fresh = await resolver.resolve(smartRequest);
+            if (!_isCurrentLoad(gen)) return;
+            hit = fresh;
+            loadedDuration = await setSource(fresh);
+            if (!_isCurrentLoad(gen)) return;
+            if (isBad(fresh, loadedDuration)) {
+              smartResolver.invalidateHit(ep.rid);
+            }
+          }
+        }
         if (loadedDuration != null && _isPreview(ep, loadedDuration)) {
           lastLoadError = SourceException(
             '${hit.script.name} 只返回 ${loadedDuration.inSeconds}s 提示音',
           );
         } else {
+          final spec = lxHub?.specForPlatform(hit.platform);
           if (spec != null) {
             sources.markAudioLoaded(
               spec.id,

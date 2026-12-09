@@ -345,7 +345,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 深层页（自建库）内部还有自己的滚动区，取最外层那个 —— 页面的
+      // 深层页（扩展音源）内部还有自己的滚动区，取最外层那个 —— 页面的
       // CustomScrollView 永远是第一个深度优先命中的 Scrollable。
       Finder scrollOf(String pageKey) => find
           .descendant(
@@ -367,7 +367,7 @@ void main() {
       expect(homeOffset, greaterThan(50));
 
       // 推入第一层：pump 一帧就能看到「新页从右侧进来、父页还在」。
-      await tester.tap(find.text('音源与媒体库').last);
+      await tester.tap(find.text('音源管理').last);
       await tester.pump();
       expect(scrollOf('sources'), findsOneWidget);
       expect(
@@ -385,12 +385,12 @@ void main() {
       );
 
       // 推入第二层（深层页）：三层同时在树上。
-      await tester.ensureVisible(find.text('连接自建库'));
+      await tester.ensureVisible(find.text('扩展音源'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('连接自建库'));
+      await tester.tap(find.text('扩展音源'));
       await tester.pumpAndSettle();
       expect(key.currentState!.hasDeepPage, isTrue);
-      expect(scrollOf('sub'), findsOneWidget);
+      expect(scrollOf('lx'), findsOneWidget);
       expect(scrollOf('sources'), findsOneWidget);
       expect(scrollOf('home'), findsOneWidget);
 
@@ -427,9 +427,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 四个音源子页现在都从「音源」二级页进：每一次开/退都要如实报给外壳，
+    // 音源子页现在都从「音源」二级页进：每一次开/退都要如实报给外壳，
     // 否则系统返回键会把用户直接带出设置。
-    final sourceRow = find.text('音源与媒体库').last;
+    final sourceRow = find.text('音源管理').last;
     await tester.ensureVisible(sourceRow);
     await tester.pumpAndSettle();
     await tester.tap(sourceRow);
@@ -437,8 +437,6 @@ void main() {
     expect(key.currentState!.hasDeepPage, isTrue);
 
     for (final pair in <(String, String)>[
-      ('连接自建库', '自建库'),
-      ('听书播放线路', '听书源'),
       ('扩展音源', '扩展音源'),
       ('音源优先级', '音源优先级'),
     ]) {
@@ -454,7 +452,7 @@ void main() {
       key.currentState!.closeDeepPage();
       await tester.pumpAndSettle();
       expect(key.currentState!.hasDeepPage, isTrue, reason: pair.$1);
-      expect(find.text('音源与媒体库'), findsWidgets, reason: pair.$1);
+      expect(find.text('音源管理'), findsWidgets, reason: pair.$1);
     }
     // 再从「音源」退回目录，这才是离开深层。
     key.currentState!.closeDeepPage();
@@ -499,12 +497,18 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tapRootEntry(tester, '音源与媒体库');
+    await tapRootEntry(tester, '音源管理');
 
     expect(find.text('音乐音源'), findsOneWidget);
-    expect(find.text('听书源'), findsOneWidget);
-    expect(find.text('自建媒体库'), findsOneWidget);
-    expect(find.text('可用性检测'), findsOneWidget);
+    for (final removed in <String>[
+      '听书源',
+      '自建媒体库',
+      '可用性检测',
+      '听书播放线路',
+      '音源检测',
+    ]) {
+      expect(find.text(removed), findsNothing, reason: removed);
+    }
     expect(find.text('内置线路优先'), findsNothing);
     expect(find.text('1 个已启用'), findsOneWidget);
   });

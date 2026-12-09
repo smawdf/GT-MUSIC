@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 
 import 'ios/app_icons.dart';
 import 'ios/nav.dart';
-import 'ios/sheet.dart';
 import 'ios/subpage_stack.dart';
 import '../account/account_store.dart';
 import '../audio_crossfade.dart';
@@ -20,7 +19,6 @@ import '../core/lyric_style.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
-import '../core/player_log_formatter.dart';
 import '../app_mode.dart';
 import '../audio_eq.dart';
 import '../core/settings_backup.dart';
@@ -33,18 +31,14 @@ import '../downloaded_library.dart';
 import '../lyric_fallback.dart';
 import '../listening_stats.dart';
 import '../local_music.dart';
-import '../miui_island.dart';
 import '../models.dart';
 import '../lx_source.dart';
 import '../music_platform.dart';
 import '../music_quality.dart';
 import '../network_type.dart';
 import '../player.dart';
-import '../source.dart';
-import '../source_audit.dart';
 import '../source_rules.dart';
 import '../state.dart';
-import '../subsonic.dart';
 import 'account_page.dart';
 import 'appearance.dart';
 import 'audio_output_sheet.dart';
@@ -57,10 +51,7 @@ import 'lx_scripts_page.dart';
 import 'lyric_rows.dart';
 import 'sleep_sheet.dart';
 import 'smart_failover_sheet.dart';
-import 'source_audit_page.dart';
 import 'source_priority_page.dart';
-import 'source_rules_page.dart';
-import 'subsonic_page.dart';
 import 'toast.dart';
 import 'update_sheet.dart';
 
@@ -82,7 +73,7 @@ enum SettingsGroup {
   playback('播放与音质', null, AppIcons.playback),
   lyrics('歌词显示', null, AppIcons.lyrics),
   appearance('外观与主题', null, AppIcons.appearance),
-  sources('音源与媒体库', null, AppIcons.hub),
+  sources('音源管理', null, AppIcons.hub),
   download('下载与缓存', null, AppIcons.download),
   data('数据与隐私', null, AppIcons.data),
   support('关于与更新', null, AppIcons.support);
@@ -174,12 +165,9 @@ class SettingsView extends StatefulWidget {
 /// 它们都不是 [SettingsGroup]：目录页上不该为「自建库」「音源体检」这类一次性
 /// 配置 / 诊断多出六行入口，它们挂在「音源」与「应用」二级页下面。
 enum _DeepPage {
-  subsonic('自建库', 'sub'),
   eq('均衡器', 'eq'),
-  sourceRules('听书源', 'src'),
   lxScripts('扩展音源', 'lx'),
-  sourcePriority('音源优先级', 'prio'),
-  sourceAudit('音源检测', 'audit');
+  sourcePriority('音源优先级', 'prio');
 
   const _DeepPage(this.title, this.key);
 
@@ -212,14 +200,6 @@ class SettingsViewState extends State<SettingsView> {
 
   /// 自建歌单条数。数据页那行「自建歌单」要报的数，进页面前读一次。
   int _playlistCount = 0;
-
-  /// 音源体检服务（全局单例）。体检比本页活得久：用户退出去它照跑，
-  /// 回来时报告已经在这儿了，所以这里拿的是单例而不是自己 new 一个。
-  final SourceAuditService _auditService = SourceAuditService.instance;
-
-  /// 已保存的自建库配置。支持板块那一行要报「未配置 / 已配置 · N 本」，
-  /// 只读盘不联网 —— 目录页不该为了一个副标题去 ping 用户的 NAS。
-  SubsonicConfig? _subConfig;
 
   /// 当前占用；null = 还在统计。板块行的一句话摘要直接读它。
   CacheUsage? _cacheUsage;
@@ -397,10 +377,6 @@ class SettingsViewState extends State<SettingsView> {
     return indexed > queued ? indexed : queued;
   }
 
-  /// 系统侧诊断信息，进设置时读一次；只用来给「复制诊断信息」补机型那一行，
-  /// 读不到就空着，不影响其它设置项。
-  IslandDiagnostics? _island;
-
   /// Android 后台/电池优化诊断。非 Android 与测试环境恒为 null，对应入口不渲染。
   BackgroundNetworkDiag? _bgDiag;
 
@@ -415,11 +391,8 @@ class SettingsViewState extends State<SettingsView> {
   void initState() {
     super.initState();
     unawaited(_reloadBgDiag());
-    _reloadIsland();
     // 目录页的「下载与缓存」行就要显示占用，所以进设置时先数一遍。
     _reloadUsage();
-    // 自建库的配置也只有读一次盘的代价，顺手读掉，省得进「关于」时还空着。
-    _reloadSubsonic();
     // 账号同理：只读一段本地 JSON，不联网。
     _reloadAccounts();
     // 听歌统计只读一段本地账本：读了才知道「清空」那一行该不该是灰的。
@@ -431,27 +404,11 @@ class SettingsViewState extends State<SettingsView> {
     CustomPlaylistStore.revision.addListener(_onPlaylistsChanged);
     // 输出设备列表只列一次并订阅热插拔：拔掉蓝牙后设置页那行要跟着变。
     unawaited(_audioOutput.start());
-    // 音源体检的报告可能已经跑完了：加载出来，目录页那一行才有结论可报。
-    _auditService.load();
-    _auditService.addListener(_onAuditChanged);
-  }
-
-  /// 最近一次看到的「体检是否在跑」。只在开始 / 结束时刷目录页那一行 ——
-  /// 体检每 100ms 就会 notify 一次，逐次 setState 会把整张设置页重建得发烫。
-  bool _auditRunning = false;
-
-  /// 体检在后台跑完时刷新一次目录页的行尾结论（只在挂牌阶段需要）。
-  void _onAuditChanged() {
-    final running = _auditService.running;
-    if (running == _auditRunning) return;
-    _auditRunning = running;
-    if (mounted && _deep != _DeepPage.sourceAudit) setState(() {});
   }
 
   @override
   void dispose() {
     CustomPlaylistStore.revision.removeListener(_onPlaylistsChanged);
-    _auditService.removeListener(_onAuditChanged);
     _audioOutput.dispose();
     super.dispose();
   }
@@ -479,23 +436,6 @@ class SettingsViewState extends State<SettingsView> {
     }
     if (!mounted || count == _playlistCount) return;
     setState(() => _playlistCount = count);
-  }
-
-  /// 读一次自建库配置，只用来给支持板块那一行换副标题。
-  ///
-  /// 没配过是常态（大多数用户没有 NAS），所以这里读不到什么都不提示：
-  /// 副标题写着「未配置」本身就是答案。
-  Future<void> _reloadSubsonic() async {
-    final cfg = await const SubsonicStore().load();
-    if (!mounted) return;
-    setState(() => _subConfig = cfg);
-  }
-
-  /// 重新问一次系统（机型 / 系统版本）。播放前后通知形态不同，复制诊断前顺手刷新一次。
-  Future<void> _reloadIsland() async {
-    final value = await readIslandDiagnostics(playing: widget.state.playing);
-    if (!mounted || value == null) return;
-    setState(() => _island = value);
   }
 
   /// 清空全部缓存：删文件 → 重新数一遍 → 报一句腾出多少。
@@ -729,32 +669,6 @@ class SettingsViewState extends State<SettingsView> {
     showToast('已恢复默认设置');
   }
 
-  /// 把诊断信息拼成一段纯文本塞进剪贴板。
-  ///
-  /// 后台出错时用户什么都看不见，能给的只有「它就是不响」。这里把界面上散落
-  /// 的机器事实（版本、机型、模式、链路数、最近日志）一次凑齐。机型这一行仍取自
-  /// [readIslandDiagnostics] —— 全 App 只有它能一次拿到品牌 / 型号 / 系统版本。
-  Future<void> _copyDiagnostics() async {
-    HapticFeedback.selectionClick();
-    final d = _island;
-    final log = widget.state.eventLog;
-    final tail = log.length <= 12 ? log : log.sublist(log.length - 12);
-    final mode = ModeScope.of(context);
-    final lines = <String>[
-      'GT Listen $kAppVersionLabel',
-      if (d != null)
-        '系统 ${d.brand} ${d.model} · Android ${d.sdkInt} · ${d.osVersionName}',
-      '内容模式 ${mode.label}',
-      '音源 ${widget.player.sources.specs.length} 条 · 规则 v${widget.rules.version}',
-      '自建库 ${_subConfig == null ? '未配置' : '已配置 · $_subBooks 本'}',
-      if (tail.isNotEmpty) '最近日志：',
-      ...tail,
-    ];
-    await Clipboard.setData(ClipboardData(text: lines.join('\n')));
-    if (!mounted) return;
-    showToast('诊断信息已复制');
-  }
-
   /// 更新服务的懒建入口。
   ///
   /// 放在 getter 里而不是 initState：设置页是全 App 最常打开的一页，
@@ -819,12 +733,6 @@ class SettingsViewState extends State<SettingsView> {
     final rid = s.episode(s.bookId, s.epIndex)?.rid ?? '';
     return rid.isNotEmpty && s.lyricOffsetForRid(rid) != 0;
   }
-
-  /// 已入库的自建库书数。
-  ///
-  /// 按回目 rid 的前缀数，不按 book id 首字母：首字母那套是历史记录归档的
-  /// 约定，别的源以后也可能用到 s 开头，rid 前缀才是协议事实。
-  int get _subBooks => subsonicBookCount(widget.state.db.values);
 
   Future<void> _pickSleep() async {
     final picked = await showSleepSheet(
@@ -1006,31 +914,6 @@ class SettingsViewState extends State<SettingsView> {
       );
     }
 
-    /// 播放故障现场：最近几条播放事件。
-    ///
-    /// 后台出错时用户看不见任何东西，回来只能描述「它就是不响了」。这里把
-    /// 起播/断流/换源/重建/放弃按秒记下来，出问题照着念就行。
-    Widget playerLogTile() {
-      final log = widget.state.eventLog;
-      // 只摆一行入口：日志整段内联会把「服务与支持」挤出屏幕，设置页看着更乱。
-      if (log.isEmpty) {
-        return infoTile(icon: AppIcons.receipts, title: '播放日志', value: '暂无记录');
-      }
-      return actionTile(
-        icon: AppIcons.receipts,
-        title: '播放日志',
-        value: '共 ${log.length} 条',
-        onTap: () {
-          HapticFeedback.selectionClick();
-          _openPlayerLogSheet(
-            context,
-            log,
-            onClear: widget.state.clearEventLog,
-          );
-        },
-      );
-    }
-
     /// 电池优化豁免状态：只有 Android 读到诊断时才出现这一行。
     Widget backgroundKeepAliveTile() => actionTile(
       icon: AppIcons.settings,
@@ -1121,11 +1004,12 @@ class SettingsViewState extends State<SettingsView> {
       return '历史 $history · 收藏 $favs';
     }
 
-    /// 音源板块摘要：链路条数 + 已导入脚本数。数字比"规则 v0"有用。
+    /// 音源板块摘要：只报音乐扩展脚本，不再混入听书线路或自建库口径。
     String sourcesSummary() {
-      final links = widget.player.sources.specs.length;
-      final scripts = widget.state.lxScripts.length;
-      return scripts == 0 ? '$links 条链路' : '$links 条链路 · $scripts 个脚本';
+      final scripts = widget.state.lxScripts;
+      final on = scripts.where((s) => s.enabled).length;
+      if (scripts.isEmpty) return '未导入扩展音源';
+      return '$on/${scripts.length} 个扩展音源已启用';
     }
 
     /// 支持板块摘要：版本号（音源条数已经归到「音源」那一行了，不再重复）。
@@ -1182,42 +1066,6 @@ class SettingsViewState extends State<SettingsView> {
       ),
     );
 
-    /// 自建库入口：从「服务与支持」的二级页提到一级「扩展」里 ——
-    /// 它是一次性配置，和版本 / 诊断不是一类事，藏在支持里等于没人找得到。
-    Widget subsonicRow() => actionTile(
-      icon: AppIcons.server,
-      // 没配置时把「未配置」这个状态改写成邀请，而不是把一行动作写成坏消息。
-      title: _subConfig == null ? '连接自建库' : '自建库',
-      subtitle: 'Subsonic / Navidrome',
-      value: _subConfig == null
-          ? ''
-          : subsonicStatusLabel(configured: true, books: _subBooks),
-      valueColor: _subConfig == null ? null : accent,
-      onTap: () => _openDeep(_DeepPage.subsonic),
-    );
-
-    /// 听书播放线路入口：只数听书线路，音乐扩展音源、自建库、内置音乐兜底
-    /// 都不算在这一组里。没有规则包时别写「规则 v0」，改写一句它做什么。
-    Widget sourcesRow() {
-      final listenCount = widget.player.sources.specs
-          .where(
-            (s) =>
-                !s.id.startsWith(kLxSpecPrefix) &&
-                s.id != 'subsonic' &&
-                s.id != 'kuwo.music',
-          )
-          .length;
-      return actionTile(
-        icon: AppIcons.hub,
-        title: '听书播放线路',
-        subtitle: widget.rules.rules.isEmpty
-            ? '查看各听书平台线路与可用状态'
-            : '规则 v${widget.rules.version}',
-        value: '$listenCount 条',
-        onTap: () => _openDeep(_DeepPage.sourceRules),
-      );
-    }
-
     /// 音乐扩展音源入口：只管在线听歌的洛雪格式脚本，与听书源分开。
     Widget lxScriptsRow() {
       final scripts = widget.state.lxScripts;
@@ -1272,25 +1120,6 @@ class SettingsViewState extends State<SettingsView> {
       );
     }
 
-    /// 音源检测入口：排在「音源优先级」之后 —— 前面几行是「接什么、谁先试」，
-    /// 这一行是「这些接进来的东西现在还灵不灵」。行尾报上次的结论，没测过就
-    /// 写「未检测」，用户一眼知道要不要点进去。
-    Widget sourceAuditRow() {
-      final rep = _auditService.report;
-      // 行尾只报「可用/总数」：完整 summary 太长，被裁成「347 项 · 148 可…」。
-      final okCount = rep?.rows.where((r) => r.ok).length ?? 0;
-      return actionTile(
-        icon: AppIcons.speed,
-        title: '音源检测',
-        subtitle: '检测音乐音源与听书源是否可用',
-        value: rep == null || rep.rows.isEmpty
-            ? '未检测'
-            : '$okCount/${rep.rows.length} 可用',
-        valueColor: rep == null ? null : accent,
-        onTap: () => _openDeep(_DeepPage.sourceAudit),
-      );
-    }
-
     Widget catalogue() => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -1322,21 +1151,17 @@ class SettingsViewState extends State<SettingsView> {
           groupRow(SettingsGroup.download),
           groupRow(SettingsGroup.data),
         ]),
-        section('诊断与关于'),
+        section('系统与关于'),
         list(<Widget>[
-          playerLogTile(),
           if (_bgDiag != null) backgroundKeepAliveTile(),
           groupRow(SettingsGroup.support),
         ]),
       ],
     );
 
-    /// 音源二级页：音乐音源 / 听书源 / 自建媒体库 / 可用性检测四组，
-    /// 每一组只放自己的入口，不再把在线音源与脚本混排。一级页只留一行入口。
+    /// 音源二级页：只保留音乐扩展音源相关入口。
     Widget sourcesPage() => Column(
       mainAxisSize: MainAxisSize.min,
-      // 不拉伸的话分组小标题会按 Column 的默认（居中）对齐，缩进跟下面的
-      // 列表对不上；`list()` 自己撑满宽度，所以标题看着像贴在了中间。
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         subSection('音乐音源'),
@@ -1345,20 +1170,10 @@ class SettingsViewState extends State<SettingsView> {
           smartFailoverRow(),
           sourcePriorityRow(),
         ]),
-        const SizedBox(height: MeiloSkin.gapCard),
-        subSection('听书源'),
-        list(<Widget>[sourcesRow()]),
-        const SizedBox(height: MeiloSkin.gapCard),
-        subSection('自建媒体库'),
-        list(<Widget>[subsonicRow()]),
-        const SizedBox(height: MeiloSkin.gapCard),
-        subSection('可用性检测'),
-        list(<Widget>[sourceAuditRow()]),
       ],
     );
 
     /// 播放与音质：四段各有小标题 —— 播放与切歌 / 输出与定时 / 音质与移动网络 /
-    /// 有声内容。歌词已独立成 [lyricsPage]，音效入口上提到目录页，
     /// 「仅在 Wi-Fi 下预加载」只留在「下载与缓存」。
     Widget playbackPage() => Column(
       mainAxisSize: MainAxisSize.min,
@@ -1562,23 +1377,6 @@ class SettingsViewState extends State<SettingsView> {
           for (final platform in MusicQualityPrefs.selectable)
             qualityRow(platform),
         ]),
-        subSection('有声内容'),
-        list(<Widget>[
-          switchTile(
-            icon: AppIcons.skipNext,
-            title: '跳过片头',
-            subtitle: '每集开头 15 秒 · 仅有声内容生效',
-            value: widget.state.skipIntro,
-            onChanged: widget.state.markSkipIntro,
-          ),
-          switchTile(
-            icon: AppIcons.skipPrevious,
-            title: '跳过片尾',
-            subtitle: '每集结尾 20 秒 · 仅有声内容生效',
-            value: widget.state.skipOutro,
-            onChanged: widget.state.markSkipOutro,
-          ),
-        ]),
       ],
     );
 
@@ -1699,13 +1497,10 @@ class SettingsViewState extends State<SettingsView> {
       ],
     );
 
-    /// 信息板块：版本与曲库这些「它是什么」的事实，外加一份能直接粘给开发者的
-    /// 诊断摘要。
+    /// 信息板块：版本与更新入口这些「它是什么」的事实。
     ///
-    /// 这里不再重复「音源 N 条链路」：那一行已经在「音源」板块入口上写着，同一个
-    /// 数字在同一页出现两次，用户会以为其中一个是别的什么东西。播放日志留在
-    /// 目录页的「诊断与信息」一段里（它是「出事了才看」的实时内容，不是版本号
-    /// 这类静态事实）。
+    /// 曲库统计已经由数据页的 DataSummaryCard 承担，诊断文本也已移除；这里不再
+    /// 重复同一组数字或把排查用的长文本塞进设置首页。
     Widget supportPage() => list([
       infoTile(icon: AppIcons.version, title: '版本', value: kAppVersionLabel),
       // 检查更新：一次 GitHub Releases 请求同时服务「有没有新版」与下面的
@@ -1730,41 +1525,7 @@ class SettingsViewState extends State<SettingsView> {
         value: '',
         onTap: _openChangelog,
       ),
-      infoTile(
-        icon: AppIcons.books,
-        title: '曲库',
-        value: '${widget.state.db.length} 项 · ${widget.state.totalEpisodes} 首',
-      ),
-      // 诊断摘要：把界面上散落的机器事实拼成一段纯文本。用户报「它就是
-      // 不响」时，来回问三轮才凑齐的也就是这些。
-      IosListRow(
-        leading: IosGlyph(AppIcons.copyAll),
-        title: '复制诊断信息',
-        subtitle: '版本、机型、音源条数与最近日志。',
-        trailing: IosRowAction(
-          label: '复制',
-          onTap: _copyDiagnostics,
-          color: accent,
-        ),
-      ),
     ]);
-
-    /// 自建库板块：填地址口令、测试连接、保存、浏览书库入库。
-    ///
-    /// 配置的真相在页面里（用户可能改到一半就退出去），设置页只留一份
-    /// 「保存过的」，靠回调更新 —— 副标题要报的是已保存的那份。
-    Widget subsonicPage() => SubsonicPage(
-      state: widget.state,
-      config: _subConfig,
-      onConfigChanged: (cfg) => setState(() => _subConfig = cfg),
-    );
-
-    /// 音源链路面板：规则源 + 每条链路此刻的连接状态。
-    Widget sourceRulesPage() => SourceRulesPage(
-      router: widget.player.sources,
-      rules: widget.rules,
-      deadSourceIds: _auditService.deadSourceIds,
-    );
 
     /// 社区脚本页：页内自己读写 state.lxScripts，设置页只提供入口。
     Widget lxScriptsPage() =>
@@ -1773,14 +1534,6 @@ class SettingsViewState extends State<SettingsView> {
     /// 音源优先级页：开关与脚本顺序都直接写回 state，路由器跟着 [AppState] 走。
     Widget sourcePriorityPage() =>
         SourcePriorityPage(state: widget.state, router: widget.player.sources);
-
-    /// 音源体检页：报告与进度都在单例里，这一页只负责展示与「开始/停止」。
-    Widget sourceAuditPage() => SourceAuditPage(
-      router: widget.player.sources,
-      state: widget.state,
-      hub: widget.lxHub,
-      service: _auditService,
-    );
 
     /// 下载与缓存板块：预加载 → 网络与上限 → 三块缓存（音频 / 封面 / 歌词）。
     ///
@@ -1999,12 +1752,9 @@ class SettingsViewState extends State<SettingsView> {
             bottomInset: bottomInset,
             onBack: _backOneLevel,
             body: (_) => switch (deepPage) {
-              _DeepPage.subsonic => subsonicPage(),
               _DeepPage.eq => EqPage(state: widget.state),
-              _DeepPage.sourceRules => sourceRulesPage(),
               _DeepPage.lxScripts => lxScriptsPage(),
               _DeepPage.sourcePriority => sourcePriorityPage(),
-              _DeepPage.sourceAudit => sourceAuditPage(),
             },
           ),
         ),
@@ -2051,8 +1801,8 @@ class _SettingsLayerPage extends StatefulWidget {
   ///
   /// 收 builder 而不是 Widget：[_SettingsViewState._content] 每次 build 都要
   /// 拼出「目录页 + 当前板块页 +（可能的）深层页」三份子树，若在那里就
-  /// `catalogue()` / `playbackPage()` / `subsonicPage()` 一把算完，推页那一帧
-  /// 等于把 7 个分组、6 个深层页要用到的辅助数据（音质档、缓存占用、账号数、
+  /// `catalogue()` / `playbackPage()` 一把算完，推页那一帧
+  /// 等于把 7 个分组、剩下的深层页要用到的辅助数据（音质档、缓存占用、账号数、
   /// 下载数、听歌统计…）全部重新求值一遍。交给真正渲染它的这一层自己调用，
   /// 只有走到对应 [IosSubpageEntry.builder] 的页面才付这笔构建钱。
   final WidgetBuilder body;
@@ -2415,390 +2165,3 @@ class _GroupHeaderContent extends StatelessWidget {
   }
 }
 
-/// 播放日志二级弹层：全文可滚，不占设置目录的版面。
-///
-/// 走全 App 统一的 [showIosModalSheet] + [IosSheetPlate]：早先这里直接调
-/// `showModalBottomSheet` 并自带一块 `MeiloSkin.elevated` 实底，拉起时是一
-/// 块不透明方块从底部升起（没有毛玻璃、圆角与描边也和别的抽屉对不上）。
-///
-/// 内容一律先过 [PlayerLogFormatter]：
-/// - 最新一条排在最上面（出问题的人先看最后发生了什么）；
-/// - 每条前面一枚分类胶囊（播放 / 换源 / 音质 / 恢复 / 操作 / 问题）；
-/// - 支持「全部 / 只看问题」快速筛选；
-/// - 通俗说明之外还能展开「技术详情」看原文 —— 两种读者各取所需。
-Future<void> _openPlayerLogSheet(
-  BuildContext context,
-  List<String> log, {
-  Future<void> Function()? onClear,
-}) async {
-  final dark = Theme.of(context).brightness == Brightness.dark;
-  await showIosModalSheet<void>(
-    context: context,
-    builder: (context) => _PlayerLogSheet(
-      log: log,
-      dark: dark,
-      onClear: onClear,
-    ),
-  );
-}
-
-class _PlayerLogSheet extends StatefulWidget {
-  const _PlayerLogSheet({
-    required this.log,
-    required this.dark,
-    this.onClear,
-  });
-
-  final List<String> log;
-  final bool dark;
-  final Future<void> Function()? onClear;
-
-  @override
-  State<_PlayerLogSheet> createState() => _PlayerLogSheetState();
-}
-
-class _PlayerLogSheetState extends State<_PlayerLogSheet> {
-  /// 本地副本：清空之后列表要当场变空，而不是等设置页那一层重建。
-  late List<FormattedPlayerLog> _entries = _format(widget.log);
-
-  /// 是否只看问题日志。点「只看问题」或筛查到问题时可快速切换。
-  bool _problemsOnly = false;
-
-  static List<FormattedPlayerLog> _format(List<String> log) => log
-      .map(FormattedPlayerLog.parse)
-      .toList(growable: false)
-      .reversed
-      .toList(growable: false);
-
-  List<FormattedPlayerLog> get _visible => _problemsOnly
-      ? _entries
-          .where((e) => e.category == PlayerLogCategory.error)
-          .toList(growable: false)
-      : _entries;
-
-  Future<void> _clear() async {
-    final onClear = widget.onClear;
-    if (onClear == null) return;
-    HapticFeedback.selectionClick();
-    await onClear();
-    if (!mounted) return;
-    setState(() => _entries = const <FormattedPlayerLog>[]);
-    showToast('播放日志已清空');
-  }
-
-  Widget _filterPill(String label, bool active, VoidCallback onTap, Color accent) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-        decoration: BoxDecoration(
-          color: active
-              ? accent.withValues(alpha: widget.dark ? 0.24 : 0.14)
-              : MeiloSkin.fill(widget.dark),
-          borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
-        ),
-        child: Text(
-          label,
-          style: MeiloType.caption1(
-            SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking,
-          ).copyWith(
-            color: active ? accent : MeiloSkin.sub(widget.dark),
-            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-          ),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = widget.dark;
-    final tracking =
-        SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking;
-    final accent = iosAccent(context);
-    final visible = _visible;
-    final hasProblems =
-        _entries.any((e) => e.category == PlayerLogCategory.error);
-
-    return ConstrainedBox(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.68,
-      ),
-      child: IosSheetPlate(
-        dark: dark,
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              IosSheetGrip(dark: dark),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '播放日志',
-                            style: MeiloType.headline(tracking)
-                                .copyWith(color: MeiloSkin.text(dark)),
-                          ),
-                          Text(
-                            _entries.isEmpty
-                                ? '暂无记录'
-                                : '共 ${_entries.length} 条 · 最新在上',
-                            style: MeiloType.caption1(tracking)
-                                .copyWith(color: MeiloSkin.sub(dark)),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (_entries.isNotEmpty)
-                      IosRowAction(
-                        label: '清空',
-                        color: MeiloSkin.destructive(dark),
-                        onTap: _clear,
-                      ),
-                    IosRowAction(
-                      label: '复制',
-                      color: accent,
-                      onTap: () {
-                        final text = _entries
-                            .map((e) => e.raw)
-                            .toList(growable: false)
-                            .reversed
-                            .join('\n');
-                        Clipboard.setData(ClipboardData(text: text));
-                        showToast('播放日志已复制');
-                      },
-                    ),
-                  ],
-                ),
-              ),
-              // 极简筛选胶囊：全部 / 只看问题。
-              if (_entries.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-                  child: Row(
-                    children: <Widget>[
-                      _filterPill(
-                        '全部',
-                        !_problemsOnly,
-                        () => setState(() => _problemsOnly = false),
-                        accent,
-                      ),
-                      const SizedBox(width: 8),
-                      _filterPill(
-                        '只看问题',
-                        _problemsOnly,
-                        () => setState(() => _problemsOnly = true),
-                        MeiloSkin.destructive(dark),
-                      ),
-                      if (hasProblems && !_problemsOnly) ...<Widget>[
-                        const SizedBox(width: 6),
-                        Text(
-                          '· 有问题',
-                          style: MeiloType.caption1(tracking).copyWith(
-                            color: MeiloSkin.destructive(dark),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              Flexible(
-                child: _entries.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-                        child: Text(
-                          '还没有播放记录。放一首歌试试，播放、换源、音质变化都会记在这里；遇到问题时可以整段复制出来排查。',
-                          style: MeiloType.footnote(tracking).copyWith(
-                            height: 1.5,
-                            color: MeiloSkin.sub(dark),
-                          ),
-                        ),
-                      )
-                    : visible.isEmpty
-                        ? Padding(
-                            padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-                            child: Text(
-                              '目前没有发现播放问题。',
-                              style: MeiloType.footnote(tracking).copyWith(
-                                height: 1.5,
-                                color: MeiloSkin.sub(dark),
-                              ),
-                            ),
-                          )
-                        : ListView.builder(
-                            physics: const BouncingScrollPhysics(
-                              parent: AlwaysScrollableScrollPhysics(),
-                            ),
-                            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-                            itemCount: visible.length,
-                            itemBuilder: (context, i) => _PlayerLogRow(
-                              key: ValueKey<String>(
-                                '${visible[i].time}-${visible[i].raw.hashCode}-$i',
-                              ),
-                              entry: visible[i],
-                              dark: dark,
-                              tracking: tracking,
-                            ),
-                          ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 一条日志：两行卡片。
-/// 第一行左分类胶囊、右浅灰等宽时间；第二行清晰人话；
-/// 仅当有技术原文时在下方给出「技术详情 / 收起详情」折叠按钮。
-class _PlayerLogRow extends StatefulWidget {
-  const _PlayerLogRow({
-    super.key,
-    required this.entry,
-    required this.dark,
-    required this.tracking,
-  });
-
-  final FormattedPlayerLog entry;
-  final bool dark;
-  final double tracking;
-
-  @override
-  State<_PlayerLogRow> createState() => _PlayerLogRowState();
-}
-
-class _PlayerLogRowState extends State<_PlayerLogRow> {
-  bool _open = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final entry = widget.entry;
-    final dark = widget.dark;
-    final tracking = widget.tracking;
-    final category = entry.category;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-        decoration: BoxDecoration(
-          color: MeiloSkin.fill(dark),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            // 第一行：左「播放 / 恢复 / 问题」等语义胶囊，右浅灰等宽时间。
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: <Widget>[
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: category.color.withValues(alpha: dark ? 0.22 : 0.12),
-                    borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Icon(category.icon, size: 12, color: category.color),
-                      const SizedBox(width: 4),
-                      Text(
-                        category.label,
-                        style: MeiloType.caption2(tracking).copyWith(
-                          color: category.color,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const Spacer(),
-                if (entry.time.isNotEmpty)
-                  Text(
-                    entry.time,
-                    style: MeiloType.withTabular(
-                      MeiloType.caption1(tracking),
-                    ).copyWith(
-                      color: MeiloSkin.faint(dark),
-                      fontFamily: 'monospace',
-                      fontFamilyFallback: const <String>[
-                        'Roboto Mono',
-                        'Menlo',
-                        'Courier New',
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            // 第二行：清晰正文字号的人话 summary。
-            Text(
-              entry.summary,
-              style: MeiloType.body(tracking).copyWith(
-                height: 1.45,
-                color: MeiloSkin.text(dark),
-              ),
-            ),
-            // 仅当有技术原文时给出克制的折叠按钮。
-            if (entry.hasDetail) ...<Widget>[
-              const SizedBox(height: 6),
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  setState(() => _open = !_open);
-                },
-                child: Text(
-                  _open ? '收起详情' : '技术详情',
-                  style: MeiloType.caption1(tracking).copyWith(
-                    color: iosAccent(context),
-                  ),
-                ),
-              ),
-              if (_open)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-                    decoration: BoxDecoration(
-                      color: MeiloSkin.elevated(dark),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      entry.rawDetail!,
-                      style: MeiloType.caption1(tracking).copyWith(
-                        height: 1.45,
-                        fontFamily: 'monospace',
-                        fontFamilyFallback: const <String>[
-                          'Roboto Mono',
-                          'Menlo',
-                          'Courier New',
-                        ],
-                        color: MeiloSkin.sub(dark),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}

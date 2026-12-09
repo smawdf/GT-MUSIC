@@ -22,4 +22,4 @@ String kugouSignature(String query, {String body = ''}) {
 
 /// 在查询串尾部追加 signature（服务端按收到的原文重算，别再做别的编码）。
 String kugouSignedQuery(String query) =>
-    query + '&signature=' + kugouSignature(query);
+    '$query&signature=${kugouSignature(query)}';

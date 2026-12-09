@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:lpinyin/lpinyin.dart';
 
 /// 一条中文压成两串小写拼音键：全拼 + 首字母。
@@ -15,7 +17,12 @@ class _PinyinKey {
       full.contains(needle) || initials.contains(needle);
 }
 
-final _cache = <String, _PinyinKey>{};
+/// 拼音键缓存上限：书库再大也不让这里无限增长。
+const int _maxEntries = 600;
+
+/// LinkedHashMap 保留插入顺序：命中时挪到末尾，淘汰时删最久没用的一条。
+final LinkedHashMap<String, _PinyinKey> _cache =
+    LinkedHashMap<String, _PinyinKey>();
 
 /// 中文原文 / 全拼 / 首字母三路匹配。
 ///
@@ -27,6 +34,17 @@ bool matchesQuery(String text, String needle) {
   if (text.toLowerCase().contains(q)) return true;
   final dense = q.replaceAll(RegExp(r'\s+'), '');
   if (dense.isEmpty) return false;
-  final key = _cache.putIfAbsent(text, () => _PinyinKey(text));
+  _PinyinKey? key = _cache[text];
+  if (key != null) {
+    // LRU 命中：remove + re-insert 把它挪到末尾。
+    _cache.remove(text);
+    _cache[text] = key;
+  } else {
+    key = _PinyinKey(text);
+    _cache[text] = key;
+    if (_cache.length > _maxEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+  }
   return key.matches(dense);
 }

@@ -126,6 +126,9 @@ final class CrossSourceResolver {
     this.searchLimit = 5,
     this.toleranceSeconds = 20,
     this.searchTimeout = const Duration(seconds: 6),
+    this.earlyReadyGrace = const Duration(milliseconds: 550),
+    this.hedgeDelay,
+    this.maxRaceConcurrency = 3,
   });
 
   final SourceRouter router;
@@ -155,7 +158,37 @@ final class CrossSourceResolver {
   /// 单平台搜索超时：一个平台卡住不该拖住其余四个。
   final Duration searchTimeout;
 
+  /// 找到一个同艺术家匹配后，再给其余平台这么长的收尾窗口。
+  /// 全部平台更早完成就立即收口，单个卡住的平台不会拖到 6s 超时。
+  final Duration earlyReadyGrace;
+
+  /// 同一档内相邻候选的错峰起跑间隔：第一个候选太快命中时，
+  /// 后面的候选根本不会发起（取链请求省下来）。
+  ///
+  /// null = 档内严格串行（第 i 个失败后才发起第 i+1 个），适合 DNS 探测
+  /// 有真实超时的 fake `.test` 域名测试：不会因并行的后台探测把后续
+  /// 候选拖进不确定时序。传具体时长（如播放器用的 600ms）则启用错峰
+  /// hedge racing。
+  final Duration? hedgeDelay;
+
+  /// 同一档内最多同时发起几个取链。
+  final int maxRaceConcurrency;
+
   MusicSongSearch? _songs;
+
+  /// 候选缓存：TTL 10 分钟、LRU 上限 128 条。
+  static const int _cacheMaxEntries = 128;
+  static const Duration _cacheTtl = Duration(minutes: 10);
+  final Map<String, ({List<CrossCandidate> value, DateTime at})> _cache =
+      <String, ({List<CrossCandidate> value, DateTime at})>{};
+  final Map<String, Future<List<CrossCandidate>>> _inFlight =
+      <String, Future<List<CrossCandidate>>>{};
+
+  /// 清空候选缓存与在途表（测试/手动刷新用）。
+  void clearCache() {
+    _cache.clear();
+    _inFlight.clear();
+  }
 
   /// 换个平台找同一首歌，按「档位外层、平台内层」的顺序试。
   ///
@@ -210,59 +243,134 @@ final class CrossSourceResolver {
 
     var requests = 0;
     // 档位外层：先在高档上把所有候选问一遍，全都不给才降一档重走。
+    // 档内错峰起跑（hedge racing）：候选 0 立刻开跑，若它在 hedgeDelay 内
+    // 成功命中，后面的候选根本不会发起；若它卡住，其余候选按间隔依次补上，
+    // 最多同时 maxRaceConcurrency 条，预算/总闸/取消都照旧逐条检查。
     for (final tier in MusicQuality.ladderFor(home, request.wanted)) {
-      for (final c in candidates) {
-        // 这个平台没有这一档（咪咕没有母带、酷我没有 Hi-Res）：
-        // 问也是白问，跳过它，等降档那一轮再说。
-        if (!MusicQuality.supports(c.platform, tier)) continue;
+      final eligible = <CrossCandidate>[
+        for (final c in candidates)
+          // 这个平台没有这一档（咪咕没有母带、酷我没有 Hi-Res）：
+          // 问也是白问，跳过它，等降档那一轮再说。
+          if (MusicQuality.supports(c.platform, tier)) c,
+      ];
+      if (eligible.isEmpty) continue;
+
+      var nextIndex = 0;
+      var active = 0;
+      CrossSourceHit? winner;
+      Object? fatal;
+      // 每次 launch 领一张"完成票"：它只在这条取链回来时才兑现。
+      // 这样错峰等待不会被上一条已经结束的请求提前唤醒（快速 mock 不会
+      // 把后续候选一起放出去）。
+      final ticket = <Completer<void>>[];
+      void fillFatal(Object value) {
+        fatal ??= value;
+      }
+
+      void launch() {
+        if (winner != null || fatal != null || nextIndex >= eligible.length) {
+          return;
+        }
         if (cancelled()) {
-          throw const SourceException(
+          fillFatal(const SourceException(
             '已取消换源',
             kind: SourceErrorKind.network,
-          );
+          ));
+          return;
         }
         if (requests >= maxRequests) {
-          throw SourceException(
+          fillFatal(SourceException(
             '换源预算用完（$maxRequests 次）：${_brief(errors)}',
             kind: SourceErrorKind.parse,
-          );
+          ));
+          return;
         }
         if (clock.elapsed > budget) {
-          throw SourceException(
+          fillFatal(SourceException(
             '换源超时（${budget.inSeconds}s）：${_brief(errors)}',
             kind: SourceErrorKind.parse,
-          );
+          ));
+          return;
         }
+        final index = nextIndex++;
+        final c = eligible[index];
+        final done = Completer<void>();
+        ticket.add(done);
         requests++;
-        try {
-          final resolved = await router.resolve(
-            c.rid,
-            quality: tier,
-            exactQuality: true,
-            isCancelled: isCancelled,
-          );
-          if (cancelled()) {
-            throw const SourceException(
-              '已取消换源',
-              kind: SourceErrorKind.network,
+        active++;
+        () async {
+          try {
+            final resolved = await router.resolve(
+              c.rid,
+              quality: tier,
+              exactQuality: true,
+              isCancelled: isCancelled,
             );
-          }
-          return CrossSourceHit(
-            resolved: resolved,
-            platform: c.platform,
-            rid: c.rid,
-            tier: tier,
-          );
-        } on Object catch (error) {
-          if (cancelled()) {
-            throw const SourceException(
-              '已取消换源',
-              kind: SourceErrorKind.network,
+            if (cancelled()) {
+              throw const SourceException(
+                '已取消换源',
+                kind: SourceErrorKind.network,
+              );
+            }
+            winner ??= CrossSourceHit(
+              resolved: resolved,
+              platform: c.platform,
+              rid: c.rid,
+              tier: tier,
             );
+          } on Object catch (error) {
+            if (cancelled()) {
+              fillFatal(const SourceException(
+                '已取消换源',
+                kind: SourceErrorKind.network,
+              ));
+            } else {
+              errors.add('${c.platform.label} ${tier.label}: ${_plain(error)}');
+            }
+          } finally {
+            active--;
+            if (!done.isCompleted) done.complete();
           }
-          errors.add('${c.platform.label} ${tier.label}: ${_plain(error)}');
+        }();
+      }
+
+      if (hedgeDelay == null) {
+        // 严格串行：一个候选彻底回来之后才发下一个。取消/预算/总闸仍由
+        // launch() 每次调用时统一检查，失败的候选继续走下一条。
+        while (winner == null &&
+            fatal == null &&
+            nextIndex < eligible.length) {
+          final before = nextIndex;
+          launch();
+          if (fatal != null || nextIndex == before) break;
+          await ticket.last.future;
+        }
+      } else {
+        // 第一个候选立即起跑；之后每隔 hedgeDelay 观察一次，命中即收手。
+        launch();
+        while (winner == null &&
+            fatal == null &&
+            nextIndex < eligible.length) {
+          final observation = ticket[nextIndex - 1];
+          await Future.any<void>(<Future<void>>[
+            observation.future,
+            Future<void>.delayed(hedgeDelay!),
+          ]);
+          if (winner != null || fatal != null) break;
+          if (active < maxRaceConcurrency) launch();
         }
       }
+      // 已有候选在飞：等它们全部收敛（赢家或全部失败）再决定降档。
+      while (winner == null && fatal == null && active > 0) {
+        final pending = <Future<void>>[
+          for (final t in ticket)
+            if (!t.isCompleted) t.future,
+        ];
+        if (pending.isEmpty) break;
+        await Future.any<void>(pending);
+      }
+      if (fatal != null) throw fatal!;
+      if (winner != null) return winner!;
     }
 
     throw SourceException(
@@ -294,13 +402,111 @@ final class CrossSourceResolver {
     ];
     if (order.isEmpty || cancelled()) return const <CrossCandidate>[];
 
+    final effectiveTimeout = perPlatformTimeout ?? searchTimeout;
+    final key = <String>[
+      home.id,
+      request.keyword.trim().toLowerCase(),
+      '${request.seconds}',
+      for (final p in order) p.id,
+    ].join('|');
+    final now = DateTime.now();
+    final cached = _cache[key];
+    if (cached != null &&
+        now.difference(cached.at) < _cacheTtl &&
+        !cancelled()) {
+      // LRU：命中后挪到队尾（Dart 的 Map 保留插入顺序）。
+      _cache.remove(key);
+      _cache[key] = cached;
+      return cached.value;
+    }
+    final inFlight = _inFlight[key];
+    if (inFlight != null) {
+      // 同一首歌的并发调用共享一次底层搜索；彼此的取消状态互不污染。
+      return await inFlight;
+    }
+
+    final completion = Completer<List<CrossCandidate>>();
+    final future = completion.future;
+    _inFlight[key] = future;
+    try {
+      final result = await _findCandidatesUncached(
+        request,
+        order,
+        cancelled,
+        errors,
+        effectiveTimeout,
+      );
+      // 只缓存正常完成的结果；被取消的那一路不写缓存（不毒化其他等待者）。
+      if (!cancelled()) {
+        _cache[key] = (value: result, at: DateTime.now());
+        while (_cache.length > _cacheMaxEntries) {
+          _cache.remove(_cache.keys.first);
+        }
+      }
+      completion.complete(result);
+      return result;
+    } on Object catch (error, stack) {
+      completion.completeError(error, stack);
+      rethrow;
+    } finally {
+      _inFlight.remove(key);
+    }
+  }
+
+  Future<List<CrossCandidate>> _findCandidatesUncached(
+    CrossSourceRequest request,
+    List<MusicPlatform> order,
+    bool Function() cancelled,
+    List<String>? errors,
+    Duration effectiveTimeout,
+  ) async {
     // 每个平台只搜一次：同一平台会被问好几档，按档重搜等于把源站打一遍。
     // 并发发起（用户等的是「有没有」，不是「谁先答」），失败/超时各自吞掉。
-    final searchResults = await Future.wait<List<MusicSong>>(
-      <Future<List<MusicSong>>>[
-        for (final p in order) _searchPlatform(p, request, cancelled, errors),
-      ],
+    // 结果按平台顺序落位，与 Future.wait 完全一致；但一旦有同艺术家命中，
+    // 只给剩余平台一个很短的 grace 窗口，避免被单个卡死平台拖到 6s 超时。
+    final searchResults = List<List<MusicSong>>.generate(
+      order.length,
+      (_) => const <MusicSong>[],
     );
+    var remaining = order.length;
+    if (remaining == 0) return const <CrossCandidate>[];
+    var graceStarted = false;
+    final allDone = Completer<void>();
+    Timer? graceTimer;
+
+    void note() {
+      // 第一个平台一回来就开一个短窗：窗内完成的平台按平台顺序全部收进来，
+      // 所以全部快速返回时与 Future.wait 的结果逐条一致。
+      if (!graceStarted) {
+        graceStarted = true;
+        graceTimer = Timer(earlyReadyGrace, () {
+          if (!allDone.isCompleted) allDone.complete();
+        });
+      }
+      remaining--;
+      if (remaining == 0 && !allDone.isCompleted) allDone.complete();
+    }
+
+    for (var i = 0; i < order.length; i++) {
+      () async {
+        final songs = await _searchPlatform(
+          order[i],
+          request,
+          cancelled,
+          errors,
+          effectiveTimeout,
+        );
+        searchResults[i] = songs;
+        note();
+      }();
+    }
+    if (remaining == 0) {
+      graceTimer?.cancel();
+      if (!allDone.isCompleted) allDone.complete();
+    }
+    await allDone.future;
+    graceTimer?.cancel();
+
     if (cancelled()) return const <CrossCandidate>[];
 
     final out = <CrossCandidate>[];
@@ -325,21 +531,25 @@ final class CrossSourceResolver {
     MusicPlatform platform,
     CrossSourceRequest request,
     bool Function() cancelled,
-    List<String>? errors,
-  ) async {
+    List<String>? errors, [
+    Duration? timeout,
+  ]) async {
+    final effectiveTimeout = timeout ?? searchTimeout;
     if (cancelled()) return const <MusicSong>[];
     try {
       final songs = await _searcher(
         platform,
         request.keyword,
-      ).timeout(searchTimeout);
+      ).timeout(effectiveTimeout);
       if (cancelled()) return const <MusicSong>[];
       if (songs.isEmpty) {
         errors?.add('${platform.label} 没搜到');
       }
       return songs;
     } on TimeoutException {
-      errors?.add('${platform.label} 搜索超时（${searchTimeout.inSeconds}s）');
+      errors?.add(
+        '${platform.label} 搜索超时（${effectiveTimeout.inSeconds}s）',
+      );
       return const <MusicSong>[];
     } on Object catch (error) {
       errors?.add('${platform.label} 搜索失败：${_plain(error)}');
@@ -395,6 +605,8 @@ final class CrossSourceResolver {
       platform,
       keyword,
       limit: searchLimit,
+      // 换源只需要歌名/歌手/时长/rid：酷我不再逐首打封面接口。
+      fetchCovers: false,
     );
   }
 

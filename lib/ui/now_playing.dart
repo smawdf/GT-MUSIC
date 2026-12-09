@@ -1189,7 +1189,9 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
           ),
         );
       },
-      child: _fullBleedArtwork(width, plan),
+      // 把全屏 ShaderMask 预先栅格化成独立图层：60fps 的呼吸 Transform
+      // 只搬运 GPU 纹理，不再每帧重算整屏 dstIn 渐变。
+      child: RepaintBoundary(child: _fullBleedArtwork(width, plan)),
     );
   }
 
@@ -2370,7 +2372,12 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   /// 同一张表里出现两遍同样的字是噪声，不是信息。
   Map<String, String> _songInfoRows() {
     final ep = _ep;
-    final total = _total;
+    // 用 EP 元数据兜底：刚切歌还没 buffer 出真实时长时，信息表也显示已知值。
+    final duration = _total > Duration.zero
+        ? _total
+        : (ep != null && ep.duration > 0
+            ? Duration(seconds: ep.duration)
+            : Duration.zero);
     final rid = ep?.rid ?? '';
     final epName = ep?.name ?? '';
     final albumId = _book?.albumId.toString() ?? '';
@@ -2379,7 +2386,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       '标题': _title,
       '歌手': _artist,
       if (epName.isNotEmpty && epName != _title) '回目': epName,
-      '时长': total > Duration.zero ? fmtDur(total) : '',
+      '时长': duration > Duration.zero ? fmtDur(duration) : '',
       '音源': _sourceLabel(),
       '资源 ID': rid,
       if (albumId.isNotEmpty && albumId != ridTail) '专辑 ID': albumId,
@@ -2879,7 +2886,13 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
 
   /// [live] 是 `positionListenable` 这一帧的播放位置（含手势拖动与 pendingSeek 锁）。
   Widget _buildScrubberTrack(double tracking, Duration live) {
-    final total = _total;
+    // 预缓冲期 _total 还是 0：先拿 EP 元数据里的时长顶上，进度条立刻显示
+    // 真实总时长，右侧不再闪 -0:00；彻底未知时才落到原逻辑。
+    final total = _total > Duration.zero
+        ? _total
+        : (_ep != null && _ep!.duration > 0
+            ? Duration(seconds: _ep!.duration)
+            : Duration.zero);
     // 松手后到播放器真正跟上之前，显示的仍是目标位置（pendingSeek 锁）。
     final pending = _pendingSeek;
     final locked =
@@ -2994,7 +3007,9 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                         scale: timeScale,
                         alignment: Alignment.centerRight,
                         child: Text(
-                          AmLayout.amRemaining(total, shownPos),
+                          total <= Duration.zero
+                              ? '--:--'
+                              : AmLayout.amRemaining(total, shownPos),
                           // 右侧「-剩余」比左侧小一号、粗一档（源码 11sp Bold）。
                           style: MeiloType.style(
                             size: AmLayout.timeRemainingSize,
@@ -3374,7 +3389,11 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       title: lyricTitle,
       artist: _artist,
       album: '',
-      duration: _total > Duration.zero ? _total : null,
+      duration: _total > Duration.zero
+          ? _total
+          : (_ep != null && _ep!.duration > 0
+              ? Duration(seconds: _ep!.duration)
+              : null),
       dark: widget.dark,
       // 三档排版偏好（字号 / 对齐 / 字体）由设置页写入 AppState，这里透传。
       // 原先这一处漏传了 lyricScale —— 音乐模式改字号没有任何反应。
@@ -3850,14 +3869,18 @@ class _VolumeStepButton extends StatelessWidget {
     return Semantics(
       button: true,
       label: semanticLabel,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
+      child: _TapPop(
+        pressedScale: 0.92,
         onTap: onTap,
-        child: SizedBox(
-          width: AmLayout.volumeIconHit,
-          height: AmLayout.volumeRowHeight,
+        // 视觉行高仍是 28dp，但命中区扩到 44×44dp（Transform.scale 不改布局）。
+        child: Transform.scale(
+          scale: AmLayout.volumeRowHeight / 44,
+          alignment: Alignment.center,
+          child: SizedBox(
+          width: 44,
+          height: 44,
           // 图标贴外沿对齐，消除原来 Center 造成的左右各 8.5dp 视觉缩进：
-          // 喇叭外缘因此与上方进度条、封面严格垂直对齐。命中区仍 32dp。
+          // 喇叭外缘因此与上方进度条、封面严格垂直对齐。
           child: Align(
             alignment: isRight ? Alignment.centerRight : Alignment.centerLeft,
             child: Transform.translate(
@@ -3895,7 +3918,55 @@ class _VolumeStepButton extends StatelessWidget {
               ),
             ),
           ),
+          ),
         ),
+      ),
+    );
+  }
+}
+
+/// 轻量按压反馈：GestureDetector 竞技场判定 + 0.92 缩放，不改任何布局尺寸。
+/// [Motion.reduced] 打开时停在静止态，只保留点击回调。
+class _TapPop extends StatefulWidget {
+  const _TapPop({
+    required this.child,
+    required this.onTap,
+    this.pressedScale = 0.92,
+  });
+
+  final Widget child;
+  final VoidCallback onTap;
+  final double pressedScale;
+
+  @override
+  State<_TapPop> createState() => _TapPopState();
+}
+
+class _TapPopState extends State<_TapPop> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = Motion.reduced(context);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) {
+        if (!reduced && mounted) setState(() => _pressed = true);
+      },
+      onTapUp: (_) {
+        if (mounted && _pressed) setState(() => _pressed = false);
+      },
+      onTapCancel: () {
+        if (mounted && _pressed) setState(() => _pressed = false);
+      },
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: _pressed && !reduced ? widget.pressedScale : 1.0,
+        duration: reduced
+            ? Duration.zero
+            : const Duration(milliseconds: 120),
+        curve: Curves.easeOutCubic,
+        child: widget.child,
       ),
     );
   }

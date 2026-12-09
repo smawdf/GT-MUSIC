@@ -42,7 +42,7 @@ class SessionCheck {
 
   @override
   String toString() =>
-      'SessionCheck(' + verdict.name + ', ' + (detail ?? '-') + ')';
+      'SessionCheck(${verdict.name}, ${detail ?? '-'})';
 }
 
 /// 「这个平台没有可用的核验接口」的标记串。

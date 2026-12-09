@@ -229,6 +229,43 @@ void main() {
       expect(parseQqSongHits(_qqRichBody), hasLength(3));
       expect(parseQqSongHits(_qqRichBody, limit: 1), hasLength(1));
     });
+
+    test('size_new / size_hires：母带与全景声不被低档体积抢先匹配', () {
+      String badge(String song) => parseQqSongHits(
+        '{"code":0,"data":{"song":{"list":[$song]}}}',
+      ).single.quality;
+
+      // ZQ24 出现在 ZPLY 之前也不能把母带误报成 24bit/128K。
+      expect(
+        badge(
+          '{"songmid":"m1","songname":"母带","interval":200,'
+          '"file":{"size_new":[123456,0,0],"sizehires":999}}',
+        ),
+        '母带',
+      );
+      expect(
+        badge(
+          '{"songmid":"m2","songname":"全景声","interval":200,'
+          '"size_new":[0,123456,0]}',
+        ),
+        '全景声',
+      );
+      expect(
+        badge(
+          '{"songmid":"m3","songname":"Hi-Res","interval":200,'
+          '"size_hires":123456}',
+        ),
+        'Hi-Res',
+      );
+      // 老字段仍然有效：无损不能被新字段抢先吞掉。
+      expect(
+        badge(
+          '{"songmid":"m4","songname":"无损","interval":200,'
+          '"sizeflac":36226753}',
+        ),
+        '无损',
+      );
+    });
   });
 
   group('酷狗音质与封面', () {
@@ -574,9 +611,9 @@ void main() {
     test('专辑：艺人里的 \\u0026 转义要还原成 &', () {
       final rows = parseKuwoAlbums(
         "{'albumlist':[{'albumname':'Six Degrees','albumid':'77',"
-                "'artist':'派伟俊" +
-            r'\u0026' +
-            "周杰伦','musiccnt':'1'}]}",
+        "'artist':'派伟俊"
+        r'\u0026'
+        "周杰伦','musiccnt':'1'}]}",
       );
       expect(rows.single.subtitle, '派伟俊&周杰伦');
     });
@@ -707,6 +744,24 @@ void main() {
       expect(row.subtitle, '周杰伦');
       expect(row.cover, 'https://d/x.png');
       expect(row.meta, '2026-03-25');
+    });
+
+    test('音质徽章：ZPLY 母带、Z3D 全景声，都不被低档格式抢先', () {
+      String badge(String formats) => parseMiguPcSongs(
+        '[{"contentId":"C1","songName":"测试","duration":200,'
+        '"audioFormats":$formats}]',
+      ).single.quality;
+
+      // ZQ24 排在 ZPLY 前面：按 rank 取最高档，母带不能被 24bit 抢走。
+      expect(
+        badge(
+          '[{"formatType":"ZQ24"},{"formatType":"ZPLY"},'
+          '{"formatType":"SQ"},{"formatType":"PQ"}]',
+        ),
+        '母带',
+      );
+      // 只有 Z3D 时必须报全景声，不能落到 PQ/128K。
+      expect(badge('[{"formatType":"PQ"},{"formatType":"Z3D"}]'), '全景声');
     });
 
     test('歌手：data[] 取 singerId / singer / imgs，粉丝数折成万', () {

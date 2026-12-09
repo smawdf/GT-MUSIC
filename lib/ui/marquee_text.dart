@@ -80,17 +80,22 @@ double marqueeScrollBegin({
 LinearGradient marqueeEdgeGradient({
   required double edgeFraction,
   required bool fadeLeft,
+  double? leftFade,
 }) {
   final e = edgeFraction.clamp(0.0, 0.5);
   const solid = Color(0xFFFFFFFF);
+  // 兼容旧调用：不传 leftFade 时沿用 fadeLeft 的 0/1 全量渐隐。
+  final fade = (leftFade ?? (fadeLeft ? 1.0 : 0.0)).clamp(0.0, 1.0);
+  Color left(int fadedArgb) =>
+      Color.lerp(solid, Color(fadedArgb), fade)!;
   return LinearGradient(
     begin: Alignment.centerLeft,
     end: Alignment.centerRight,
     colors: <Color>[
-      fadeLeft ? const Color(0x00FFFFFF) : solid,
-      fadeLeft ? const Color(0x2BFFFFFF) : solid,
-      fadeLeft ? const Color(0x59FFFFFF) : solid,
-      fadeLeft ? const Color(0xB3FFFFFF) : solid,
+      left(0x00FFFFFF),
+      left(0x2BFFFFFF),
+      left(0x59FFFFFF),
+      left(0xB3FFFFFF),
       solid,
       solid,
       const Color(0xB3FFFFFF),
@@ -354,7 +359,13 @@ class _MarqueeTextState extends State<MarqueeText>
               final scrolled = timeline.value > 0.001;
               return ShaderMask(
                 blendMode: BlendMode.dstIn,
-                shaderCallback: (rect) => _edgeShader(rect, fadeLeft: scrolled),
+                shaderCallback: (rect) => _edgeShader(
+                  rect,
+                  fadeLeft: scrolled,
+                  // 首帧 timeline 刚离 0 就把左端整道渐隐拉满，看着像「闪一下」；
+                  // 60ms 内线性淡入左渐隐，第一个字平滑地融进边缘。
+                  leftFade: (timeline.value / 0.06).clamp(0.0, 1.0),
+                ),
                 child: Transform.translate(
                   offset: Offset(-_travel * timeline.value, 0),
                   child: child,
@@ -371,11 +382,15 @@ class _MarqueeTextState extends State<MarqueeText>
   ///
   /// [fadeLeft] 为假时左端四段直接用不透明色 —— 起点状态下第一个字不会被
   /// 那道「从 0 开始」的过渡带压灰，右端的渐隐保留（它是「后面还有字」的提示）。
-  Shader _edgeShader(Rect rect, {required bool fadeLeft}) {
+  Shader _edgeShader(Rect rect, {
+    required bool fadeLeft,
+    double leftFade = 1.0,
+  }) {
     final e = (widget.edgeWidth / math.max(rect.width, 1)).clamp(0.0, 0.5);
     return marqueeEdgeGradient(
       edgeFraction: e,
       fadeLeft: fadeLeft,
+      leftFade: leftFade,
     ).createShader(rect);
   }
 }

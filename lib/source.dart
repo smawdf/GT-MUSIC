@@ -504,9 +504,14 @@ class MediaProbe {
 String? describeTierMismatch(MusicQuality wanted, MediaProbe p) {
   final f = p.format;
   if (f == null) return null;
+  // 全景声单独放行：5.1/6 声道 FLAC（网易云 sky、QQ Q000）与 E-AC-3 的
+  // m4a 容器都算命中，不走下面的「无损必须是 flac」判据。
+  if (wanted == MusicQuality.atmos) {
+    if (f == 'flac' || f == 'm4a') return null;
+    return '要的是全景声，回包是 $f';
+  }
   const lossless = <MusicQuality>{
     MusicQuality.master,
-    MusicQuality.atmos,
     MusicQuality.hires,
     MusicQuality.flac24bit,
     MusicQuality.flac,
@@ -553,11 +558,26 @@ MusicQuality measuredQualityOf(MediaProbe probe, MusicQuality fallback) {
     final bits = probe.bits ?? 16;
     final rate = probe.sampleRate ?? 44100;
     final channels = probe.channels ?? 2;
-    // 真母带：24bit 起、采样率 ≥ 88.2kHz、立体声。5.1 的「全景声」不算母带。
-    if (bits >= 24 && rate >= 88200 && channels <= 2) {
-      return MusicQuality.master;
+    // 多声道 FLAC 就是 5.1/6 声道「全景声」（网易云 sky / QQ Q000）。
+    if (channels > 2) return MusicQuality.atmos;
+    // 平台把空间音频下混成 2 声道 24bit（网易云 jyeffect）：按请求档认全景声。
+    if (fallback == MusicQuality.atmos && bits >= 24) {
+      return MusicQuality.atmos;
     }
-    if (bits >= 24) return MusicQuality.flac24bit;
+    // 真母带：24bit 起、采样率 ≥ 176.4kHz。
+    if (bits >= 24 && rate >= 176400) return MusicQuality.master;
+    // 88.2~96kHz 24bit：请求母带时仍按母带放行，否则如实报 Hi-Res。
+    if (bits >= 24 && rate >= 88200) {
+      return fallback == MusicQuality.master
+          ? MusicQuality.master
+          : MusicQuality.hires;
+    }
+    // 24bit 但不足 88.2kHz：请求 Hi-Res 的平台按 Hi-Res 放行，否则 24Bit。
+    if (bits >= 24) {
+      return fallback == MusicQuality.hires
+          ? MusicQuality.hires
+          : MusicQuality.flac24bit;
+    }
     return MusicQuality.flac;
   }
   if (format == 'mp3') {
@@ -570,6 +590,8 @@ MusicQuality measuredQualityOf(MediaProbe probe, MusicQuality fallback) {
         : MusicQuality.k128;
   }
   if (format == 'm4a') {
+    // E-AC-3 全景声装在 m4a 里，码率判据会把它误报成 320K。
+    if (fallback == MusicQuality.atmos) return MusicQuality.atmos;
     final br = probe.bitrate ?? 0;
     return br >= 256 ? MusicQuality.k320 : MusicQuality.k128;
   }

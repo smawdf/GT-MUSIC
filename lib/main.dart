@@ -127,32 +127,37 @@ void main() async {
   // 音频焦点改由 PlayerService 自己接管：别的 App 抢走焦点再还回来时，
   // 「用户按过暂停就不续播、我们在放才续播」的规则在 PlayerService 里实现。
   PlayerService.handleSystemInterruptions = true;
-  await LiquidGlassWidgets.initialize();
-  // Skia（模拟器 / 无 Vulkan 老机）上库的玻璃只剩磨砂、没有折射，底栏那三块
-  // 玻璃改走 lib/core/skia_glass.dart 的自采样面 —— shader 先编译好，
-  // 免得首帧透明再跳变。Impeller 上这个调用直接返回。
-  await warmUpSkiaGlass();
-  final themeCtrl = await ThemeController.load();
+  // 这些启动任务彼此独立：一起等，避免冷启动时把各自的文件/网络延迟串成一条线。
+  // JustAudioBackground.init 必须留在最前面（第一个 AudioPlayer 之前完成）。
+  final results = await Future.wait<Object?>(<Future<Object?>>[
+    LiquidGlassWidgets.initialize(),
+    warmUpSkiaGlass(),
+    ThemeController.load(),
+    SkinController.load(),
+    ModeController.load(),
+    loadSourceRules(
+      // 声明式音源：assets/sources/rules.json 打底，叠一次版本更高的远程规则。
+      // 远程地址由 --dart-define=SRC_RULES_URL=… 注入，没注入就只读内置文件。
+      // 三层都不拦启动：文件缺失、远程拉不到、规则被白名单拒掉，都只意味着
+      // 「按现有的链路跑」；每种原因都打日志，不静默吞。
+      fetchRemote: kSourceRuleRemoteUrl.isEmpty
+          ? null
+          : () => fetchRuleFile(kSourceRuleRemoteUrl),
+      cache: const PrefsRuleCache(),
+    ),
+  ]);
+  final themeCtrl = results[2] as ThemeController;
   // 皮肤开关（动态主题 / 强调色 / 字间距 / 液态玻璃）在这里读一次，
   // 再用 SkinScope 罩住整棵树：页面就地取，不必把控制器塞进 Shell 那 20 多个
   // 构造参数里一层层往下透传。
-  final skin = await SkinController.load();
+  final skin = results[3] as SkinController;
   // 内容模式已收口成音乐：听书那套独立界面（听书版搜索、书架分区、模式开关）
   // 全部退出决策链，整站按音乐 App 走。这里仍然读一次盘并把值钉成 music ——
   // 老版本落盘的 'book' 会在启动时被就地改回，用户不再看到切换入口。
   // set 同值早返回，所以已是 music 时不写盘、不通知。
-  final mode = await ModeController.load();
+  final mode = results[4] as ModeController;
   await mode.set(AppMode.music);
-  // 声明式音源：assets/sources/rules.json 打底，叠一次版本更高的远程规则。
-  // 远程地址由 --dart-define=SRC_RULES_URL=… 注入，没注入就只读内置文件。
-  // 三层都不拦启动：文件缺失、远程拉不到、规则被白名单拒掉，都只意味着
-  // 「按现有的链路跑」；每种原因都打日志，不静默吞。
-  final rules = await loadSourceRules(
-    fetchRemote: kSourceRuleRemoteUrl.isEmpty
-        ? null
-        : () => fetchRuleFile(kSourceRuleRemoteUrl),
-    cache: const PrefsRuleCache(),
-  );
+  final rules = results[5] as SourceRuleSet;
   for (final e in rules.errors) {
     debugPrint('[音源规则] $e');
   }
@@ -1136,20 +1141,25 @@ class _ShellState extends State<Shell>
   }
 
   Future<void> _boot() async {
-    await _state.load();
-    if (!mounted) return;
-    // B 站登录态给 bili.dart 的网络层用（SESSDATA → 大会员音轨）。
-    try {
-      final ab = await const AccountStore().load();
-      if (!mounted) return;
-      BiliAuth.cookie = ab.cookieOf(AccountPlatform.bili);
-    } catch (_) {}
-    if (!mounted) return;
-
-    // 随包的社区音源脚本只在首次启动播一次；必须排在 loadSettings 之前 ——
-    // 脚本表是 loadSettings 从 prefs 读回来塞进 state 的（见 state.dart 的
-    // savedScripts 分支），播完再读才有内容。
-    await LxSeed.seedIfNeeded();
+    // 彼此无依赖的初始加载并发进行；loadSettings 必须等 LxSeed 播完，
+    // 所以它和播放器初始化仍留在后面按序执行。
+    await Future.wait<void>(<Future<void>>[
+      _state.load(),
+      // B 站登录态给 bili.dart 的网络层用（SESSDATA → 大会员音轨）。
+      // 登录态是可选增强，失败不该拦住整个启动。
+      () async {
+        try {
+          final ab = await const AccountStore().load();
+          if (!mounted) return;
+          BiliAuth.cookie = ab.cookieOf(AccountPlatform.bili);
+        } catch (_) {}
+      }(),
+      // 随包的社区音源脚本只在首次启动播一次；必须排在 loadSettings 之前 ——
+      // 脚本表是 loadSettings 从 prefs 读回来塞进 state 的（见 state.dart 的
+      // savedScripts 分支），播完再读才有内容。
+      LxSeed.seedIfNeeded(),
+      _localMusic.load(),
+    ]);
     if (!mounted) return;
     await _state.loadSettings(); // 设置页开关 + 上次播放进度
     if (!mounted) return;
@@ -1158,8 +1168,6 @@ class _ShellState extends State<Shell>
     await _player.init();
     if (!mounted) return;
     await _player.restoreMode();
-    if (!mounted) return;
-    await _localMusic.load();
     if (!mounted) return;
     _homeWidget.bindActions((action) {
       if (!mounted) return;
@@ -1395,12 +1403,25 @@ class _ShellState extends State<Shell>
   /// [gen] 由 [_applyBookColor] 在换书那一刻分配：代数必须在那里就推进，不能等
   /// 函数内部才自增 —— 切到没有封面的书会直接跳过本函数，上一本迟到的结果就会
   /// 以「代数没变」的身份通过校验，盖到新书上。
-  Future<void> _syncCoverSeedFromImage(String url, int gen) async {
+  Future<void> _syncCoverSeedFromImage(
+    String url,
+    int gen, {
+    CoverPalette? samplerPalette,
+  }) async {
     if (url.isEmpty) return;
     // 档位在发起时就定死：await 期间用户又切了档，这一发也按旧档收尾，
     // 新档由 [_onSkinChanged] 另起一轮（那一轮推进代数，把这一发作废）。
     final bool vivid = MeiloSkin.vividCover;
     _seedTriedVivid = vivid;
+    // 封面取色与全局种子原本会各自解码同一张图：CoverSampler 已经拿到色板时，
+    // 直接复用它的 accent 作为种子（真实色板就是量化后的结果），不再让
+    // ColorScheme.fromImageProvider 重复解码、量化整张封面。
+    if (samplerPalette != null) {
+      if (!mounted || gen != _seedGen) return;
+      _coverSeedUrl = url;
+      kCoverSeed.value = samplerPalette.accent;
+      return;
+    }
     try {
       // 优先复用 CoverCache 已落盘的本地封面文件，避免二次走网络且响应更快。
       final String? cachedPath =
@@ -1486,9 +1507,23 @@ class _ShellState extends State<Shell>
     if (bgMode == PlayerBackground.cover) {
       unawaited(MeshFlowBackdrop.prewarm(url));
     }
-    // 全局主题种子：从已加载/同一缓存的封面位图取主色（真封面颜色）。
-    _syncCoverSeedFromImage(url, seedGen);
+    // 全局主题种子与调色板共用同一次 CoverSampler 解码/量化结果：
+    // 同步命中色板就喂给种子，避免 ColorScheme.fromImageProvider 再解一遍大图；
+    // 未命中时才走它自己的封面缓存链路。种子 gen/URL/mounted 校验保持不变。
+    // 先让 CoverSampler 解码/量化同一张封面：已缓存则同步拿到色板，首次则
+    // 等它这一次解码完成，再把结果同时用于调色板和全局种子，避免
+    // ColorScheme.fromImageProvider 对同一 URL 再解一遍整图。
+    final presetPalette = CoverSampler.peekMemo(url);
+    if (presetPalette != null) {
+      _syncCoverSeedFromImage(url, seedGen, samplerPalette: presetPalette);
+    }
     CoverSampler.fromUrl(url).then((p) {
+      if (p != null &&
+          presetPalette == null &&
+          seedGen == _seedGen &&
+          mounted) {
+        _syncCoverSeedFromImage(url, seedGen, samplerPalette: p);
+      }
       if (p == null || gen != _palGen || !mounted) return;
       setState(() => _pal = p);
       // 先更新响应式第二色相（真实第二族色；没有则 null），再按需补主种子，
@@ -2974,6 +3009,11 @@ class _ShellState extends State<Shell>
     // 一律渲染在底栏 + 迷你条之下。搜索页键盘弹起时同样只断交互，键盘收起
     // 后底栏立刻恢复可见 —— 不再用层栈非空一刀切。
     final showBottomBars = _topLayer != _Layer.nowPlaying && !keyboardOpen;
+    // 收起/拖拽/入场期间底栏虽被盖住，玻璃采样器仍须继续抓背景：否则落位
+    // 那一刻纹理是旧的，液态玻璃会闪一下。
+    final sampleBottomGlass = showBottomBars ||
+        (!keyboardOpen &&
+            (_closingPlay || _draggingPlay || _playEnter.isAnimating));
     // 播放页形变期间不 offstage 底层那页：容器是从迷你条原位长出来的，
     // 底下必须可见，背景由 sheet 自己的 backdrop 层接走（判据见
     // lib/ui/player_sheet.dart 的 playerHidesUnderlying，那里写了为什么）。
@@ -3308,21 +3348,12 @@ class _ShellState extends State<Shell>
                   !_playEnter.isAnimating &&
                   _edgeSwipeProgress.value <= 0 &&
                   p >= 1.0;
-              // 回缩收尾（p: 0.35 → 0.0）底栏从下方 16dp 平滑微升淡入，
-              // 替代过去在 p = 1.0 那一帧 Offstage 突然蹦出来。
-              final reveal = _closingPlay
-                  ? (1.0 - p / 0.35).clamp(0.0, 1.0)
-                  : 1.0;
-              return Offstage(
-                offstage: settled || reveal <= 0.001,
-                child: Opacity(
-                  opacity: reveal,
-                  child: Transform.translate(
-                    offset: Offset(0, 16 * (1 - reveal)),
-                    child: child!,
-                  ),
-                ),
-              );
+              // 收尾只用 Offstage 切换，绝不在 GlassBackdropGroup 外面套
+              // 半透明 Opacity（0 < alpha < 1）：那会压出离屏 OpacityLayer
+              // （saveLayer），子树的 BackdropFilter/GlassContainer 就采不到
+              // 底下页面，nav 与迷你条会集体失去液态玻璃。落位前一直绘制，
+              // 由播放页自身的淡入淡出接管观感。
+              return Offstage(offstage: settled, child: child!);
             },
           ),
         ),
@@ -3457,7 +3488,7 @@ class _ShellState extends State<Shell>
         child: skiaGlassNeedsSampling
             ? SkiaGlassSampler(
                 backgroundKey: _pageBgKey,
-                enabled: showBottomBars,
+                enabled: sampleBottomGlass,
                 child: content,
               )
             : content,

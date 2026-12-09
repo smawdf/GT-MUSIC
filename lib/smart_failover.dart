@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'music_platform.dart';
@@ -455,6 +456,20 @@ final class SmartFailoverRequest {
   final bool Function()? isCancelled;
 
   MusicPlatform? get platform => MusicPlatform.fromRid(rid);
+
+  /// 派生一份只换取消信号的请求（single-flight 把「所有 waiter 都取消」
+  /// 聚合给底层用，原请求自身的取消判断仍留给每个 waiter 独立检查）。
+  SmartFailoverRequest copyWith({bool Function()? isCancelled}) =>
+      SmartFailoverRequest(
+        title: title,
+        artist: artist,
+        rid: rid,
+        wanted: wanted,
+        seconds: seconds,
+        config: config,
+        scripts: scripts,
+        isCancelled: isCancelled ?? this.isCancelled,
+      );
 }
 
 /// 「某平台 + 某脚本 + 某档位」的一次独立解析结果。
@@ -618,6 +633,109 @@ final class SmartFailoverCancelled implements Exception {
 /// 预算不是「一共 8 次」那种一刀切：跨平台/跨脚本阶段会**预留**降音质所需的
 /// 3 次（320K 与 128K 至少各一次，再加一次 320K 失败），因此只要没关降音质，
 /// 就一定能走到 320K / 128K；单次尝试还可能因为脚本未声明该档而零成本跳过。
+/// 一次解析的轻量结果缓存（TTL 12 分钟，LRU 200）。
+final class SmartResultCache {
+  SmartResultCache({this.ttl = const Duration(minutes: 12), this.maxEntries = 200});
+
+  final Duration ttl;
+  final int maxEntries;
+
+  final Map<String, _SmartCacheEntry> _entries = <String, _SmartCacheEntry>{};
+
+  /// 飞行中的解析。放在共享缓存里，父实例与所有 fork() 共用同一张表，
+  /// 相同 key 的并发请求才能真正合并。
+  final Map<String, _InflightResolve> _inflight = <String, _InflightResolve>{};
+
+  SmartHit? get(String key, {bool cancelled = false}) {
+    if (cancelled) return null;
+    final entry = _entries[key];
+    if (entry == null) return null;
+    final age = DateTime.now().difference(entry.storedAt);
+    if (age >= ttl || age.isNegative) {
+      _entries.remove(key);
+      return null;
+    }
+    // LRU: 命中后移到末尾。
+    _entries.remove(key);
+    _entries[key] = entry;
+    return entry.hit;
+  }
+
+  void put(String key, SmartHit hit) {
+    if (_entries.containsKey(key)) _entries.remove(key);
+    _entries[key] = _SmartCacheEntry(hit, DateTime.now());
+    while (_entries.length > maxEntries) {
+      _entries.remove(_entries.keys.first);
+    }
+  }
+
+  void invalidateRid(String rid) {
+    final prefix = '$rid|';
+    final toRemove = <String>[
+      for (final MapEntry(key: k, value: v) in _entries.entries)
+        if (k.startsWith(prefix) || v.hit.rid == rid) k,
+    ];
+    for (final k in toRemove) {
+      _entries.remove(k);
+    }
+  }
+
+  void clear() {
+    _entries.clear();
+    _inflight.clear();
+  }
+
+}
+
+final class _SmartCacheEntry {
+  const _SmartCacheEntry(this.hit, this.storedAt);
+  final SmartHit hit;
+  final DateTime storedAt;
+}
+
+/// 一次解析期间的可变状态（每次 resolve 新建一个，天然并发安全）。
+final class _ResolveSession {
+  int attempts = 0;
+  final Set<String> tried = <String>{};
+  final Map<String, _CachedLink> linkCache = <String, _CachedLink>{};
+  final Stopwatch clock = Stopwatch();
+  bool downgradeRan = false;
+  bool budgetExhausted = false;
+  final List<String> errors = <String>[];
+
+  /// `_candidates(request, platforms)` 的按平台列表缓存，避免跨屏/降音质重复搜索。
+  final Map<String, List<SmartCandidate>> candidateCache =
+      <String, List<SmartCandidate>>{};
+
+  void Function()? onRecordErrors;
+}
+
+/// 正在进行的单次解析（single-flight）。
+///
+/// 每个 waiter（leader / follower）注册自己的取消检查器；底层的 isCancelled
+/// 只在「所有 waiter 都取消」时才为 true，这样一个人取消不会拖垮别人的解析。
+final class _InflightResolve {
+  _InflightResolve(this.future);
+
+  final Future<SmartHit> future;
+
+  /// 每个 waiter 一个 token，值为它自己的取消检查器。
+  final Map<Object, bool Function()> waiters = <Object, bool Function()>{};
+
+  /// true 当且仅当已无活跃 waiter，或所有已注册 waiter 的取消检查器都返回 true。
+  bool allWaitersCancelled() =>
+      waiters.isEmpty || waiters.values.every((check) => check());
+
+  /// 注册一个 waiter 的取消检查器，返回稍后移除它的 token。
+  Object addWaiter(bool Function() check) {
+    final token = Object();
+    waiters[token] = check;
+    return token;
+  }
+
+  void removeWaiter(Object token) => waiters.remove(token);
+}
+
 final class SmartMusicResolver {
   SmartMusicResolver({
     required this.attempt,
@@ -626,18 +744,24 @@ final class SmartMusicResolver {
     this.maxAttempts = 24,
     this.budget = const Duration(seconds: 36),
     this.reservedForDowngrade = 3,
-  });
+    this.hedgeDelay = const Duration(milliseconds: 180),
+    this.maxRaceConcurrency = 3,
+    this.enableResultCache = false,
+    SmartResultCache? sharedResultCache,
+  }) : sharedResultCache = sharedResultCache ?? SmartResultCache();
 
   final SmartAttemptFn attempt;
   final SmartCandidateFn findCandidates;
   final SmartCapabilityFn? canServe;
 
-  /// 并发安全地克隆一份编排器：共享无状态回调与配置，但每次解析的可变
-  /// 状态（attempts / tried / cache / errors …）留在各自实例里，互不踩踏。
+  /// 并发安全地克隆一份编排器：共享回调与结果缓存，但每次解析的可变状态
+  /// （attempts / tried / cache / errors …）留在各自的 session 里，互不踩踏。
   SmartMusicResolver fork({
     int? maxAttempts,
     Duration? budget,
     int? reservedForDowngrade,
+    Duration? hedgeDelay,
+    int? maxRaceConcurrency,
   }) => SmartMusicResolver(
     attempt: attempt,
     findCandidates: findCandidates,
@@ -645,6 +769,10 @@ final class SmartMusicResolver {
     maxAttempts: maxAttempts ?? this.maxAttempts,
     budget: budget ?? this.budget,
     reservedForDowngrade: reservedForDowngrade ?? this.reservedForDowngrade,
+    hedgeDelay: hedgeDelay ?? this.hedgeDelay,
+    maxRaceConcurrency: maxRaceConcurrency ?? this.maxRaceConcurrency,
+    enableResultCache: enableResultCache,
+    sharedResultCache: sharedResultCache,
   );
 
   /// 总尝试次数上限（不含命中缓存的秒播）。
@@ -656,26 +784,123 @@ final class SmartMusicResolver {
   /// 跨平台/跨脚本阶段给降音质预留的次数。
   final int reservedForDowngrade;
 
-  int _attempts = 0;
-  final Set<String> _tried = <String>{};
-  final Map<String, _CachedLink> _cache = <String, _CachedLink>{};
-  final Stopwatch _clock = Stopwatch();
-  bool _downgradeRan = false;
-  bool _budgetExhausted = false;
-  final List<String> _errors = <String>[];
+  /// 备份候选的错峰 hedging 延迟。
+  final Duration hedgeDelay;
+
+  /// 同时 racing 的候选上限。
+  final int maxRaceConcurrency;
+
+  /// 跨轮结果缓存开关（默认关，保持单测「同 rid 二次调用必发新请求」语义）。
+  final bool enableResultCache;
+
+  /// 与 fork() 出来的实例共享的结果缓存。
+  final SmartResultCache sharedResultCache;
+
+  /// 失效某 rid 的所有缓存（播放器检测到过期/403/preview URL 时调用）。
+  void invalidateHit(String rid) => sharedResultCache.invalidateRid(rid);
+
+  /// 清空共享结果缓存。
+  void clearSharedCache() => sharedResultCache.clear();
+
+  List<String> _lastErrors = const <String>[];
 
   /// 最近一轮的失败清单（诊断用；解析失败异常里也会带摘要）。
-  List<String> get lastErrors => List<String>.unmodifiable(_errors);
+  List<String> get lastErrors => List<String>.unmodifiable(_lastErrors);
+
+  /// 结果缓存键：rid + 目标档位 + 影响解析顺序的配置签名。
+  String _resultKey(SmartFailoverRequest r) {
+    final c = r.config;
+    final scripts = <String>[
+      for (final s in r.scripts)
+        if (s.enabled) s.id,
+    ];
+    return '${r.rid}|${r.wanted.id}|${c.enabled}|${c.strategyOrder.map((s) => s.id).join(',')}'
+        '|${c.crossPlatform}|${c.crossScript}|${c.qualityMode.id}'
+        '|${c.platformOrder.map((p) => p.id).join(',')}'
+        '|${c.activeScriptId ?? ''}|${scripts.join(',')}';
+  }
 
   /// 解析一首歌。失败抛 [SourceException]；取消抛 [SmartFailoverCancelled]。
   Future<SmartHit> resolve(SmartFailoverRequest request) async {
-    _attempts = 0;
-    _tried.clear();
-    _cache.clear();
-    _errors.clear();
-    _downgradeRan = false;
-    _budgetExhausted = false;
-    _clock
+    if (_cancelled(request)) throw const SmartFailoverCancelled();
+    // ① 缓存命中：0ms 秒回。
+    if (enableResultCache) {
+      final cached = sharedResultCache.get(_resultKey(request));
+      if (cached != null) return cached;
+    }
+
+    // ② Single-flight：相同 key 的解析已在飞行中，合并等待。
+    final key = _resultKey(request);
+    final inflight = enableResultCache ? sharedResultCache._inflight[key] : null;
+    if (inflight != null) {
+      // 每个 waiter 独立注册自己的取消检查器；底层只有「全员取消」才停。
+      final token = inflight.addWaiter(() => _cancelled(request));
+      try {
+        if (_cancelled(request)) throw const SmartFailoverCancelled();
+        final hit = await inflight.future;
+        if (_cancelled(request)) throw const SmartFailoverCancelled();
+        return hit;
+      } finally {
+        inflight.removeWaiter(token);
+      }
+    }
+
+    final Completer<SmartHit> completer = Completer<SmartHit>();
+    final entry = _InflightResolve(completer.future);
+
+    // Leader 的 token：底层 isCancelled 只在所有 waiter（含 leader）都取消
+    // 时才 true。已在入口就取消的 leader 不注册 —— 它的结果没人要，别让它
+    // 在 follower 加入前掐断底层解析。leader 中途取消时立刻摘掉 token，
+    // 这样仍有活跃 follower 时底层继续跑完。
+    Object? leaderToken;
+    if (!_cancelled(request)) {
+      leaderToken = entry.addWaiter(() => _cancelled(request));
+    }
+    if (enableResultCache) sharedResultCache._inflight[key] = entry;
+
+    // 派生的请求：底层所有 _checkCancel 走「所有 waiter 都取消」。
+    // 轮询时顺带把已取消的 leader token 摘掉，避免它拖住仍有 follower 的 run。
+    bool sharedCancelled() {
+      if (leaderToken != null && _cancelled(request)) {
+        entry.removeWaiter(leaderToken!);
+        leaderToken = null;
+      }
+      return entry.allWaitersCancelled();
+    }
+
+    final sharedRequest = request.copyWith(isCancelled: sharedCancelled);
+
+    try {
+      final hit = await _resolveUncached(sharedRequest);
+      if (!completer.isCompleted) completer.complete(hit);
+      // Leader 自己的取消判断：若中途被取消且还有 follower，仍抛取消，
+      // 但底层已经把结果 complete 给 follower 了。
+      if (_cancelled(request)) throw const SmartFailoverCancelled();
+      return hit;
+    } on Object catch (error, stack) {
+      if (!completer.isCompleted) completer.completeError(error, stack);
+      // 消费掉可能的 unhandled error（follower 不再等待时）。
+      // catchError 必须返回 Future<SmartHit>，这里的值永远不会被任何人看到。
+      unawaited(completer.future.then(
+        (_) {},
+        onError: (Object _, StackTrace _) {},
+      ));
+      rethrow;
+    } finally {
+      if (leaderToken != null) entry.removeWaiter(leaderToken!);
+      if (enableResultCache &&
+          sharedResultCache._inflight[key] == entry) {
+        sharedResultCache._inflight.remove(key);
+      }
+    }
+  }
+
+  Future<SmartHit> _resolveUncached(SmartFailoverRequest request) async {
+    final session = _ResolveSession();
+    session.onRecordErrors = () {
+      _lastErrors = List<String>.unmodifiable(session.errors);
+    };
+    session.clock
       ..reset()
       ..start();
 
@@ -697,6 +922,7 @@ final class SmartMusicResolver {
     // 第 0 步：原平台首选脚本 + 用户首选音质。
     if (primary != null) {
       final hit = await _tryTier(
+        session: session,
         request: request,
         origin: origin,
         originScriptId: primaryId,
@@ -706,14 +932,20 @@ final class SmartMusicResolver {
         script: primary,
         inDowngrade: false,
       );
-      if (hit != null) return hit;
+      if (hit != null) {
+        _lastErrors = List<String>.unmodifiable(session.errors);
+        if (enableResultCache) sharedResultCache.put(_resultKey(request), hit);
+        return hit;
+      }
     } else {
-      _errors.add('${origin.label} 没有已启用的音源脚本');
+      session.errors.add('${origin.label} 没有已启用的音源脚本');
+      session.onRecordErrors?.call();
     }
 
     // 总开关关掉：首选失败即止。
     if (!config.enabled) {
-      throw SourceException(_failureText(), kind: SourceErrorKind.parse);
+      session.onRecordErrors?.call();
+      throw SourceException(_failureText(session), kind: SourceErrorKind.parse);
     }
 
     // 严格按用户排的顺序执行已启用的策略。
@@ -722,35 +954,43 @@ final class SmartMusicResolver {
       _checkCancel(request);
       final hit = switch (strategy) {
         FallbackStrategy.crossPlatform => await _runCrossPlatform(
+          session,
           request,
           origin,
           primaryId,
           enabledScripts,
         ),
         FallbackStrategy.crossScript => await _runCrossScript(
+          session,
           request,
           origin,
           primaryId,
           enabledScripts,
         ),
         FallbackStrategy.downgradeQuality => await _runDowngrade(
+          session,
           request,
           origin,
           primaryId,
           enabledScripts,
         ),
       };
-      if (hit != null) return hit;
+      if (hit != null) {
+        _lastErrors = List<String>.unmodifiable(session.errors);
+        if (enableResultCache) sharedResultCache.put(_resultKey(request), hit);
+        return hit;
+      }
     }
 
     // 最后一搏：前面的策略可能在预算耗尽 / 没走到降音质阶段之前，就已经
     // 由「要母带实得 320K」这类请求缓存过一条实测可播的低档直链。
     // 严格尊重总开关与降音质开关 —— QualityFallbackMode.off 一律不救，
     // 保证「只要精确档位」的用例 100% 不变。
-    if (config.enabled && config.downgradeEnabled && _cache.isNotEmpty) {
-      final best = _bestCachedLink(origin, primaryId);
+    if (config.enabled && config.downgradeEnabled && session.linkCache.isNotEmpty) {
+      final best = _bestCachedLink(session, origin, primaryId);
       if (best != null) {
-        return _hitOf(
+        final hit = _hitOf(
+          session: session,
           request: request,
           origin: origin,
           originScriptId: primaryId,
@@ -762,17 +1002,21 @@ final class SmartMusicResolver {
           url: best.url,
           reused: true,
         );
+        session.onRecordErrors?.call();
+        if (enableResultCache) sharedResultCache.put(_resultKey(request), hit);
+        return hit;
       }
     }
 
-    throw SourceException(_failureText(), kind: SourceErrorKind.parse);
+    session.onRecordErrors?.call();
+    throw SourceException(_failureText(session), kind: SourceErrorKind.parse);
   }
 
   /// 从缓存里挑最好的一条可播直链：实测档位最高者优先；同档位时优先
-  /// 原平台 → 首选脚本 → 第一次缓存到的（_cache 保留插入顺序）。
-  _CachedLink? _bestCachedLink(MusicPlatform origin, String? primaryId) {
+  /// 原平台 → 首选脚本 → 第一次缓存到的（linkCache 保留插入顺序）。
+  _CachedLink? _bestCachedLink(_ResolveSession session, MusicPlatform origin, String? primaryId) {
     _CachedLink? best;
-    for (final cached in _cache.values) {
+    for (final cached in session.linkCache.values) {
       if (best == null) {
         best = cached;
         continue;
@@ -801,15 +1045,93 @@ final class SmartMusicResolver {
 
   // ── 策略 ────────────────────────────────────────────────────────────────
 
+  /// 通用 staggered hedged racing: 依次尝试 [items]，候选 0 立即启动；
+  /// 仅当它 [hedgeDelay] 内未完成时，才启动候选 1（最多 [maxRaceConcurrency] 并发）。
+  /// 候选 0 快速返回（如单测里的 microtask）时，候选 1 绝不会被调用。
+  Future<SmartHit?> _raceCandidates<T>({
+    required SmartFailoverRequest request,
+    required List<T> items,
+    required Future<SmartHit?> Function(T item) run,
+  }) async {
+    if (items.isEmpty) return null;
+    if (items.length == 1 || maxRaceConcurrency <= 1) return run(items.first);
+
+    final completer = Completer<SmartHit?>();
+    var nextIndex = 0;
+    var active = 0;
+    var settled = false;
+    final timers = <Timer>[];
+
+    void launchNext() {
+      if (settled || nextIndex >= items.length) return;
+      final index = nextIndex++;
+      active++;
+      run(items[index]).then(
+        (hit) {
+          active--;
+          if (hit != null) {
+            settled = true;
+            for (final t in timers) {
+              t.cancel();
+            }
+            if (!completer.isCompleted) completer.complete(hit);
+          } else if (!settled) {
+            // 失败立即补位下一个，不等 hedgeDelay。
+            launchNext();
+            if (active == 0 && nextIndex >= items.length) {
+              settled = true;
+              for (final t in timers) {
+                t.cancel();
+              }
+              if (!completer.isCompleted) completer.complete(null);
+            }
+          }
+        },
+        onError: (Object _) {
+          active--;
+          if (!settled) {
+            launchNext();
+            if (active == 0 && nextIndex >= items.length) {
+              settled = true;
+              for (final t in timers) {
+                t.cancel();
+              }
+              if (!completer.isCompleted) completer.complete(null);
+            }
+          }
+        },
+      );
+    }
+
+    launchNext(); // 候选 0 立即启动。
+    // 候选 0 未 settle 时，按 hedgeDelay 逐级启动最多 maxRaceConcurrency 个。
+    for (var i = 1; i < maxRaceConcurrency && i < items.length; i++) {
+      final timer = Timer(hedgeDelay * i, () {
+        if (!settled && active < maxRaceConcurrency) launchNext();
+      });
+      timers.add(timer);
+    }
+
+    // 全部同步失败但仍有未启动的候选时，launchNext 会在失败回调里补位。
+    return completer.future;
+  }
+
   Future<SmartHit?> _runCrossScript(
+    _ResolveSession session,
     SmartFailoverRequest request,
     MusicPlatform origin,
     String? primaryId,
     List<LxScriptRef> enabledScripts,
   ) async {
-    for (final script in enabledScripts) {
-      if (script.id == primaryId) continue;
-      final hit = await _tryTier(
+    final backups = <LxScriptRef>[
+      for (final script in enabledScripts)
+        if (script.id != primaryId) script,
+    ];
+    return _raceCandidates(
+      request: request,
+      items: backups,
+      run: (script) => _tryTier(
+        session: session,
         request: request,
         origin: origin,
         originScriptId: primaryId,
@@ -818,13 +1140,12 @@ final class SmartMusicResolver {
         tier: request.wanted,
         script: script,
         inDowngrade: false,
-      );
-      if (hit != null) return hit;
-    }
-    return null;
+      ),
+    );
   }
 
   Future<SmartHit?> _runCrossPlatform(
+    _ResolveSession session,
     SmartFailoverRequest request,
     MusicPlatform origin,
     String? primaryId,
@@ -835,17 +1156,19 @@ final class SmartMusicResolver {
         if (p != origin) p,
     ];
     if (platforms.isEmpty) return null;
-    final candidates = await _candidates(request, platforms);
+    final candidates = await _candidates(session, request, platforms);
     if (candidates.isEmpty) {
-      _errors.add('其他平台没有搜到这一首');
+      session.errors.add('其他平台没有搜到这一首');
+      session.onRecordErrors?.call();
       return null;
     }
     // 如果降音质阶段先执行过（用户把「降音质」拖到了最前），跨平台这一轮
     // 就按已经降到过的档位一路试到底，而不是只问首选档。
-    final tiers = _downgradeRan
+    final tiers = session.downgradeRan
         ? _downgradeTiers(request, origin)
         : <MusicQuality>[request.wanted];
     return _walkCandidates(
+      session: session,
       request: request,
       origin: origin,
       primaryId: primaryId,
@@ -875,6 +1198,7 @@ final class SmartMusicResolver {
   }
 
   Future<SmartHit?> _runDowngrade(
+    _ResolveSession session,
     SmartFailoverRequest request,
     MusicPlatform origin,
     String? primaryId,
@@ -882,7 +1206,7 @@ final class SmartMusicResolver {
   ) async {
     final config = request.config;
     if (!config.downgradeEnabled) return null;
-    _downgradeRan = true;
+    session.downgradeRan = true;
 
     final List<MusicQuality> tiers;
     if (config.qualityMode == QualityFallbackMode.to128k) {
@@ -896,7 +1220,8 @@ final class SmartMusicResolver {
       ];
     }
     if (tiers.isEmpty) {
-      _errors.add('没有更低的档位可降');
+      session.errors.add('没有更低的档位可降');
+      session.onRecordErrors?.call();
       return null;
     }
 
@@ -911,6 +1236,7 @@ final class SmartMusicResolver {
       _checkCancel(request);
       for (final script in scripts) {
         final hit = await _tryTier(
+          session: session,
           request: request,
           origin: origin,
           originScriptId: primaryId,
@@ -931,9 +1257,10 @@ final class SmartMusicResolver {
           if (p != origin) p,
       ];
       if (platforms.isNotEmpty) {
-        final candidates = await _candidates(request, platforms);
+        final candidates = await _candidates(session, request, platforms);
         if (candidates.isNotEmpty) {
           final hit = await _walkCandidates(
+            session: session,
             request: request,
             origin: origin,
             primaryId: primaryId,
@@ -951,6 +1278,7 @@ final class SmartMusicResolver {
 
   /// 按「先同名同艺术家、再同名其他艺术家；同级按平台顺序」遍历候选。
   Future<SmartHit?> _walkCandidates({
+    required _ResolveSession session,
     required SmartFailoverRequest request,
     required MusicPlatform origin,
     required String? primaryId,
@@ -961,41 +1289,50 @@ final class SmartMusicResolver {
   }) async {
     final platforms = request.config.platformOrder;
     for (final sameArtist in const <bool>[true, false]) {
+      final round = <({MusicPlatform platform, SmartCandidate candidate})>[];
       for (final platform in platforms) {
         if (platform == origin) continue;
         final candidate = _candidateFor(candidates, platform, sameArtist);
-        if (candidate == null) continue;
-        final scripts = <LxScriptRef>[
-          ?request.config.primaryScriptFor(platform, request.scripts),
-          if (request.config.crossScript)
-            for (final s in enabledScripts)
-              if (s.id !=
-                  request.config
-                      .primaryScriptFor(platform, request.scripts)
-                      ?.id)
-                s,
-        ];
-        for (final tier in tiers) {
-          if (!MusicQuality.supports(platform, tier)) continue;
-          for (final script in scripts) {
-            final hit = await _tryTier(
-              request: request,
-              origin: origin,
-              originScriptId: primaryId,
-              platform: platform,
-              rid: candidate.rid,
-              tier: tier,
-              script: script,
-              inDowngrade: inDowngrade,
-            );
-            if (hit != null) return hit;
-          }
-        }
+        if (candidate != null) round.add((platform: platform, candidate: candidate));
       }
+      if (round.isEmpty) continue;
+      final hit = await _raceCandidates(
+        request: request,
+        items: round,
+        run: (entry) async {
+          final platform = entry.platform;
+          final candidate = entry.candidate;
+          final primary = request.config.primaryScriptFor(platform, request.scripts);
+          final scripts = <LxScriptRef>[
+            ?primary,
+            if (request.config.crossScript)
+              for (final s in enabledScripts)
+                if (s.id != primary?.id) s,
+          ];
+          for (final tier in tiers) {
+            if (!MusicQuality.supports(platform, tier)) continue;
+            for (final script in scripts) {
+              final hit = await _tryTier(
+                session: session,
+                request: request,
+                origin: origin,
+                originScriptId: primaryId,
+                platform: platform,
+                rid: candidate.rid,
+                tier: tier,
+                script: script,
+                inDowngrade: inDowngrade,
+              );
+              if (hit != null) return hit;
+            }
+          }
+          return null;
+        },
+      );
+      if (hit != null) return hit;
     }
     return null;
   }
-
   static SmartCandidate? _candidateFor(
     List<SmartCandidate> all,
     MusicPlatform platform,
@@ -1008,9 +1345,13 @@ final class SmartMusicResolver {
   }
 
   Future<List<SmartCandidate>> _candidates(
+    _ResolveSession session,
     SmartFailoverRequest request,
     List<MusicPlatform> platforms,
   ) async {
+    final ck = platforms.map((p) => p.id).join(',');
+    final cached = session.candidateCache[ck];
+    if (cached != null) return cached;
     _checkCancel(request);
     try {
       final got = await findCandidates(
@@ -1022,10 +1363,12 @@ final class SmartMusicResolver {
         isCancelled: () => _cancelled(request),
       );
       _checkCancel(request);
+      session.candidateCache[ck] = got;
       return got;
     } on Object catch (error) {
       if (_cancelled(request)) throw const SmartFailoverCancelled();
-      _errors.add('跨平台搜索失败：$error');
+      session.errors.add('跨平台搜索失败：$error');
+      session.onRecordErrors?.call();
       return const <SmartCandidate>[];
     }
   }
@@ -1033,6 +1376,7 @@ final class SmartMusicResolver {
   // ── 单点尝试 / 预算 ─────────────────────────────────────────────────────
 
   Future<SmartHit?> _tryTier({
+    required _ResolveSession session,
     required SmartFailoverRequest request,
     required MusicPlatform origin,
     required String? originScriptId,
@@ -1046,10 +1390,11 @@ final class SmartMusicResolver {
     final key = _key(platform, script.id, tier);
 
     // ① 之前「要母带回 FLAC」时暂存的实测档位直链：零请求秒播。
-    final cached = _cache[key];
+    final cached = session.linkCache[key];
     if (cached != null) {
       if (cached.actual.rank >= tier.rank) {
         return _hitOf(
+          session: session,
           request: request,
           origin: origin,
           originScriptId: originScriptId,
@@ -1065,21 +1410,22 @@ final class SmartMusicResolver {
       // 缓存的是更低档：留在那儿给「降音质」用，这一档继续往下试。
     }
 
-    if (_tried.contains(key)) return null;
+    if (session.tried.contains(key)) return null;
 
     // ② 脚本自己声明拿不到这一档：跳过，不花预算也不发请求。
     final cap = canServe;
     if (cap != null && !cap(script.id, platform, tier)) {
-      _errors.add('${script.name} 不支持 ${platform.label} ${tier.label}');
+      session.errors.add('${script.name} 不支持 ${platform.label} ${tier.label}');
+      session.onRecordErrors?.call();
       return null;
     }
 
-    if (!_canSpend(inDowngrade)) {
-      _budgetExhausted = true;
+    if (!_canSpend(session, inDowngrade)) {
+      session.budgetExhausted = true;
       return null;
     }
-    _tried.add(key);
-    _attempts++;
+    session.tried.add(key);
+    session.attempts++;
 
     SmartLinkOutcome outcome;
     try {
@@ -1098,16 +1444,17 @@ final class SmartMusicResolver {
     if (outcome.cancelled) throw const SmartFailoverCancelled();
 
     if (!outcome.playable) {
-      _errors.add(
+      session.errors.add(
         '${platform.label}/${script.name} ${tier.label}: '
         '${outcome.error ?? '没有直链'}',
       );
+      session.onRecordErrors?.call();
       return null;
     }
 
     final actual = outcome.actual ?? tier;
     // ③ 实测流即使档位不符，只要真的可播就先按实测档位存起来。
-    _cache[_key(platform, script.id, actual)] = _CachedLink(
+    session.linkCache[_key(platform, script.id, actual)] = _CachedLink(
       outcome.url!,
       actual,
       platform,
@@ -1118,14 +1465,16 @@ final class SmartMusicResolver {
     if (actual.rank < tier.rank) {
       // 只标记「这个 (脚本, 档位) 没命中」，绝不拉黑整个平台/脚本：
       // 同一条脚本的 320K/128K 仍然是好的，其他脚本也不受影响。
-      _errors.add(
+      session.errors.add(
         '${platform.label}/${script.name} 要 ${tier.label} '
         '实得 ${actual.label}（可播，已缓存给降音质）',
       );
+      session.onRecordErrors?.call();
       return null;
     }
 
     return _hitOf(
+      session: session,
       request: request,
       origin: origin,
       originScriptId: originScriptId,
@@ -1140,6 +1489,7 @@ final class SmartMusicResolver {
   }
 
   SmartHit _hitOf({
+    required _ResolveSession session,
     required SmartFailoverRequest request,
     required MusicPlatform origin,
     required String? originScriptId,
@@ -1166,20 +1516,19 @@ final class SmartMusicResolver {
       switchedPlatform: switchedPlatform,
       switchedScript: switchedScript,
       reusedCache: reused,
-      attempts: _attempts,
+      attempts: session.attempts,
     );
   }
 
-  bool _canSpend(bool inDowngrade) {
-    if (_clock.elapsed > budget) return false;
+  bool _canSpend(_ResolveSession session, bool inDowngrade) {
+    if (session.clock.elapsed > budget) return false;
     // 降音质阶段不受「尝试次数」限制：它受策略图保护，必须能一路走到 320K /
     // 128K。否则前面跨平台多花几次，用户就永远听不到最低档 —— 那正是旧的
     // 8 次预算死锁。这里只保留时长闸，防止单条链路无限拖。
     if (inDowngrade) return true;
     final reserve = reservedForDowngrade;
-    return _attempts < maxAttempts - reserve;
+    return session.attempts < maxAttempts - reserve;
   }
-
   bool _cancelled(SmartFailoverRequest request) =>
       request.isCancelled?.call() ?? false;
 
@@ -1190,14 +1539,14 @@ final class SmartMusicResolver {
   static String _key(MusicPlatform p, String scriptId, MusicQuality tier) =>
       '${p.id}|$scriptId|${tier.id}';
 
-  String _failureText() {
-    final head = _budgetExhausted
+  String _failureText(_ResolveSession session) {
+    final head = session.budgetExhausted
         ? '智能换源预算用完（$maxAttempts 次）'
         : '智能换源也没拿到';
-    if (_errors.isEmpty) return '$head：没有可试的候选';
-    final brief = _errors.length <= 6
-        ? _errors.join('；')
-        : '${_errors.take(6).join('；')}…（共 ${_errors.length} 条）';
+    if (session.errors.isEmpty) return '$head：没有可试的候选';
+    final brief = session.errors.length <= 6
+        ? session.errors.join('；')
+        : '${session.errors.take(6).join('；')}…（共 ${session.errors.length} 条）';
     return '$head：$brief';
   }
 }

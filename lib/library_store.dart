@@ -331,6 +331,12 @@ class LibraryPinsStore {
 
   static Future<void>? _pending;
 
+  // isPinned / toggle / unpin 每次都把整个置顶表 jsonDecode 一遍，而置顶最多
+  // 6 条、读取又很频繁。缓存解析结果；setMockInitialValues / resetStatic 会
+  // 换掉 SharedPreferences 实例，identical 失败即自动失效。
+  static SharedPreferences? _cachedPrefs;
+  static List<LibraryPin>? _cachedPins;
+
   static Future<T> _serialized<T>(Future<T> Function() action) {
     final previous = _pending;
     final result = previous == null
@@ -361,8 +367,15 @@ class LibraryPinsStore {
   static Future<List<LibraryPin>> _read() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (identical(prefs, _cachedPrefs) && _cachedPins != null) {
+        return _cachedPins!;
+      }
       final stored = prefs.get(prefsKey);
-      if (stored is! List) return <LibraryPin>[];
+      if (stored is! List) {
+        _cachedPrefs = prefs;
+        _cachedPins = <LibraryPin>[];
+        return _cachedPins!;
+      }
       final out = <LibraryPin>[];
       final seen = <String>{};
       for (final raw in stored) {
@@ -378,10 +391,13 @@ class LibraryPinsStore {
         out.add(pin);
         if (out.length >= maxPins) break;
       }
+      _cachedPrefs = prefs;
+      _cachedPins = out;
       return out;
     } catch (_) {
       // 读盘失败 / 数据类型不对：当作「还没置顶过」。
       // 必须给可增长的列表：调用方（toggle / unpin）就在这份结果上增删。
+      // 不写缓存，下次仍会重新读盘。
       return <LibraryPin>[];
     }
   }
@@ -420,6 +436,12 @@ class LibraryPinsStore {
   static Future<void> clear() => _serialized(() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(prefsKey);
+    if (identical(prefs, _cachedPrefs)) {
+      _cachedPins = <LibraryPin>[];
+    } else {
+      _cachedPrefs = null;
+      _cachedPins = null;
+    }
     revision.value++;
   });
 
@@ -428,6 +450,10 @@ class LibraryPinsStore {
     final values = <String>[for (final p in list) jsonEncode(p.toJson())];
     final saved = await prefs.setStringList(prefsKey, values);
     if (!saved) throw StateError('置顶保存失败');
+    // _read 返回的是缓存列表本身，toggle/unpin 会在它上面原地增删；无论写
+    // 成功与否都让下次读重新解析，避免外部改动过列表后留下脏缓存。
+    _cachedPrefs = null;
+    _cachedPins = null;
     revision.value++;
   }
 }

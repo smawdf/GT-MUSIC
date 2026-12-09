@@ -13,7 +13,6 @@ import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/account_page.dart';
 import 'package:gt_listen/ui/cache_page.dart';
 import 'package:gt_listen/ui/eq_page.dart';
-import 'package:gt_listen/ui/ios/app_icons.dart';
 import 'package:gt_listen/ui/ios/kit.dart';
 import 'package:gt_listen/ui/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -175,7 +174,7 @@ void main() {
     expect(structuralHits, beforeStructural + 1);
   });
 
-  testWidgets('播放日志有记录时展示可点击箭头，点开弹层含复制动作', (tester) async {
+  testWidgets('设置目录不再展示播放日志入口', (tester) async {
     final state = AppState();
     state.logEvent('起播 晴天');
     state.logEvent('切源 网易云');
@@ -193,22 +192,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final logRow = find.ancestor(
-      of: find.text('播放日志'),
-      matching: find.byType(IosListRow),
-    );
+    // 播放日志整行已从目录移除：标题、副标题、箭头与弹层都不该被找到。
+    expect(find.text('播放日志'), findsNothing);
     expect(
-      find.descendant(of: logRow, matching: find.byIcon(AppIcons.chevronRight)),
-      findsOneWidget,
+      find.ancestor(
+        of: find.text('播放日志'),
+        matching: find.byType(IosListRow),
+      ),
+      findsNothing,
     );
-
-    await tester.ensureVisible(find.text('播放日志'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('播放日志'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('复制'), findsOneWidget);
-    expect(find.textContaining('起播 晴天'), findsOneWidget);
+    // 事件仍记在内存里，只是不再有设置入口可查看/复制。
+    expect(state.eventLog, hasLength(2));
+    expect(find.text('复制'), findsNothing);
+    expect(find.textContaining('起播 晴天'), findsNothing);
   });
 
   testWidgets('平台音质改用 IosPopUpButton，且移动网络最高音质随限流开关联动启用/禁用', (tester) async {

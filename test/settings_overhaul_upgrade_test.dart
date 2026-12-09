@@ -216,7 +216,7 @@ void main() {
 
   // ── ② 外观页：风格方案 / 底栏材质预览 / 两个底栏开关 / 封面环境光 ────────
   group('外观页', () {
-    testWidgets('三张风格方案卡 + 交互式预览 + 两个玻璃滑块 + 底栏开关', (tester) async {
+    testWidgets('三段分组 + 交互式预览 + 两个玻璃滑块 + 底栏开关', (tester) async {
       useTallSurface(tester);
       final state = AppState();
       final skin = SkinController();
@@ -227,13 +227,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      for (final id in <String>['clear', 'balanced', 'prism']) {
-        expect(
-          find.byKey(ValueKey<String>('appearance-scene-$id')),
-          findsOneWidget,
-          reason: '缺了风格方案卡 $id',
-        );
-      }
+      // 一键质感方案 / 细节与切换动效两组已移除，只保留三段。
+      expect(find.text('一键质感方案'), findsNothing);
+      expect(find.text('细节与切换动效'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('appearance-scene-clear')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('appearance-scene-balanced')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('appearance-scene-prism')),
+        findsNothing,
+      );
       expect(
         find.byKey(const ValueKey<String>('appearance-bar-preview')),
         findsOneWidget,
@@ -263,17 +271,13 @@ void main() {
         findsOneWidget,
       );
 
-      // 五个分组顺序固定；玻璃滑块与高透玻璃行在「细节与切换动效」之前，
+      // 三段分组顺序固定；玻璃滑块与高透玻璃行在「播放页视觉」之前，
       // 环境光晕/静态背景则收在「播放页视觉」里。
       final colY = tester.getTopLeft(find.text('外观与配色')).dy;
-      final sceneY = tester.getTopLeft(find.text('一键质感方案')).dy;
       final dockY = tester.getTopLeft(find.text('底部导航与玻璃质感')).dy;
       final playerY = tester.getTopLeft(find.text('播放页视觉')).dy;
-      final detailY = tester.getTopLeft(find.text('细节与切换动效')).dy;
-      expect(colY, lessThan(sceneY));
-      expect(sceneY, lessThan(dockY));
+      expect(colY, lessThan(dockY));
       expect(dockY, lessThan(playerY));
-      expect(playerY, lessThan(detailY));
       final sliderY = tester.getTopLeft(refractionRow).dy;
       final liquidY = tester.getTopLeft(
         find.byKey(const ValueKey<String>('appearance-liquid-glass-row')),
@@ -287,41 +291,9 @@ void main() {
         find.byKey(const ValueKey<String>('appearance-mesh-static')),
       ).dy;
       expect(ambientY, greaterThan(playerY));
-      expect(ambientY, lessThan(detailY));
       expect(meshY, greaterThan(playerY));
-      expect(meshY, lessThan(detailY));
 
-      // ① 轻盈省电：高透明 + 轻折射 + 静止动效，且**不关**总开关。
-      state.markHiTransGlass(false);
-      kGlassHiTrans = false;
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('轻盈省电'));
-      await tester.pumpAndSettle();
-      expect(skin.glassRefraction, 0.18);
-      expect(skin.glassTransparency, 0.88);
-      expect(skin.animatedArt, isFalse);
-      expect(state.meshStatic, isTrue);
-      expect(
-        state.hiTransGlass,
-        isFalse,
-        reason: '取消纯色后预设不该再关总开关，否则老用户升级后底栏没有玻璃',
-      );
-
-      // ② 立体玻璃：高折射 + 适中通透 + 动态封面。
-      await tester.tap(find.text('立体玻璃'));
-      await tester.pumpAndSettle();
-      expect(skin.glassRefraction, 0.95);
-      expect(skin.glassTransparency, 0.55);
-      expect(skin.animatedArt, isTrue);
-      expect(state.meshStatic, isFalse);
-
-      // ③ 均衡默认：回到默认 0.60 / 0.40。
-      await tester.tap(find.text('均衡默认'));
-      await tester.pumpAndSettle();
-      expect(skin.glassRefraction, kDefaultGlassRefraction);
-      expect(skin.glassTransparency, kDefaultGlassTransparency);
-
-      // ④ 两个滑块直接写皮肤与全局读口，并实时刷新百分比读数。
+      // ① 玻璃滑块直接写皮肤与全局读口，并实时刷新百分比读数。
       final refractionSlider = tester.widget<IosSlider>(
         find.descendant(
           of: refractionRow,
@@ -352,7 +324,7 @@ void main() {
         findsOneWidget,
       );
 
-      // ⑤ 两个底栏开关。
+      // ② 两个底栏开关。
       expect(skin.dockAutoCollapse, isTrue);
       await tester.tap(
         find.byKey(const ValueKey<String>('appearance-dock-auto-collapse')),
@@ -367,7 +339,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(skin.showDockLabels, isFalse);
 
-      // ⑥ 封面边缘光晕开关写回 AppState。
+      // ③ 封面边缘光晕开关写回 AppState。
       expect(state.ambientBreath, isTrue);
       await tester.tap(find.text('封面边缘光晕'));
       await tester.pumpAndSettle();
@@ -455,7 +427,6 @@ void main() {
         '播放与切歌',
         '输出与定时',
         '音质与移动网络',
-        '有声内容',
       ]) {
         expect(find.text(header), findsOneWidget, reason: '缺了分组标题「$header」');
       }
@@ -769,7 +740,7 @@ void main() {
 
   // ── ⑦ 设置 → 关于与更新（曲库口径） ─────────────────────────────────────
   group('设置 · 关于与更新', () {
-    testWidgets('信息板块报「曲库」，不再出现听书味的「书库」', (tester) async {
+    testWidgets('信息板块不再重复曲库或诊断文本', (tester) async {
       useTallSurface(tester);
       final state = AppState();
       final key = GlobalKey<SettingsViewState>();
@@ -780,7 +751,6 @@ void main() {
       await tester.tap(find.text('关于与更新'));
       await tester.pumpAndSettle();
 
-      expect(find.text('曲库'), findsOneWidget);
       expect(find.text('书库'), findsNothing);
       expect(find.text('版本'), findsOneWidget);
 

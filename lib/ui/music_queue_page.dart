@@ -1,6 +1,7 @@
 // Apple Music / MeiloX 风格的待播队列页组件。
 
 import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:flutter/services.dart';
 
 import 'ios/app_icons.dart';
 import 'ios/nav.dart';
@@ -17,6 +18,7 @@ import 'common.dart';
 import 'ios/context_menu.dart'
     show IosContextAction, IosContextPreviewCard, showIosContextMenu;
 import 'marquee_text.dart';
+import 'tap_pop.dart';
 import 'toast.dart';
 
 /// 从曲库里挑出「无限播放」可续播的相似歌曲。
@@ -717,6 +719,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
           final actualFrom = startIndex + from;
           final actualTo = startIndex + to;
           _q.move(actualFrom, actualTo);
+          HapticFeedback.mediumImpact();
         },
         itemBuilder: (context, index) {
           final item = upcomingItems[index];
@@ -1483,14 +1486,16 @@ class _MusicQueuePageState extends State<MusicQueuePage>
                 ),
               ),
               if (widget.queueTitle != null && widget.queueTitle!.isNotEmpty)
-                Text(
-                  '来自 ${widget.queueTitle}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: MeiloType.style(
-                    size: 13,
-                    color: AmColors.subtitle(widget.dark),
-                    tracking: widget.tracking,
+                Flexible(
+                  child: Text(
+                    '来自 ${widget.queueTitle}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: MeiloType.style(
+                      size: 13,
+                      color: AmColors.subtitle(widget.dark),
+                      tracking: widget.tracking,
+                    ),
                   ),
                 ),
             ],
@@ -1533,21 +1538,26 @@ class _MusicQueuePageState extends State<MusicQueuePage>
         if (widget.onOpenEpisodes != null && !isEmpty && upcomingCount > 0)
           const SizedBox(width: 4),
         if (!isEmpty && upcomingCount > 0)
-          Pressable(
-            onTap: _q.clearUpcoming,
-            builder: (context, pressed) => AnimatedScale(
-              scale: pressed ? 0.94 : 1,
-              duration: Motion.fast,
-              curve: Curves.easeOut,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                child: Text(
-                  '清空待播',
-                  style: MeiloType.style(
-                    size: 14,
-                    weight: FontWeight.w500,
-                    color: AmColors.subtitle(widget.dark),
-                    tracking: widget.tracking,
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
+              child: TapPop(
+                pressedScale: 0.95,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  _q.clearUpcoming();
+                },
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Text(
+                    '清空待播',
+                    style: MeiloType.style(
+                      size: 14,
+                      weight: FontWeight.w500,
+                      color: AmColors.subtitle(widget.dark),
+                      tracking: widget.tracking,
+                    ),
                   ),
                 ),
               ),
@@ -1833,7 +1843,12 @@ class _MusicQueuePageState extends State<MusicQueuePage>
       rowWidget = Dismissible(
         key: ValueKey('dismiss_${item.bookId}#${item.epIndex}#$rawIndex'),
         direction: DismissDirection.endToStart,
-        onDismissed: (_) => _removeItem(item, rawIndex),
+        onDismissed: (_) {
+          HapticFeedback.lightImpact();
+          _removeItem(item, rawIndex);
+        },
+        resizeDuration: const Duration(milliseconds: 220),
+        movementDuration: const Duration(milliseconds: 200),
         background: Container(
           margin: const EdgeInsets.symmetric(
             horizontal: AmLayout.lyricHeaderInset - 5,

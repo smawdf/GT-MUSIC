@@ -605,12 +605,13 @@ class _MusicListPageState extends State<MusicListPage>
       case MusicListKind.favoriteBooks:
         // 书按「最后听到」倒序：这一页多半是继续上次那本；从没听过的（刚收藏）
         // 排在后面。没有收藏时间戳，就用历史的 atMillis 当序。
-        int lastHeard(String id) {
-          for (final h in s.history) {
-            if (h.id == id) return h.atMillis;
-          }
-          return -1;
+        // 预扫描历史：原 lastHeard() 取的是「第一条 id 匹配」的 atMillis，
+        // 故 putIfAbsent 保留首次出现的值，语义与旧逐条循环完全一致。
+        final Map<String, int> lastHeardById = <String, int>{};
+        for (final h in s.history) {
+          lastHeardById.putIfAbsent(h.id, () => h.atMillis);
         }
+        int lastHeard(String id) => lastHeardById[id] ?? -1;
         // 库是运行时抓的，收藏是长期的：库里没有的由收藏快照顶上，
         // 否则「收藏过一天、首页又换了推荐位」这一页就空了。
         final books = <BookAudio>[];

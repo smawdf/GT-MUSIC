@@ -144,4 +144,54 @@ void main() {
     expect(describeTierMismatch(MusicQuality.k320, p), isNull);
     expect(describeTierMismatch(MusicQuality.k128, p), isNull);
   });
+
+  // ── 全景声判据回归：多声道 FLAC / E-AC-3 m4a 都要认，假立体声不许蒙混 ──
+  test('16bit/44.1k/6ch FLAC 是真全景声：校验通过且实测档位就是 atmos', () {
+    final p = SourceRouter.parseMediaHead(
+      flacHead(sampleRate: 44100, bits: 16, channels: 6),
+      30000000,
+    );
+    expect(describeTierMismatch(MusicQuality.atmos, p), isNull);
+    expect(measuredQualityOf(p, MusicQuality.atmos), MusicQuality.atmos);
+  });
+
+  test('Dolby Atmos 的 m4a 容器：校验通过且实测档位就是 atmos', () {
+    final p = SourceRouter.parseMediaHead(m4aHead(), 8000000);
+    expect(describeTierMismatch(MusicQuality.atmos, p), isNull);
+    expect(measuredQualityOf(p, MusicQuality.atmos), MusicQuality.atmos);
+  });
+
+  test('16bit/44.1k/2ch FLAC 冒充全景声：实测档位打回 flac', () {
+    final p = SourceRouter.parseMediaHead(
+      flacHead(sampleRate: 44100, bits: 16, channels: 2),
+      21000000,
+    );
+    expect(measuredQualityOf(p, MusicQuality.atmos), MusicQuality.flac);
+  });
+
+  test('24bit/96k/2ch FLAC：请求 hires 不吹成 master，请求 master 才认 master', () {
+    final p = SourceRouter.parseMediaHead(
+      flacHead(sampleRate: 96000, bits: 24, channels: 2),
+      47000000,
+    );
+    expect(measuredQualityOf(p, MusicQuality.hires), MusicQuality.hires);
+    expect(measuredQualityOf(p, MusicQuality.master), MusicQuality.master);
+  });
+
+  test('24bit/192k/2ch FLAC：请求 hires 也按 master 认', () {
+    final p = SourceRouter.parseMediaHead(
+      flacHead(sampleRate: 192000, bits: 24, channels: 2),
+      118834452,
+    );
+    expect(measuredQualityOf(p, MusicQuality.hires), MusicQuality.master);
+  });
+
+  test('24bit/48k/2ch FLAC：hires 请求放行，master 请求打回 flac24bit', () {
+    final p = SourceRouter.parseMediaHead(
+      flacHead(sampleRate: 48000, bits: 24, channels: 2),
+      30000000,
+    );
+    expect(measuredQualityOf(p, MusicQuality.hires), MusicQuality.hires);
+    expect(measuredQualityOf(p, MusicQuality.master), MusicQuality.flac24bit);
+  });
 }

@@ -28,7 +28,13 @@ class CoverCache {
   /// 刚失败过的 url -> 失败时刻（一分钟内不重复下载，避免换源重试时反复等）。
   static final Map<String, DateTime> _misses = {};
 
+  /// 最近一次确认 [_hits] 里的文件还在的时刻。60 秒内不再对同一路径 stat，
+  /// 让通知/锁屏/切歌这些热路径只读内存表。
+  static final Map<String, DateTime> _verifiedAt = {};
+
   static const Duration _missCooldown = Duration(minutes: 1);
+
+  static const Duration _hitVerifyTtl = Duration(seconds: 60);
 
   /// 缓存根目录（通知大图 / 锁屏 / 超级岛左侧那枚方图）。
   static Directory get _dir =>
@@ -92,6 +98,7 @@ class CoverCache {
     }
     _hits.clear();
     _misses.clear();
+    _verifiedAt.clear();
   }
 
   /// 同步窥视「这个 url 是否已经有本地文件」。
@@ -106,11 +113,17 @@ class CoverCache {
   /// Local playback should never wait for a missing notification cover.
   static Future<String?> cachedPathFor(String url) async {
     if (url.isEmpty) return null;
+    // 已经确认过的封面直接返回，热路径（每次起播拼通知大图）不碰磁盘。
+    final hit = _hits[url];
+    if (hit != null) return hit;
     try {
       final file = _fileFor(url);
-      return await file.exists() && await file.length() > 1024
-          ? file.path
-          : null;
+      if (await file.exists() && await file.length() > 1024) {
+        _hits[url] = file.path;
+        _verifiedAt[url] = DateTime.now();
+        return file.path;
+      }
+      return null;
     } on FileSystemException {
       return null;
     }
@@ -127,8 +140,17 @@ class CoverCache {
 
     final hit = _hits[url];
     if (hit != null) {
-      if (await File(hit).exists()) return hit;
+      final verifiedAt = _verifiedAt[url];
+      if (verifiedAt != null &&
+          DateTime.now().difference(verifiedAt) < _hitVerifyTtl) {
+        return hit;
+      }
+      if (await File(hit).exists()) {
+        _verifiedAt[url] = DateTime.now();
+        return hit;
+      }
       _hits.remove(url);
+      _verifiedAt.remove(url);
     }
 
     final missedAt = _misses[url];
@@ -141,6 +163,7 @@ class CoverCache {
       final path = await _fetchDedup(url).timeout(budget);
       if (path != null) {
         _hits[url] = path;
+        _verifiedAt[url] = DateTime.now();
         _misses.remove(url);
       } else {
         _misses[url] = DateTime.now();
@@ -187,6 +210,7 @@ class CoverCache {
     if (await file.exists() && await file.length() > 1024) {
       // 让 [peekCachedPath] 立刻就能看到：封面渲染器靠它零延迟铺底。
       _hits[url] = file.path;
+      _verifiedAt[url] = DateTime.now();
       return file.path;
     }
 

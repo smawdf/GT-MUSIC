@@ -9,13 +9,15 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../core/am_layout.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/motion.dart';
 import 'common.dart';
 import 'detail_scroll_header.dart';
 import 'ios/kit.dart';
 
-class DetailLoadingSkeleton extends StatelessWidget {
+class DetailLoadingSkeleton extends StatefulWidget {
   const DetailLoadingSkeleton({
     super.key,
     required this.coverUrl,
@@ -57,18 +59,55 @@ class DetailLoadingSkeleton extends StatelessWidget {
 
   static const Key listKey = ValueKey('detail-loading-skeleton');
 
+  @override
+  State<DetailLoadingSkeleton> createState() => _DetailLoadingSkeletonState();
+}
+
+class _DetailLoadingSkeletonState extends State<DetailLoadingSkeleton>
+    with SingleTickerProviderStateMixin {
+  String? get subtitle => widget.subtitle;
   bool get _hasSubtitle => subtitle != null && subtitle!.trim().isNotEmpty;
+
+  /// 一次性、不重复的轻微淡入：骨架条从 0.55 呼吸到 1.0（1100ms）。
+  ///
+  /// 刻意不用 repeat()：详情页测试会在骨架还挂着时调用 pumpAndSettle()，
+  /// 常驻 ticker 会让测试永远等不到静止。这里入场一次就停，低耗且不扰测试。
+  AnimationController? _breathe;
+  Animation<double>? _opacity;
+
+  bool _reducedInitialized = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_reducedInitialized) {
+      _reducedInitialized = true;
+      if (!Motion.reduced(context)) {
+        _breathe = AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: 1100),
+        )..forward();
+        _opacity = CurvedAnimation(parent: _breathe!, curve: Curves.easeOut);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _breathe?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final tracking = iosTracking(context);
-    return SingleChildScrollView(
+    final bars = SingleChildScrollView(
       // 矮屏测试视口里内容比屏幕高：不会爬到 RenderFlex overflow。
       physics: const NeverScrollableScrollPhysics(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (isArtist)
+          if (widget.isArtist)
             _artistHero(context, tracking)
           else
             _albumHeader(context, tracking),
@@ -97,7 +136,7 @@ class DetailLoadingSkeleton extends StatelessWidget {
               ],
             ),
           ),
-          if (hasCompactAction) ...[
+          if (widget.hasCompactAction) ...[
             const SizedBox(height: 10),
             Center(child: _bar(46, width: 46, radius: 23, alpha: 0.14)),
           ],
@@ -119,14 +158,22 @@ class DetailLoadingSkeleton extends StatelessWidget {
             ),
           ),
           KeyedSubtree(
-            key: listKey,
+            key: DetailLoadingSkeleton.listKey,
             child: Column(
-              children: <Widget>[for (var i = 0; i < rowCount; i++) _row(i)],
+              children: <Widget>[
+                for (var i = 0; i < widget.rowCount; i++) _row(i),
+              ],
             ),
           ),
           const SizedBox(height: 24),
         ],
       ),
+    );
+    final animation = _opacity;
+    if (animation == null || !TickerMode.of(context)) return bars; // ignore: deprecated_member_use
+    return FadeTransition(
+      opacity: Tween<double>(begin: 0.55, end: 1.0).animate(animation),
+      child: bars,
     );
   }
 
@@ -135,7 +182,7 @@ class DetailLoadingSkeleton extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
-        SizedBox(height: topInset + 14),
+        SizedBox(height: widget.topInset + 14),
         Container(
           decoration: const BoxDecoration(
             boxShadow: <BoxShadow>[
@@ -146,19 +193,19 @@ class DetailLoadingSkeleton extends StatelessWidget {
               ),
             ],
           ),
-          child: CoverArt(url: coverUrl, size: coverSize, radius: 14),
+          child: CoverArt(url: widget.coverUrl, size: widget.coverSize, radius: 14),
         ),
         const SizedBox(height: 22),
         Padding(
-          padding: EdgeInsets.symmetric(horizontal: headerHorizontal),
+          padding: EdgeInsets.symmetric(horizontal: widget.headerHorizontal),
           child: Text(
-            title,
+            widget.title,
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: MeiloType.style(
-              size: headerTitleSize,
-              lineHeight: headerTitleLineHeight,
+              size: widget.headerTitleSize,
+              lineHeight: widget.headerTitleLineHeight,
               weight: FontWeight.w700,
               color: Colors.white,
               tracking: tracking,
@@ -171,7 +218,7 @@ class DetailLoadingSkeleton extends StatelessWidget {
         const SizedBox(height: 8),
         if (_hasSubtitle)
           Padding(
-            padding: EdgeInsets.symmetric(horizontal: headerHorizontal),
+            padding: EdgeInsets.symmetric(horizontal: widget.headerHorizontal),
             child: Text(
               subtitle!,
               maxLines: 1,
@@ -194,12 +241,12 @@ class DetailLoadingSkeleton extends StatelessWidget {
   /// 与 [ArtistPage] 的真实布局逐像素对齐（问题 #11）：文字不再压在图上，
   /// 头图只负责画面；名字在头图下方 8dp，34/40dp 居中，副标题再隔 6dp。
   Widget _artistHero(BuildContext context, double tracking) {
-    final fadeStart = (1 - 150 / heroHeight).clamp(0.0, 0.98);
+    final fadeStart = (1 - 150 / widget.heroHeight).clamp(0.0, 0.98);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         SizedBox(
-          height: heroHeight,
+          height: widget.heroHeight,
           width: double.infinity,
           child: Stack(
             fit: StackFit.expand,
@@ -218,8 +265,8 @@ class DetailLoadingSkeleton extends StatelessWidget {
                   ).createShader(rect),
                   blendMode: BlendMode.dstIn,
                   child: CoverArt(
-                    url: coverUrl,
-                    size: heroHeight,
+                    url: widget.coverUrl,
+                    size: widget.heroHeight,
                     radius: 0,
                     expand: true,
                   ),
@@ -249,7 +296,7 @@ class DetailLoadingSkeleton extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
           child: Text(
-            title,
+            widget.title,
             textAlign: TextAlign.center,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
@@ -290,7 +337,7 @@ class DetailLoadingSkeleton extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
           child: SizedBox(
-            height: 60,
+            height: AmLayout.queueRowHeight,
             child: Row(
               children: <Widget>[
                 _bar(

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/album_detail.dart';
@@ -67,14 +69,38 @@ void main() {
       expect(detailCoverOverscrollScale(300), 1.0);
     });
 
-    test('负偏移平滑放大，并在 1 + maxExtra 处截断', () {
-      // -20 还没到 1.14 的帽子，先检查线性段。
-      expect(detailCoverOverscrollScale(-20), closeTo(1.0625, 1e-9));
-      expect(detailCoverOverscrollScale(-320), closeTo(1.14, 1e-9));
-      expect(detailCoverOverscrollScale(-10000), closeTo(1.14, 1e-9));
+    test('负偏移平滑橡皮筋增长：递增、渐近 1 + maxExtra、不撞硬墙', () {
+      const maxExtra = 0.14;
+      // 起始灵敏度与旧线性公式一致（-20 时线性给 1 + 20/320 = 1.0625）。
       expect(
-        detailCoverOverscrollScale(-200, maxExtra: 0.2, denominator: 400),
-        1.2,
+        detailCoverOverscrollScale(-20),
+        greaterThan(1.0),
+      );
+      expect(
+        detailCoverOverscrollScale(-20),
+        closeTo(1.0 + maxExtra * (1 - math.exp(-20 / (320 * maxExtra))), 1e-12),
+      );
+      // 严格单调：越拽越大但增幅递减。
+      expect(detailCoverOverscrollScale(-20), greaterThan(1.0));
+      expect(detailCoverOverscrollScale(-320), greaterThan(detailCoverOverscrollScale(-20)));
+      expect(detailCoverOverscrollScale(-320), lessThan(1.0 + maxExtra));
+      // 极限处平滑逼近帽子而非硬截断。
+      expect(detailCoverOverscrollScale(-10000), closeTo(1.0 + maxExtra, 1e-12));
+      // 有限负偏移永远不会超过帽子（极限处可因浮点舍入恰好等于）。
+      expect(detailCoverOverscrollScale(-10000),
+          lessThanOrEqualTo(1.0 + maxExtra));
+    });
+
+    test('尊重自定义 maxExtra / denominator', () {
+      const extra = 0.2;
+      const denom = 400.0;
+      expect(
+        detailCoverOverscrollScale(-200, maxExtra: extra, denominator: denom),
+        closeTo(1.0 + extra * (1 - math.exp(-200 / (denom * extra))), 1e-12),
+      );
+      expect(
+        detailCoverOverscrollScale(-200, maxExtra: extra, denominator: denom),
+        lessThan(1.0 + extra),
       );
     });
   });

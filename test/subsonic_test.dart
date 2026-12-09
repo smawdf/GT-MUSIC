@@ -463,14 +463,8 @@ void main() {
       ),
     );
 
-    testWidgets('「扩展」里那一行报配置状态，点进去是三项表单', (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      activeSubsonicConfig = null;
-      await tester.pumpWidget(harness(AppState()));
-      await tester.pumpAndSettle();
-
-      // 自建库现在收在「音源与媒体库」二级页里：先进音源，再滚到它。
-      final sourceEntry = find.text('音源与媒体库');
+    Future<void> openSourcesPage(WidgetTester tester) async {
+      final sourceEntry = find.text('音源管理');
       await Scrollable.ensureVisible(
         tester.element(sourceEntry),
         alignment: 0.5,
@@ -478,29 +472,28 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(sourceEntry);
       await tester.pumpAndSettle();
-      final row = find.text('连接自建库');
-      await Scrollable.ensureVisible(tester.element(row), alignment: 0.5);
+    }
+
+    testWidgets('未配置时设置页不再渲染自建媒体库入口或表单', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      activeSubsonicConfig = null;
+      await tester.pumpWidget(harness(AppState()));
       await tester.pumpAndSettle();
+      await openSourcesPage(tester);
 
-      // 未配置时标题写成邀请「连接自建库」，不再摆一个「未配置」的坏消息。
-      expect(find.text('连接自建库'), findsOneWidget);
-      expect(find.text('Subsonic / Navidrome'), findsOneWidget);
-
-      await tester.tap(row);
-      await tester.pumpAndSettle();
-
-      // 三格各自的标签必须是可见文字：只靠 hint 里的示例 IP，用户说不出这格填什么。
-      expect(find.text('服务器地址'), findsOneWidget);
-      expect(find.text('用户名'), findsOneWidget);
-      expect(find.text('密码'), findsOneWidget);
-      expect(find.byType(TextField), findsNWidgets(3));
-      expect(find.text('测试连接'), findsOneWidget);
-      expect(find.text('保存'), findsOneWidget);
-      // 没保存过就不去碰网络：书库区只剩一句引导。
-      expect(find.textContaining('保存之后'), findsOneWidget);
+      // 自建媒体库入口已从 SettingsView 移除：音源页只剩音乐音源一组。
+      expect(find.text('音乐音源'), findsOneWidget);
+      expect(find.text('自建媒体库'), findsNothing);
+      expect(find.text('连接自建库'), findsNothing);
+      expect(find.text('Subsonic / Navidrome'), findsNothing);
+      expect(find.text('服务器地址'), findsNothing);
+      expect(find.text('用户名'), findsNothing);
+      expect(find.text('密码'), findsNothing);
+      expect(find.text('测试连接'), findsNothing);
+      expect(find.text('保存'), findsNothing);
     });
 
-    testWidgets('存过配置后副标题改成「已配置」，不再说未配置', (tester) async {
+    testWidgets('存过配置后设置页仍不渲染自建媒体库入口', (tester) async {
       SharedPreferences.setMockInitialValues({
         'sub.base': '192.168.1.10:4533',
         'sub.user': 'yeye',
@@ -509,21 +502,13 @@ void main() {
       activeSubsonicConfig = null;
       await tester.pumpWidget(harness(AppState()));
       await tester.pumpAndSettle();
+      await openSourcesPage(tester);
 
-      final sourceEntry = find.text('音源与媒体库');
-      await Scrollable.ensureVisible(
-        tester.element(sourceEntry),
-        alignment: 0.5,
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(sourceEntry);
-      await tester.pumpAndSettle();
-      final row = find.text('自建库');
-      await Scrollable.ensureVisible(tester.element(row), alignment: 0.5);
-      await tester.pumpAndSettle();
-
-      expect(find.textContaining('已配置'), findsOneWidget);
-      expect(find.textContaining('还没入库'), findsOneWidget);
+      expect(find.text('音乐音源'), findsOneWidget);
+      expect(find.text('自建媒体库'), findsNothing);
+      expect(find.text('连接自建库'), findsNothing);
+      expect(find.text('服务器地址'), findsNothing);
+      expect(find.text('测试连接'), findsNothing);
     });
   });
 }

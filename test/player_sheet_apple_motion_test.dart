@@ -198,6 +198,85 @@ void main() {
     expect(showing.opacity, 1.0);
   });
 
+  testWidgets('玻璃壳外没有半透明 Opacity（saveLayer 回归）', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final state = AppState();
+    state.db['b1'] = BookAudio(
+      id: 'b1',
+      albumId: 1,
+      title: '歌',
+      artist: '歌手',
+      total: 1,
+      cover: '',
+      palette: null,
+      episodes: const [
+        Episode(index: 1, rid: 'kw:1', name: '歌', duration: 215),
+      ],
+    );
+    state.bookId = 'b1';
+    state.epIndex = 1;
+    addTearDown(state.dispose);
+
+    final controller = AnimationController(vsync: tester, value: 0.08);
+    addTearDown(controller.dispose);
+    const artworkKey = ValueKey<String>('test-mini-artwork-glass');
+    const stripKey = ValueKey<String>('mini-strip');
+
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        theme: const GlassThemeData(
+          light: GlassThemeVariant.minimal,
+          dark: GlassThemeVariant.minimal,
+        ),
+        child: MaterialApp(
+          home: Scaffold(
+            body: MiniPlayerCapsule(
+              state: state,
+              bookId: 'b1',
+              compact: const AlwaysStoppedAnimation<double>(0),
+              sheetProgress: controller,
+              artworkKey: artworkKey,
+              onOpen: () {},
+              onToggle: () {},
+              onNext: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // p=0.08 正处 0 < playerMiniShellAlpha < 1 的中段：玻璃壳外不许有
+    // 半透明 Opacity，否则 OpacityLayer(saveLayer) 会掐断背景采样。
+    expect(playerMiniShellAlpha(0.08), greaterThan(0.0));
+    expect(playerMiniShellAlpha(0.08), lessThan(1.0));
+    final strip = find.byKey(stripKey);
+    expect(strip, findsOneWidget);
+    for (final op in find.ancestor(
+      of: strip,
+      matching: find.byType(Opacity),
+    ).evaluate()) {
+      final opacity = (op.widget as Opacity).opacity;
+      expect(
+        opacity > 0 && opacity < 1,
+        isFalse,
+        reason: 'p=0.08 玻璃壳外出现半透明 Opacity: $opacity',
+      );
+    }
+
+    // p=0.2（> 0.16）整壳归零但 artworkKey bounds 仍在，供飞行封面测量。
+    final initialSize = tester.getSize(find.byKey(artworkKey));
+    controller.value = 0.2;
+    await tester.pump();
+    expect(find.byKey(artworkKey), findsOneWidget);
+    expect(tester.getSize(find.byKey(artworkKey)), initialSize);
+    final hiding = find.ancestor(
+      of: strip,
+      matching: find.byType(Opacity),
+    ).first;
+    expect(tester.widget<Opacity>(hiding).opacity, 0.0);
+  });
+
   testWidgets('PlayerSheetTransition(interactiveDrag:true) 的裁切卡片更高', (
     tester,
   ) async {

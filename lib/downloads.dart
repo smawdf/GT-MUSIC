@@ -200,13 +200,63 @@ class DownloadManager extends ChangeNotifier {
              quality: qualityOf?.call(rid) ??
                  MusicQualityPrefs.decode(state.musicQualitySpec).forRid(rid),
              excludedSourceIds: exclude,
-           )),
-       _fetch = fetch ?? _httpFetch;
+           )) {
+    _fetch =
+        fetch ??
+        ((uri, headers, part, canceled, [onProgress]) =>
+            _httpFetchWithPool(this, uri, headers, part, canceled, onProgress));
+  }
 
   final AppState state;
   final SourceRouter sources;
   final DownloadResolve _resolve;
-  final DownloadFetch _fetch;
+  late final DownloadFetch _fetch;
+
+  /// 全 App 共用的下载连接池：按 Host 复用 TLS 连接，避免每集都握手。
+  /// 惰性创建，断开/TLS 出错时整体换池；[dispose] 负责收尾。
+  HttpClient? _httpClient;
+
+  HttpClient get _http => _httpClient ??= _newHttpClient();
+
+  static HttpClient _newHttpClient() => HttpClient()
+    ..connectionTimeout = const Duration(seconds: 10)
+    ..idleTimeout = const Duration(seconds: 25)
+    ..maxConnectionsPerHost = 4;
+
+  /// 网络层异常可能已经把池里的连接搞坏：丢弃旧池，下次请求重新建。
+  void _resetHttpClient([Object? error]) {
+    final client = _httpClient;
+    _httpClient = null;
+    if (client == null) return;
+    try {
+      client.close(force: true);
+    } catch (_) {}
+  }
+
+  static Future<int> _httpFetchWithPool(
+    DownloadManager manager,
+    Uri uri,
+    Map<String, String> headers,
+    File part,
+    bool Function() canceled, [
+    void Function(int received, int? total)? onProgress,
+  ]) async {
+    try {
+      return await _httpFetch(
+        manager._http,
+        uri,
+        headers,
+        part,
+        canceled,
+        onProgress,
+      );
+    } on Object catch (e) {
+      if (e is SocketException || e is TlsException || e is HttpException) {
+        manager._resetHttpClient(e);
+      }
+      rethrow;
+    }
+  }
 
   final Map<String, DownloadTask> _tasks = <String, DownloadTask>{};
   final List<String> _waiting = <String>[];
@@ -402,6 +452,7 @@ class DownloadManager extends ChangeNotifier {
     for (final task in _tasks.values) {
       task.canceled = true;
     }
+    _resetHttpClient();
     super.dispose();
   }
 
@@ -709,54 +760,92 @@ class DownloadManager extends ChangeNotifier {
   /// 请求头从 [Resolved.headers] 透传（B 站这类要带 referer / cookie 的源）；
   /// 超时给到 10s —— 整本下载多在后台跑，没必要像播放那样 8s 就放弃。
   static Future<int> _httpFetch(
+    HttpClient client,
     Uri uri,
     Map<String, String> headers,
     File part,
     bool Function() canceled, [
     void Function(int received, int? total)? onProgress,
   ]) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
-    IOSink? sink;
-    var bytes = 0;
+    // .part 是上一轮留下的未完成块：告诉服务端从断点续传。claimWriting 已在
+    // 外层拿到原子写权，这里独占同一个文件，不会把别人的半截覆盖掉。
+    var existingBytes = 0;
     try {
-      final request = await client.getUrl(uri);
-      headers.forEach(request.headers.set);
-      // 很多音频 CDN 会把 Dart 默认 UA（Dart/x.y）和缺少 Accept 的请求当成
-      // 非浏览器流量直接 403；这里补一个常见播放器 UA，别让整批下载全变 0 B。
-      if (request.headers.value(HttpHeaders.userAgentHeader) == null) {
-        request.headers.set(
-          HttpHeaders.userAgentHeader,
-          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
-          'Chrome/[IP] Mobile Safari/537.36',
-        );
-      }
-      request.headers.set(HttpHeaders.acceptHeader, '*/*');
-      final response = await request.close();
-      if (response.statusCode != HttpStatus.ok &&
-          response.statusCode != HttpStatus.partialContent) {
-        return 0;
-      }
-      final total = response.contentLength > 0 ? response.contentLength : null;
-      onProgress?.call(0, total);
-      sink = part.openWrite();
-      await for (final chunk in response) {
-        if (canceled()) break;
-        sink.add(chunk);
-        bytes += chunk.length;
-        onProgress?.call(bytes, total);
-      }
-      return canceled() ? 0 : bytes;
+      if (await part.exists()) existingBytes = await part.length();
     } catch (_) {
-      // 网络层的任何异常都当「这一集没下成」，交给连续失败计数去判断整本。
-      return 0;
-    } finally {
+      existingBytes = 0;
+    }
+    for (var resumed = false;;) {
+      IOSink? sink;
+      var bytes = 0;
+      var fresh = false;
+      HttpClientRequest? request;
+      HttpClientResponse? response;
       try {
-        await sink?.close();
+        request = await client.getUrl(uri);
+        headers.forEach(request.headers.set);
+        // 很多音频 CDN 会把 Dart 默认 UA（Dart/x.y）和缺少 Accept 的请求当成
+        // 非浏览器流量直接 403；这里补一个常见播放器 UA，别让整批下载全变 0 B。
+        if (request.headers.value(HttpHeaders.userAgentHeader) == null) {
+          request.headers.set(
+            HttpHeaders.userAgentHeader,
+            'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
+            'Chrome/[IP] Mobile Safari/537.36',
+          );
+        }
+        request.headers.set(HttpHeaders.acceptHeader, '*/*');
+        final resumeAt = !fresh && existingBytes > 0 ? existingBytes : 0;
+        if (resumeAt > 0) {
+          request.headers.set(HttpHeaders.rangeHeader, 'bytes=$resumeAt-');
+        }
+        response = await request.close();
+        if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable &&
+            resumeAt > 0 &&
+            !resumed) {
+          // 文件比服务端内容还长（换链后资源变短）：丢弃 stale .part，重试一次。
+          await response.drain<void>();
+          resumed = true;
+          existingBytes = 0;
+          try {
+            if (await part.exists()) await part.delete();
+          } catch (_) {}
+          continue;
+        }
+        if (response.statusCode != HttpStatus.ok &&
+            response.statusCode != HttpStatus.partialContent) {
+          return 0;
+        }
+        final partial =
+            response.statusCode == HttpStatus.partialContent && resumeAt > 0;
+        final total = response.contentLength > 0
+            ? resumeAt + response.contentLength
+            : null;
+        onProgress?.call(partial ? resumeAt : 0, total);
+        sink = part.openWrite(mode: partial ? FileMode.append : FileMode.write);
+        bytes = partial ? resumeAt : 0;
+        await for (final chunk in response) {
+          if (canceled()) break;
+          sink.add(chunk);
+          bytes += chunk.length;
+          onProgress?.call(bytes, total);
+        }
+        return canceled() ? 0 : bytes;
       } catch (_) {
-        // 关流失败不影响已经落盘的字节数。
+        // 网络层的任何异常都当「这一集没下成」，交给连续失败计数去判断整本。
+        return 0;
+      } finally {
+        try {
+          await sink?.close();
+        } catch (_) {
+          // 关流失败不影响已经落盘的字节数。
+        }
+        // 非 206 的响应必须排空，连接才能回到共享池复用。
+        if (sink == null && response != null) {
+          try {
+            await response.drain<void>();
+          } catch (_) {}
+        }
       }
-      client.close(force: true);
     }
   }
 }

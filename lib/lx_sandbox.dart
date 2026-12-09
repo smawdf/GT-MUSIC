@@ -237,22 +237,44 @@ final class LxHttpResponse {
 
 typedef LxFetcher = Future<LxHttpResponse> Function(LxHttpRequest request);
 
+/// 共用的 keep-alive HTTP client：所有 LX API 调用复用同一只实例，省掉每
+/// 次 TCP/TLS 握手（实测一轮省 150-500ms）。惰性创建，连接 25s 空闲才回收，
+/// 每主机最多 6 条连接；autoUncompress 让脚本拿到的是明文 body（与之前一致）。
+HttpClient? _lxSharedHttpClient;
+
+/// 拿到（必要时创建）共用 client。connectionTimeout 设成 10s 上限 —— 单次
+/// 请求用 [Future.timeout] 夹紧，client 本身不需要比那更激进。
+HttpClient _lxSharedClient() {
+  var c = _lxSharedHttpClient;
+  if (c == null) {
+    c = HttpClient()
+      ..idleTimeout = const Duration(seconds: 25)
+      ..maxConnectionsPerHost = 6
+      ..autoUncompress = true
+      ..connectionTimeout = const Duration(seconds: 10);
+    _lxSharedHttpClient = c;
+  }
+  return c;
+}
+
+/// 丢掉共用 client 及其所有（可能半开的）pooled socket。网络切换 / 后台
+/// 唤醒 / 首次可重试网络错误时调用，确保下一次请求走全新连接。
+void resetLxSharedHttpClient() {
+  final c = _lxSharedHttpClient;
+  if (c == null) return;
+  _lxSharedHttpClient = null;
+  try {
+    c.close(force: true);
+  } on Object {
+    // 已经关掉的 client 无所谓，句柄已经丢弃。
+  }
+}
+
 /// 默认抓取器：dart:io 的 HttpClient，和 GT 其它接口同一套。
 ///
 /// 不做任何魔法：脚本要什么头就给什么头，失败让异常往上冒，由沙箱包成
 /// [LxErrorKind.http] 交回脚本 —— 重试与否是脚本自己的策略。
 LxFetcher createLxFetcher({HttpClient? client}) {
-  /// 新建一只只服务当前请求的 client：后台放久了 keep-alive 会变成半开socket，
-  /// 用完（含超时）立刻 force close，不给它留到下次请求复用。
-  HttpClient newClient(Duration timeout) {
-    final c = HttpClient()
-      ..connectionTimeout = timeout < const Duration(seconds: 10)
-          ? timeout
-          : const Duration(seconds: 10)
-      ..idleTimeout = const Duration(seconds: 10);
-    return c;
-  }
-
   if (client != null) {
     // 注入的 client（含单测假 client）所有权在调用方：不 close、不重试，只做
     // 超时 abort（尽量打断还挂着的 socket），然后原样抛回去。
@@ -286,13 +308,15 @@ LxFetcher createLxFetcher({HttpClient? client}) {
     final started = DateTime.now();
     var attempt = 0;
     while (true) {
-      final http = newClient(request.timeout);
+      final http = _lxSharedClient();
       HttpClientRequest? req;
       try {
         req = await (isPost ? http.postUrl(uri) : http.getUrl(uri)).timeout(
           request.timeout,
         );
-        req.persistentConnection = false;
+        // 共用 client 靠 keep-alive 复用 TCP/TLS；单条请求也可以关掉它，
+        // 但默认打开才能省掉握手开销。
+        req.persistentConnection = true;
         _fillLxRequest(req, request);
         return await _readLxResponse(req, request.timeout);
       } on TimeoutException {
@@ -311,11 +335,11 @@ LxFetcher createLxFetcher({HttpClient? client}) {
             retriable &&
             remaining > const Duration(milliseconds: 800)) {
           attempt++;
+          // 先把可能半开/被污染的 pooled socket 全丢掉，下一轮惰性建新连接。
+          resetLxSharedHttpClient();
           continue;
         }
         rethrow;
-      } finally {
-        http.close(force: true);
       }
     }
   };
@@ -445,7 +469,7 @@ final class LxSandbox {
   final Set<String> _cancelled = <String>{};
 
   /// flutter_js 的 setTimeout 回调里 settle 的 Promise 不会主动通知宿主；
-  /// 每 50ms 泵一次微任务，确保这类回包立刻 drain，而不是拖到下一次 evaluate。
+  /// 每 15ms 泵一次微任务作为兜底（真正的快路径是 microtask 即时泵）。
   Timer? _pumpTimer;
 
   /// 当前 musicUrl 调用的最长等待时间；脚本自己报的 10s HTTP 默认值不能
@@ -576,7 +600,7 @@ final class LxSandbox {
 
   void _startPumpTimer() {
     if (_closed || _pumpTimer != null) return;
-    _pumpTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
+    _pumpTimer = Timer.periodic(const Duration(milliseconds: 15), (_) {
       if (_closed) {
         _pumpTimer?.cancel();
         _pumpTimer = null;
@@ -636,6 +660,19 @@ final class LxSandbox {
   void _receive(Map<String, Object?> message) {
     _inbox.add(message);
     _scheduleDrain();
+    _pumpNow();
+  }
+
+  /// 在同一个事件循环 turn 内立刻泵一次 QuickJS 微任务队列，让 Promise 链
+  /// 当场 settle —— 不必再等 15ms 的定时器。定时器只是脚本根本不回话时的
+  /// 兜底；有消息进来 / HTTP 回包灌回 JS 时都走这条快路径。
+  void _pumpNow() {
+    if (_closed || _busy) return;
+    scheduleMicrotask(() {
+      if (_closed || _busy) return;
+      _engine.pump();
+      _scheduleDrain();
+    });
   }
 
   void _scheduleDrain() {
@@ -796,6 +833,8 @@ final class LxSandbox {
     } on Object {
       // 引擎已经死了；调用方会靠自己的 timeout 收场。
     }
+    // 回包已灌回 JS：立刻泵一次，让脚本的 await / Promise 链当轮 resolve。
+    _pumpNow();
   }
 
   void _onScriptResponse(Map<String, Object?> data) {

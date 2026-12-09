@@ -19,6 +19,7 @@ import '../state.dart';
 import 'common.dart';
 import 'ios/kit.dart';
 import 'ios/sheet.dart';
+import 'tap_pop.dart';
 import 'toast.dart';
 
 /// 兼容壳：底衬的唯一实现已经搬去 ios/sheet.dart（[IosSheetPlate]）。
@@ -95,6 +96,7 @@ Future<void> showEpisodeSheet({
   CachedProbe? cachedProbe,
   bool dark = false,
 }) {
+  HapticFeedback.selectionClick();
   return showModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,
@@ -478,11 +480,23 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
               widget.state.toggleFavOf(widget.state.bookId);
             },
           ),
-          _glyphAction(
-            icon: AppIcons.close,
-            color: sub,
-            semanticLabel: '关闭选集',
-            onTap: () => Navigator.of(context).maybePop(),
+          TapPop(
+            pressedScale: 0.92,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              Navigator.of(context).maybePop();
+            },
+            child: Semantics(
+              button: true,
+              label: '关闭选集',
+              child: SizedBox(
+                width: MeiloSkin.iconButton,
+                height: MeiloSkin.iconButton,
+                child: Center(
+                  child: Icon(AppIcons.close, size: 20, color: sub),
+                ),
+              ),
+            ),
           ),
         ],
       ),

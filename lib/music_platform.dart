@@ -238,7 +238,7 @@ class MusicSources {
 String secureImageUrl(String url) {
   if (url.isEmpty) return '';
   var u = url;
-  if (u.startsWith('//')) u = 'https:' + u;
+  if (u.startsWith('//')) u = 'https:$u';
   // img*.kwcdn.kuwo.cn 是同一台机器的另一个名字，也只有 http。
   final sycdn = RegExp(
     r'^(https?)://([a-z0-9-]+)\.(?:sycdn|kwcdn)\.kuwo\.cn/',
@@ -249,7 +249,7 @@ String secureImageUrl(String url) {
     final host = m.group(2)!;
     u = '${m.group(1)}://$host.kuwo.cn/${u.substring(m.end)}';
   }
-  if (u.startsWith('http://')) u = 'https://' + u.substring(7);
+  if (u.startsWith('http://')) u = 'https://${u.substring(7)}';
   return u;
 }
 

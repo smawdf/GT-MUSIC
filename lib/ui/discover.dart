@@ -2395,8 +2395,19 @@ class _DiscoverViewState extends State<DiscoverView> {
           const SizedBox(width: 3),
           Text(
             label,
-            style: MeiloType.caption1(_track(context, 0))
-                .copyWith(color: Colors.white, fontWeight: FontWeight.w600),
+            style: MeiloType.withTabular(
+              MeiloType.caption1(_track(context, 0)).copyWith(
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+                shadows: const <Shadow>[
+                  Shadow(
+                    color: Color(0x66000000),
+                    blurRadius: 3,
+                    offset: Offset(0, 1),
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
       ),

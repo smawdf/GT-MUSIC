@@ -20,12 +20,18 @@ final ValueNotifier<String> toastMsg = ValueNotifier<String>('');
 /// 当前提示的语义图标。null = 纯文字胶囊。
 final ValueNotifier<IconData?> toastIcon = ValueNotifier<IconData?>(null);
 
+/// 每次 [showToast] 自增：即便文案与图标完全相同，也让 ToastLayer 收到通知，
+/// 以一次轻量的 1.0 → 1.035 → 1.0 回弹确认「又触发了一次」。
+final ValueNotifier<int> toastNonce = ValueNotifier<int>(0);
+
 Timer? _toastTimer;
 
 void showToast(String msg, {IconData? icon}) {
   toastMsg.value = msg;
   // 没有显式图标时按文案推断；推断不出来就走纯文字胶囊。
   toastIcon.value = icon ?? inferToastIcon(msg);
+  // ValueNotifier 只在值变化时广播：同文案重触发必须靠 nonce 递增强制通知。
+  toastNonce.value++;
   _toastTimer?.cancel();
   _toastTimer = Timer(const Duration(milliseconds: 2100), () {
     toastMsg.value = '';
@@ -62,9 +68,18 @@ class ToastLayer extends StatefulWidget {
   State<ToastLayer> createState() => _ToastLayerState();
 }
 
-class _ToastLayerState extends State<ToastLayer> {
+class _ToastLayerState extends State<ToastLayer>
+    with SingleTickerProviderStateMixin {
   /// 保留最后一条非空文案：清空通知只驱动淡出，胶囊不会在淡出途中变成空壳。
   String _shown = '';
+
+  /// 回弹控制器：只在可见且未要求减弱动画时跑 1.0 → 1.035 → 1.0。
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: Motion.fast,
+    upperBound: 1.035,
+    value: 1.0,
+  );
 
   void _onToast() {
     // 文案清空不在这里动 _shown（让淡出保留最后一帧内容）。
@@ -75,18 +90,27 @@ class _ToastLayerState extends State<ToastLayer> {
 
   void _onIcon() => setState(() {});
 
+  void _onNonce() {
+    if (toastMsg.value.isEmpty || Motion.reduced(context)) return;
+    // 从 1.0 起跑，连续触发时重新计时，不会把上一次的过冲叠加起来。
+    _pulse.forward(from: 1.0);
+  }
+
   @override
   void initState() {
     super.initState();
     _shown = toastMsg.value;
     toastMsg.addListener(_onToast);
     toastIcon.addListener(_onIcon);
+    toastNonce.addListener(_onNonce);
   }
 
   @override
   void dispose() {
     toastMsg.removeListener(_onToast);
     toastIcon.removeListener(_onIcon);
+    toastNonce.removeListener(_onNonce);
+    _pulse.dispose();
     super.dispose();
   }
 
@@ -106,6 +130,12 @@ class _ToastLayerState extends State<ToastLayer> {
           context,
           visible ? Motion.base : Motion.fast,
         );
+        // nonce 作为 ValueKey：同文案重触发时也会重建内层回弹，
+        // 从 1.0 重新起跑一次轻回弹；静置时始终停在 1.0。
+        // 外层 AnimatedScale 保持原有 1.0/0.92 语义，不动既有断言。
+        final pulseKey = visible && !reduced
+            ? ValueKey<int>(toastNonce.value)
+            : const ValueKey<int>(-1);
         return IgnorePointer(
           child: AnimatedOpacity(
             duration: Motion.fast,
@@ -119,25 +149,29 @@ class _ToastLayerState extends State<ToastLayer> {
                 duration: animDuration,
                 scale: scale,
                 curve: curve,
-                child: Align(
-                  alignment: Alignment.topCenter,
-                  child: SafeArea(
-                    bottom: false,
-                    child: Padding(
-                      padding: const EdgeInsets.only(
-                        top: 12,
-                        left: 20,
-                        right: 20,
-                      ),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 360),
-                        child: _shown.isEmpty
-                            ? const SizedBox.shrink()
-                            : _AmHudPill(
-                                key: const ValueKey<String>('am-hud-pill'),
-                                message: _shown,
-                                icon: toastIcon.value,
-                              ),
+                child: ScaleTransition(
+                  key: pulseKey,
+                  scale: _pulse,
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: SafeArea(
+                      bottom: false,
+                      child: Padding(
+                        padding: const EdgeInsets.only(
+                          top: 12,
+                          left: 20,
+                          right: 20,
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 360),
+                          child: _shown.isEmpty
+                              ? const SizedBox.shrink()
+                              : _AmHudPill(
+                                  key: const ValueKey<String>('am-hud-pill'),
+                                  message: _shown,
+                                  icon: toastIcon.value,
+                                ),
+                        ),
                       ),
                     ),
                   ),
@@ -158,6 +192,37 @@ class _AmHudPill extends StatelessWidget {
 
   final String message;
   final IconData? icon;
+
+  /// 文案 + 图标作为整体切换单元：key 同时覆盖两者，图标变化也算一次切换。
+  Widget _hudContent(
+    String message,
+    IconData? icon,
+    Color accent,
+    Color ink,
+    BuildContext context,
+  ) {
+    return Row(
+      key: ValueKey<String>('$message|${icon?.codePoint}'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (icon != null) ...<Widget>[
+          Icon(icon, size: 15, color: accent),
+          const SizedBox(width: 8),
+        ],
+        Flexible(
+          child: Text(
+            message,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: MeiloType.footnote(iosTracking(context)).copyWith(
+              color: ink,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -193,25 +258,12 @@ class _AmHudPill extends StatelessWidget {
         ),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (icon != null) ...<Widget>[
-                Icon(icon, size: 15, color: accent),
-                const SizedBox(width: 8),
-              ],
-              Flexible(
-                child: Text(
-                  message,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: MeiloType.footnote(iosTracking(context)).copyWith(
-                    color: ink,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ],
+          // 连续 toast 用内容 key 触发快速交叉淡入淡出，而不是硬切。
+          child: AnimatedSwitcher(
+            duration: Motion.of(context, const Duration(milliseconds: 140)),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: const Cubic(0.23, 1.0, 0.32, 1.0),
+            child: _hudContent(message, icon, accent, ink, context),
           ),
         ),
       ),

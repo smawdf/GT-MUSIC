@@ -111,6 +111,9 @@ class CrossfadeController {
   static const int maxSeconds = 12;
 
   CrossfadeDeck? _deck;
+  /// 当前 deck 归哪一代 prepare 所有。更新代号时必须同时转移它，
+  /// 否则旧 prepare 的收尾会误停掉新一代已经准备好的副轨。
+  int _deckGen = 0;
   String? _preparedKey;
   int _operationGen = 0;
   bool _preparing = false;
@@ -143,21 +146,27 @@ class CrossfadeController {
     // 一次 prepare 只认一个代号：cancel / startCrossfade / promoteGapless
     // 递增 _operationGen 后，旧 prepare 的 await 回调就不再写回状态。
     final gen = ++_operationGen;
+    // 只有拿到 deck 所有权的一代才能停掉它；随后 prepare 会立刻接管。
+    final ownsDeck = _deckGen == gen || _deck == null;
     if (_crossfading) _stopMix();
     _preparedKey = null;
     _preparing = true;
 
     final deck = _deck ??= deckFactory();
+    _deckGen = gen;
     // 旧 key 的轨还挂在 deck 上：必须等 stop() 完成再 prepare，
     // 否则 stop() 的 just_audio pause()/stop() 会与 setUrl() 竞态。
-    try {
-      await deck.stop();
-    } catch (_) {
-      // 停旧轨失败不阻塞新轨准备。
+    if (ownsDeck) {
+      try {
+        await deck.stop();
+      } catch (_) {
+        // 停旧轨失败不阻塞新轨准备。
+      }
     }
-    // 等待 prepare 期间若代号作废（cancel / 切歌），停止当前 deck 防止幽灵播放。
+    // 等 prepare 期间若代号作废，只有仍拥有这块 deck 的旧代才能停它 ——
+    // 新一代 prepare 已经接管时，旧代停轨会把新歌静音。
     void stopIfStale() {
-      if (_disposed || gen != _operationGen) {
+      if ((_disposed || gen != _operationGen) && _deckGen == gen) {
         unawaited(deck.stop().catchError((Object _) {}));
       }
     }
@@ -175,7 +184,9 @@ class CrossfadeController {
       return;
     }
     if (_disposed || gen != _operationGen) {
-      unawaited(deck.stop().catchError((Object _) {}));
+      if (_deckGen == gen) {
+        unawaited(deck.stop().catchError((Object _) {}));
+      }
       return;
     }
     _preparedKey = key;

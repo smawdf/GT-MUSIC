@@ -6,6 +6,8 @@
 /// 数学抽成纯函数，组件只负责把值画出来，测试可以脱离 Widget 树直接验算。
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
@@ -36,14 +38,16 @@ double detailTopBarCollapseProgress(
 ///
 /// 只在 `offset < 0` 时生效，最大额外放大 [maxExtra]（默认 14%），
 /// 分母 [denominator] 默认 320dp，与三张详情页的大封面尺度同量级。
+/// 曲线用指数橡皮筋替代硬截断：在 0- 处导数恰为 1 / denominator（与旧线性
+/// 公式灵敏度一致），越往外拽阻力越软、平滑趋近 1 + maxExtra，不会撞硬墙。
 double detailCoverOverscrollScale(
   double offset, {
   double maxExtra = 0.14,
   double denominator = 320.0,
 }) {
   if (offset >= 0) return 1.0;
-  final extra = ((-offset) / denominator).clamp(0.0, maxExtra).toDouble();
-  return 1.0 + extra;
+  return 1.0 +
+      maxExtra * (1.0 - math.exp(offset / (denominator * maxExtra)));
 }
 
 /// 三张详情页共用的吸顶顶栏。

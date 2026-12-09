@@ -67,6 +67,19 @@ const double kLyricInactiveScale = 0.94;
 /// 两个控制点都贴着终值，全程单调、无回弹。
 const Curve kLyricCascadeCurve = Cubic(0.22, 1.0, 0.36, 1.0);
 
+/// 量化后的模糊 ImageFilter 缓存：sigma 按 0.25 步量化，同一档复用同一
+/// [ImageFilter] 实例，避免每帧/每行重建 native filter 对象。
+final Map<int, ImageFilter> _lyricBlurFilterCache = <int, ImageFilter>{};
+
+/// 返回量化到 0.25 步的模糊滤镜（复用缓存实例）。
+ImageFilter _cachedLyricBlur(double sigma) {
+  final q = (sigma * 4).round();
+  return _lyricBlurFilterCache.putIfAbsent(
+    q,
+    () => ImageFilter.blur(sigmaX: q / 4.0, sigmaY: q / 4.0),
+  );
+}
+
 /// 点某一行寻址时，那一行圆角高光的透明度。
 ///
 /// 从峰值按 easeOut 衰减到 0（`progress >= 1` 时恒为 0）；深色底上用 0.14
@@ -415,7 +428,7 @@ class _LangPill extends StatelessWidget {
         child: ClipRRect(
           borderRadius: BorderRadius.circular(14),
           child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+            filter: _cachedLyricBlur(14),
             child: AnimatedContainer(
               duration: MeiloSkin.fast,
               curve: Curves.easeOut,
@@ -497,9 +510,13 @@ class _LyricBlurLayerState extends State<_LyricBlurLayer> {
         _current = value;
         return value <= 0.02
             ? child!
-            : ImageFiltered(
-                imageFilter: ImageFilter.blur(sigmaX: value, sigmaY: value),
-                child: child,
+            : RepaintBoundary(
+                // 把模糊层圈成独立图层：当前行逐字 glyph 每帧刷新时，不会
+                // 连带把相邻非当前行的滤镜重新栅格化。
+                child: ImageFiltered(
+                  imageFilter: _cachedLyricBlur(value),
+                  child: child,
+                ),
               );
       },
       child: widget.child,
@@ -575,6 +592,25 @@ class _LyricsPaneState extends State<LyricsPane>
 
   /// 未唱到的字：白 α0.42。比整行未高亮的 0.5 再暗一点，扫过时反差才看得见。
   static const double _dimAlpha = 0.42;
+
+  /// 逐字扫光时复用两种极端状态的 TextStyle：已唱完 / 未唱到的字每帧都
+  /// 一样，只有 1~2 个正在过渡的字才新建带插值色+辉光的样式。
+  static Color? _glyphStyleInk;
+  static TextStyle? _litGlyphStyle;
+  static TextStyle? _unlitGlyphStyle;
+
+  static void _ensureGlyphStyles(Color ink, bool dark) {
+    if (identical(_glyphStyleInk, ink) && _litGlyphStyle != null) return;
+    _glyphStyleInk = ink;
+    _litGlyphStyle = TextStyle(
+      color: ink,
+      shadows: lyricGlyphGlow(1.0, ink, dark: dark),
+    );
+    _unlitGlyphStyle = TextStyle(
+      color: ink.withValues(alpha: _dimAlpha),
+      shadows: null,
+    );
+  }
 
   /// 预测与上报差到这么多，就认定「不是量化误差，是真的跳了」（seek、换集、
   /// 缓冲回来）。再小的一律当量化滞后 —— 那正是展示时钟要补掉的那一段。
@@ -1823,22 +1859,27 @@ class _LyricsPaneState extends State<LyricsPane>
       builder: (ctx, pos, _) {
         // 逐字高亮速度只在当前行内缩放时间轴：行首是锚点，行切换仍按真实进度。
         final glow = lyricGlowPosition(pos, line.at, widget.lyricGlowSpeed);
+        _ensureGlyphStyles(_ink, widget.dark);
+        final litStyle = _litGlyphStyle!;
+        final unlitStyle = _unlitGlyphStyle!;
         final spans = <InlineSpan>[];
         // 逐字只上色 + 辉光，**不再算任何垂直位移**：整行上下抽动在换行时会
         // 让每一句都「沉一下再弹回来」，长句还会重新折行（Issue #2）。层次
         // 交给外层行级的 AnimatedScale，文字本身纹丝不动。
         for (final g in glyphs) {
           final lit = g.litAt(glow);
-          spans.add(
-            TextSpan(
-              text: g.ch,
-              style: TextStyle(
-                color: _glyphColor(g, glow),
-                // 辉光只挂在唱到的字上：没唱的字加影子就是一圈脏边。
-                shadows: lyricGlyphGlow(lit, _ink, dark: widget.dark),
-              ),
-            ),
-          );
+          // 两端状态复用同一个 TextStyle 实例，只有正在点亮的 1~2 个字
+          // 才新建插值样式 + Shadow 列表。
+          final style = lit >= 1.0
+              ? litStyle
+              : lit <= 0.0
+                  ? unlitStyle
+                  : TextStyle(
+                      color: _glyphColor(g, glow),
+                      // 辉光只挂在唱到的字上：没唱的字加影子就是一圈脏边。
+                      shadows: lyricGlyphGlow(lit, _ink, dark: widget.dark),
+                    );
+          spans.add(TextSpan(text: g.ch, style: style));
         }
         final text = Text.rich(TextSpan(children: spans));
         // 减动态：横向扫光遮罩也归零，只留「渐亮」这条信息通道。
@@ -2115,6 +2156,10 @@ class _LyricsPaneState extends State<LyricsPane>
           );
         }
 
+        // 设备像素比全列表恒定：在 itemBuilder 外取一次，避免每个可见行、
+        // 每帧都沿 InheritedModel 查一次 MediaQuery。
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        final dprDivisor = dpr <= 0 ? 1.0 : dpr;
         final list = ListView.builder(
           controller: _scroll,
           scrollCacheExtent: const ScrollCacheExtent.viewport(1.0),
@@ -2137,14 +2182,13 @@ class _LyricsPaneState extends State<LyricsPane>
             final dim = (0.44 - 0.10 * (weight - 1))
                 .clamp(0.16, 0.44)
                 .toDouble();
-            // 表里是渲染像素，要按设备像素比折成逻辑像素（sigma 是 dp）。
-            final dpr = MediaQuery.devicePixelRatioOf(ctx);
+            // 表里是渲染像素，用 itemBuilder 外缓存的 dpr 折成逻辑像素。
             final blurPx = effectiveLyricBlurPx(
               offset,
               narrow: narrow,
               browsing: _followSuspended,
             );
-            final sigma = blurPx / (dpr <= 0 ? 1 : dpr);
+            final sigma = blurPx / dprDivisor;
 
             final align = _alignFor(line);
             final span = _spanOf(i);

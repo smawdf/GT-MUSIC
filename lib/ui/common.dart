@@ -81,7 +81,7 @@ class TrackArtworkSwitcher extends StatelessWidget {
       key: const ValueKey<String>('track-artwork-switcher'),
       duration: reduced ? Duration.zero : duration,
       switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
+      switchOutCurve: const Cubic(0.23, 1.0, 0.32, 1.0),
       transitionBuilder: (child, animation) => FadeTransition(
         opacity: animation,
         child: ScaleTransition(
@@ -120,7 +120,7 @@ class TrackTextSwitcher extends StatelessWidget {
       child: AnimatedSwitcher(
         duration: reduced ? Duration.zero : duration,
         switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
+        switchOutCurve: const Cubic(0.23, 1.0, 0.32, 1.0),
         layoutBuilder: (currentChild, previousChildren) => Stack(
           alignment: Alignment.centerLeft,
           children: <Widget>[...previousChildren, ?currentChild],
@@ -1179,7 +1179,7 @@ class MiniPlayerCapsule extends StatelessWidget {
           key: const ValueKey<String>('mini-artwork-switcher'),
           duration: reduced ? Duration.zero : kMiniTrackSwitchDuration,
           switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeInCubic,
+          switchOutCurve: const Cubic(0.23, 1.0, 0.32, 1.0),
           transitionBuilder: (child, animation) => FadeTransition(
             opacity: animation,
             child: ScaleTransition(
@@ -1373,16 +1373,18 @@ class MiniPlayerCapsule extends StatelessWidget {
       ),
     );
     if (sp == null) return strip;
-    // 展开起步阶段把**整条**胶囊（含白色玻璃壳）一起柔和淡出：只淡内部
-    // 文字时，白色玻璃壳与迷你文字会一直留到 p=0.8，与长出来的播放页形成
-    // 双层重影。整条壳在 0 → 0.16 淡净，与 Apple Music 的退场节奏一致。
+    // 玻璃壳外绝不能套半透明 Opacity（0 < alpha < 1）：那会压出离屏
+    // OpacityLayer（saveLayer），BackdropFilter/GlassContainer 采不到背景，
+    // 液态玻璃会在收起最后几帧消失。p >= 0.16 时播放页已盖住这里，直接 0
+    // 透明藏掉（零 saveLayer、零绘制，但保留布局供 artworkKey 测量）；
+    // p < 0.16 时被收缩中的卡片盖着，原样满不透明绘制，玻璃一路不断。
     return ValueListenableBuilder<double>(
       valueListenable: sp,
       child: strip,
       builder: (context, p, child) {
         final alpha = playerMiniShellAlpha(p);
-        if (alpha >= 0.999) return child!;
-        return Opacity(opacity: alpha, child: child);
+        if (alpha <= 0.001) return Opacity(opacity: 0.0, child: child);
+        return child!;
       },
     );
   }

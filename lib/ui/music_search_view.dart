@@ -1024,6 +1024,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
           bottom: false,
           child: CustomScrollView(
             controller: _scroll,
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             // 顶部允许 iOS 橡皮筋下拉（驱动 CupertinoSliverRefreshControl），
             // 底部夹住越界避免单次大甩把「加载更多」甩到视口外。
             physics: const _SearchBouncingPhysics(
@@ -1061,14 +1062,29 @@ class MusicSearchViewState extends State<MusicSearchView> {
   }
 
   Widget _closeButton(bool dark) {
-    return IosGlassPillButton(
-      semanticLabel: '关闭搜索',
-      dark: dark,
-      width: 38,
-      height: 38,
-      onTap: widget.onClose,
-      // 与听书页同一枚 ✕（AppIcons.close）：两页的关闭动作要长得一样。
-      child: Icon(AppIcons.close, size: 19, color: MeiloSkin.text(dark)),
+    // 视觉仍是 38×38 玻璃胶囊，外面套 44×44 不透明命中区以满足触控标准。
+    return SizedBox(
+      width: 44,
+      height: 44,
+      child: Center(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            widget.onClose();
+          },
+          child: IosGlassPillButton(
+            semanticLabel: '关闭搜索',
+            dark: dark,
+            width: 38,
+            height: 38,
+            haptic: false,
+            onTap: widget.onClose,
+            // 与听书页同一枚 ✕（AppIcons.close）：两页的关闭动作要长得一样。
+            child: Icon(AppIcons.close, size: 19, color: MeiloSkin.text(dark)),
+          ),
+        ),
+      ),
     );
   }
 
@@ -2581,8 +2597,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
     final tail = row.playable
         ? Text(
             row.meta,
-            style: MeiloType.caption1(tracking)
-                .copyWith(color: MeiloSkin.faint(dark)),
+            style: MeiloType.withTabular(
+              MeiloType.caption1(tracking)
+                  .copyWith(color: MeiloSkin.faint(dark)),
+            ),
           )
         : _plainTag('仅检索', dark, tracking);
     if (row.quality.isEmpty) return tail;

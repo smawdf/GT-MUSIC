@@ -191,7 +191,7 @@ String _qualityOf(Object? raw) {
     final m = _mapOf(item);
     final type = _strOf(m?['formatType']).toUpperCase();
     final r = switch (type) {
-      'ZPLY' => 6,
+      'ZPLY' => 7,
       'ZQ24' => 6,
       'SQ' => 5,
       'Z3D' => 4,

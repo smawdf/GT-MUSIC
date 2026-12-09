@@ -162,6 +162,28 @@ class CustomPlaylistStore {
   static Future<void>? _pending;
   static int _sequence = 0;
 
+  /// 按 SharedPreferences 实例身份缓存解析结果。prefs 被替换（测试的 mock
+  /// 重置）或任何写操作后自动失效；对外始终返回深拷贝，调用方改不动缓存。
+  static SharedPreferences? _cachedPrefs;
+  static List<CustomPlaylist>? _cached;
+
+  static CustomPlaylist _copy(CustomPlaylist pl) => CustomPlaylist(
+    id: pl.id,
+    name: pl.name,
+    description: pl.description,
+    songs: List<MusicSong>.from(pl.songs),
+    createdAtMs: pl.createdAtMs,
+    updatedAtMs: pl.updatedAtMs,
+  );
+
+  static List<CustomPlaylist> _copyAll(List<CustomPlaylist> list) =>
+      <CustomPlaylist>[for (final pl in list) _copy(pl)];
+
+  static void _invalidateCache() {
+    _cachedPrefs = null;
+    _cached = null;
+  }
+
   static Future<T> _serialized<T>(Future<T> Function() action) {
     final previous = _pending;
     final result = previous == null
@@ -185,6 +207,7 @@ class CustomPlaylistStore {
   static void resetForTest() {
     _pending = null;
     _sequence = 0;
+    _invalidateCache();
     revision.value = 0;
   }
 
@@ -207,6 +230,9 @@ class CustomPlaylistStore {
   static Future<List<CustomPlaylist>> _read() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (identical(prefs, _cachedPrefs) && _cached != null) {
+        return _copyAll(_cached!);
+      }
       final stored = prefs.get(prefsKey);
       if (stored is! List) return <CustomPlaylist>[];
       final out = <CustomPlaylist>[];
@@ -222,7 +248,9 @@ class CustomPlaylistStore {
         if (pl == null || !seen.add(pl.id)) continue;
         out.add(pl);
       }
-      return out;
+      _cachedPrefs = prefs;
+      _cached = out;
+      return _copyAll(out);
     } catch (_) {
       return <CustomPlaylist>[];
     }
@@ -233,6 +261,8 @@ class CustomPlaylistStore {
     final values = <String>[for (final pl in list) jsonEncode(pl.toJson())];
     final saved = await prefs.setStringList(prefsKey, values);
     if (!saved) throw StateError('自建歌单保存失败');
+    _cachedPrefs = prefs;
+    _cached = _copyAll(list);
     revision.value++;
   }
 
@@ -388,6 +418,7 @@ class CustomPlaylistStore {
   static Future<void> clear() => _serialized(() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(prefsKey);
+    _invalidateCache();
     revision.value++;
   });
 }

@@ -14,7 +14,7 @@ import 'package:gt_listen/ui/settings.dart';
 import 'package:gt_listen/ui/update_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 设置页「检查更新 / 更新日志 / 播放日志」三块新入口的契约。
+/// 设置页「检查更新 / 更新日志」入口的契约。
 ///
 /// 网络全部注入假数据（[AppUpdateService] 的 jsonFetcher / updatesDir），
 /// 所以这一组测试既不打 GitHub，也不碰真实 cache 目录。
@@ -85,7 +85,7 @@ void main() {
   );
 
   group('关于与更新 · 检查更新 / 更新日志', () {
-    testWidgets('两个新入口都在，原有版本 / 曲库 / 复制诊断信息一条不少', (tester) async {
+    testWidgets('两个新入口都在，版本信息保留且重复项已移除', (tester) async {
       useTallSurface(tester);
       final state = AppState();
       await tester.pumpWidget(host(state));
@@ -98,8 +98,6 @@ void main() {
 
       expect(find.text('版本'), findsOneWidget);
       expect(find.text(kAppVersionLabel), findsOneWidget);
-      expect(find.text('曲库'), findsOneWidget);
-      expect(find.text('复制诊断信息'), findsOneWidget);
       expect(find.text('检查更新'), findsOneWidget);
       expect(find.text('更新日志'), findsOneWidget);
       expect(find.text('查看 GitHub 历史版本记录'), findsOneWidget);
@@ -233,9 +231,9 @@ void main() {
       await tester.pumpWidget(host(state));
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.widgetWithText(IosListRow, '音源与媒体库'));
+      await tester.ensureVisible(find.widgetWithText(IosListRow, '音源管理'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(IosListRow, '音源与媒体库'));
+      await tester.tap(find.widgetWithText(IosListRow, '音源管理'));
       await tester.pumpAndSettle();
 
       final row = find.byWidgetPredicate(
@@ -260,8 +258,8 @@ void main() {
     });
   });
 
-  group('播放日志弹层', () {
-    testWidgets('最新在上、分类胶囊、原文可展开、可清空', (tester) async {
+  group('播放日志入口移除', () {
+    testWidgets('目录无播放日志行，事件只留在内存里', (tester) async {
       useTallSurface(tester);
       final state = AppState();
       state.logEvent('起播 网易云·扩展音源 · 晴天 (无损)');
@@ -270,38 +268,14 @@ void main() {
       await tester.pumpWidget(host(state));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('播放日志'));
-      await tester.pumpAndSettle();
-
-      // 顶部：条数副标题 + 复制 + 清空。
-      expect(find.text('共 2 条 · 最新在上'), findsOneWidget);
-      expect(find.text('复制'), findsOneWidget);
-      expect(find.text('清空'), findsOneWidget);
-
-      // 通俗说明与分类胶囊都在。
-      expect(find.text('播放器卡顿，已自动恢复并从 01:33 继续播放'), findsOneWidget);
-      expect(find.text('开始播放 晴天（无损）（来源：网易云·扩展音源）'), findsOneWidget);
-      expect(find.text('恢复'), findsOneWidget);
-      expect(find.text('播放'), findsOneWidget);
-
-      // 最新一条排在最上：自愈那行在播放那行之上。
-      final healedY = tester.getTopLeft(find.text('恢复')).dy;
-      final playbackY = tester.getTopLeft(find.text('播放')).dy;
-      expect(healedY, lessThan(playbackY));
-
-      // 展开原文能看到技术细节。
-      await tester.tap(find.text('技术详情').first);
-      await tester.pumpAndSettle();
-      expect(find.text('僵死重建（第 1 次）续听 93s'), findsOneWidget);
-      expect(find.text('收起详情'), findsOneWidget);
-
-      // 清空：内存与弹层同时回到空态。
-      await tester.tap(find.text('清空'));
-      await tester.pumpAndSettle();
-      expect(state.eventLog, isEmpty);
+      // 目录页已不再展示播放日志行，也点不出旧弹层里的任何内容。
+      expect(find.text('播放日志'), findsNothing);
       expect(find.text('共 2 条 · 最新在上'), findsNothing);
-      // 目录页的「播放日志」行也会跟着退回「暂无记录」，所以这里用 findsWidgets。
-      expect(find.text('暂无记录'), findsWidgets);
+      expect(find.text('复制'), findsNothing);
+      expect(find.text('清空'), findsNothing);
+      expect(find.text('技术详情'), findsNothing);
+      // 事件本身仍写入内存，只是没有设置入口可以查看/清空。
+      expect(state.eventLog, hasLength(2));
 
       await tester.pump(const Duration(seconds: 3));
     });

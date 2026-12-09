@@ -111,10 +111,9 @@ void main() {
         '歌词显示',
         '均衡器与音效',
         '外观与主题',
-        '音源与媒体库',
+        '音源管理',
         '下载与缓存',
         '数据与隐私',
-        '播放日志',
         '关于与更新',
       ]) {
         expect(find.text(label), findsWidgets, reason: '缺少新标签 $label');
@@ -131,14 +130,14 @@ void main() {
       }
       // 分组标题在 CustomScrollView 的懒加载视口之外；用拖拽确认它们存在。
       await tester.dragUntilVisible(
-        find.text('诊断与关于'),
+        find.text('系统与关于'),
         find.byType(CustomScrollView).first,
         const Offset(0, -150),
       );
       await tester.pumpAndSettle();
       expect(find.text('听歌与播放'), findsOneWidget);
       expect(find.text('音源与存储'), findsOneWidget);
-      expect(find.text('诊断与关于'), findsOneWidget);
+      expect(find.text('系统与关于'), findsOneWidget);
 
       // 播放二级页：小屏高度下三项也要一次看全，不用滚。
       final playback = find.text('播放与音质');

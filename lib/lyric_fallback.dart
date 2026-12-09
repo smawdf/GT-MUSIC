@@ -504,7 +504,23 @@ class LunabeatFetcher implements LyricFetcher {
     final now = DateTime.now();
     final cached = _catalogCache[_root];
     if (cached != null && now.difference(cached.at) < ttl) return cached.songs;
+    // 并发单飞：同一 root 的多个 fetch 共用一次 1.6MB 下载。
+    final key = _root.toString();
+    final inFlight = _lunabeatInFlight[key];
+    if (inFlight != null) return inFlight;
+    final future = _fetchCatalog(cached);
+    _lunabeatInFlight[key] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_lunabeatInFlight[key], future)) {
+        _lunabeatInFlight.remove(key);
+      }
+    }
+  }
 
+  Future<List<Map>?> _fetchCatalog(_Catalog? cached) async {
+    final now = DateTime.now();
     final raw = await _transport.getText(_catalogUri);
     if (raw == null || raw.isEmpty) return cached?.songs;
     try {
@@ -608,10 +624,13 @@ class _Catalog {
 }
 
 final Map<Uri, _Catalog> _catalogCache = <Uri, _Catalog>{};
+final Map<String, Future<List<Map>?>> _lunabeatInFlight =
+    <String, Future<List<Map>?>>{};
 
 /// 测试用：清掉 ttml-hub 索引缓存，避免用例之间互相污染。
 void clearLunabeatCatalogCache() {
   _catalogCache.clear();
+  _lunabeatInFlight.clear();
 }
 
 /// QQ 音乐官方歌词站（用于非 QQ 平台的兜底）：先走匿名曲目检索按歌名/歌手/时长
@@ -859,8 +878,19 @@ Future<LyricsFound> findLyrics(
   var timedOut = false;
   final id = q.neteaseId;
   if (id != null && !excludeSources.contains('netease')) {
+    // 守门 timer 在任何 await 之前就位：官方网易口即使永远不回，也绝不会
+    // 把歌词页卡死。超时后标记 failed，继续走后面的兜底链。
+    Timer? neteaseTimer;
+    var neteaseTimedOut = false;
+    final deadline = DateTime.now().add(overall);
+    neteaseTimer = Timer(overall, () {
+      neteaseTimedOut = true;
+    });
     try {
-      final lrc = await (netease ?? neteaseLyric)(id);
+      final remaining = deadline.difference(DateTime.now());
+      final lrc = await (netease ?? neteaseLyric)(id).timeout(
+        remaining > Duration.zero ? remaining : Duration.zero,
+      );
       // 网易云自己就带 yrc 逐字，有词就是最优解，不用再去链上问一圈。
       if (lrc.isNotEmpty) {
         return _remember(q, LyricsFound(lrc, 'netease'), persist: useDisk);
@@ -868,6 +898,9 @@ Future<LyricsFound> findLyrics(
     } catch (_) {
       // 网易云这次没连上：链还得走，不能因为一家挂了就整页空态。
       failed = true;
+    } finally {
+      neteaseTimer.cancel();
+      if (neteaseTimedOut) failed = true;
     }
   }
 

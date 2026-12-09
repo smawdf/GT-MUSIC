@@ -19,6 +19,8 @@ import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
@@ -54,6 +56,11 @@ class MainActivity : AudioServiceActivity() {
     // 这段解析窗口，且带超时上限，绝不可能跟着一次失败的解析永久泄漏。
     private var resolveWakeLock: PowerManager.WakeLock? = null
     private var resolveWifiLock: WifiManager.WifiLock? = null
+
+    // WifiLock 没有超时 acquire：主线程投递一个兜底释放，确保任何一次
+    // 解析异常 / Dart 侧忘记调 releaseResolveLock 都不会让锁永久持有。
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val wifiLockReleaseRunnable = Runnable { releaseResolveLock() }
 
     /// 后台解析窗口加 CPU + Wi-Fi 锁。timeoutMs 夹到 [5s, 120s]，默认 90s；
     /// WakeLock 用超时 acquire 兜底，任何一步失败都静默跳过（锁只是保活，
@@ -92,11 +99,16 @@ class MainActivity : AudioServiceActivity() {
         } catch (e: Exception) {
             // 无 Wi-Fi 权限 / 服务不可用：忽略，蜂窝网络下本来也不需要。
         }
+        if (resolveWifiLock?.isHeld == true) {
+            mainHandler.removeCallbacks(wifiLockReleaseRunnable)
+            mainHandler.postDelayed(wifiLockReleaseRunnable, clamped)
+        }
     }
 
     /// 释放后台解析锁。非引用计数，重复调用安全；任何一步失败都吞掉。
     @Synchronized
     private fun releaseResolveLock() {
+        mainHandler.removeCallbacks(wifiLockReleaseRunnable)
         try {
             resolveWakeLock?.let { if (it.isHeld) it.release() }
         } catch (e: Exception) {
@@ -445,12 +457,21 @@ class MainActivity : AudioServiceActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ISLAND_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "diagnose" -> result.success(
-                        MiuiIsland.diagnose(
-                            applicationContext,
-                            call.argument<Boolean>("playing") ?: false,
-                        )
-                    )
+                    "diagnose" -> {
+                        // diagnose 内部会跨进程 contentResolver.call + getRunningServices(200)，
+                        // 放主线程会直接卡住切歌动画；结果回主线程再交给 MethodChannel。
+                        val playing = call.argument<Boolean>("playing") ?: false
+                        backgroundExecutor.execute {
+                            try {
+                                val diagnosis = MiuiIsland.diagnose(applicationContext, playing)
+                                runOnUiThread { result.success(diagnosis) }
+                            } catch (e: Throwable) {
+                                runOnUiThread {
+                                    result.error("DIAGNOSE_FAILED", e.message, null)
+                                }
+                            }
+                        }
+                    }
                     "openNotificationSettings" -> {
                         MiuiIsland.openNotificationSettings(applicationContext)
                         result.success(true)

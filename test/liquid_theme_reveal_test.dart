@@ -921,7 +921,7 @@ void main() {
       theme.dispose();
     });
 
-    testWidgets('外观页接入完整：音效默认关闭、可开关调节音量并可打开预览页', (WidgetTester tester) async {
+    testWidgets('外观页不再渲染已移除的动效与音效设置行', (WidgetTester tester) async {
       final ThemeController theme = ThemeController(
         initialMode: ThemeMode.light,
       );
@@ -936,31 +936,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(skin.liquidSound, isFalse);
-      // 滚到「细节与切换动效」那一段再点，而不是按固定像素硬拖 ——
-      // 版块顺序调过之后，写死的位移会把目标要么拖过头、要么停在顶栏底下。
-      final Finder scrollable = find.byType(Scrollable).first;
-      final Finder soundRow = find.text('切屏水波纹音效');
-      await tester.scrollUntilVisible(soundRow, 200, scrollable: scrollable);
-      await tester.pumpAndSettle();
-      expect(soundRow, findsOneWidget);
-      await Scrollable.ensureVisible(tester.element(soundRow), alignment: 0.5);
-      await tester.pumpAndSettle();
-      await tester.tap(soundRow);
-      await tester.pumpAndSettle();
-      expect(skin.liquidSound, isTrue);
-
-      final Finder previewRow = find.text('体验切换效果');
-      await tester.scrollUntilVisible(previewRow, 200, scrollable: scrollable);
-      await tester.pumpAndSettle();
-      await Scrollable.ensureVisible(
-        tester.element(previewRow),
-        alignment: 0.5,
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(previewRow);
-      await tester.pumpAndSettle();
-      expect(find.byType(LiquidRevealPreviewPage), findsOneWidget);
+      // 「一键质感方案」与「细节与切换动效」两个版块已从外观页移除；
+      // 这些文案与预览页入口都不应再出现在页面树中。
+      for (final String label in <String>[
+        '轻盈省电',
+        '均衡默认',
+        '立体玻璃',
+        '文字间距',
+        '立即切换深浅',
+        '切屏水波纹音效',
+        '切屏音效音量',
+        '体验切换效果',
+      ]) {
+        expect(find.text(label), findsNothing, reason: '$label 不应再渲染');
+      }
+      expect(find.byType(LiquidRevealPreviewPage), findsNothing);
 
       skin.dispose();
       theme.dispose();
