@@ -206,6 +206,27 @@ class PlayerService {
   /// 重试 / 重新起播时立刻清掉，保证只有「故障打断」才会自动续播。
   bool _failedWhileIntendingPlay = false;
 
+  /// 后台解析保活锁的引用计数：一次装载可能触发多个来源探测，只有最后一个
+  /// 离开时才真正释放；dispose 兜底清零，绝不让锁跨过实例生命周期。
+  int _resolveLockCount = 0;
+
+  /// 进入后台解析窗口：仅后台申请，计数保证 acquire/release 一一配对。
+  Future<bool> _enterResolveLock() async {
+    if (appInForeground.value) return false;
+    if (_resolveLockCount == 0) {
+      await acquireBackgroundResolveLock();
+    }
+    _resolveLockCount++;
+    return true;
+  }
+
+  /// 离开解析窗口（必须与 [_enterResolveLock] 的 true 配对，放 try/finally）。
+  Future<void> _leaveResolveLock() async {
+    if (_resolveLockCount <= 0) return;
+    _resolveLockCount--;
+    if (_resolveLockCount == 0) await releaseBackgroundResolveLock();
+  }
+
   /// 本轮远程直连成功后挂起的旁路缓存任务，等起播后由 [_schedulePreload] 落盘。
   ({String bookId, Episode ep, Resolved resolved})? _pendingSidecar;
 
@@ -264,6 +285,9 @@ class PlayerService {
       name: book?.title,
       singer: book?.artist,
       seconds: ep?.duration,
+      // 后台给单条脚本更长的探测窗口：冷网络 + Doze 下 6s 很容易误判，
+      // 前台仍用 attemptTimeout 保持换源响应。
+      timeout: appInForeground.value ? null : hub.backgroundAttemptTimeout,
       isCancelled: () => !_isCurrentLoad(_smartGen ?? _gen),
     );
     if (ask.cancelled) return const SmartLinkOutcome.cancelled();
@@ -354,7 +378,12 @@ class PlayerService {
     );
     if (req != null) {
       final hit = await smartResolver
-          .fork(maxAttempts: 12, budget: const Duration(seconds: 15))
+          .fork(
+            maxAttempts: 12,
+            budget: appInForeground.value
+                ? const Duration(seconds: 25)
+                : const Duration(seconds: 35),
+          )
           .resolve(req);
       // 主装载路径在 :2399-2405 也用了同一口径；这里多一层兜底，sources 为空
       // （测试 / 未装配）时不至于 RangeError。Resolved.source 只用于日志展示。
@@ -2185,16 +2214,21 @@ class PlayerService {
   Future<Duration?> _applyAudioSource(
     AudioSource source, {
     Duration? initialPosition,
-    Duration timeout = const Duration(seconds: 12),
+    Duration? timeout,
   }) async {
+    // 后台冷网络下握手慢得多；前台保持原来的 12s，不让切歌变钝。
+    final effectiveTimeout = timeout ??
+        (appInForeground.value
+            ? const Duration(seconds: 12)
+            : const Duration(seconds: 28));
     final task = initialPosition == null
         ? _player.setAudioSource(source)
         : _player.setAudioSource(source, initialPosition: initialPosition);
     try {
-      return await task.timeout(timeout);
+      return await task.timeout(effectiveTimeout);
     } on TimeoutException {
-      throw const SourceException(
-        '音频加载超时（12s）',
+      throw SourceException(
+        '音频加载超时（${effectiveTimeout.inSeconds}s）',
         kind: SourceErrorKind.network,
       );
     }
@@ -2424,6 +2458,10 @@ class PlayerService {
     _cancelFade();
     _shouldPlayAfterLoad = autoplay;
 
+    // 后台解析窗口：从这儿到 setAudioSource 完成都持有 CPU/Wi-Fi 保活锁，
+    // finally 里必定释放（成功、失败、取消、superseded 全覆盖）。
+    final heldLock = await _enterResolveLock();
+    try {
     // 乐观立即反馈：切集或点击立即激活播放 UI 状态（但在真实加载成功前不跑表）
     if (autoplay) {
       state.markPlaying(true);
@@ -2551,8 +2589,14 @@ class PlayerService {
     if (!loaded && smartRequest != null) {
       smartTried = true;
       _smartGen = gen;
+      // 后台冷网络的瞬时抖动不该让上一首把唯一可用脚本冷却 2 分钟。
+      if (!appInForeground.value) lxHub?.resetCooldowns();
       try {
-        final hit = await smartResolver.resolve(smartRequest);
+        // 后台给智能换源 65s 总预算（前台维持 28s），配合更长的单脚本超时。
+        final SmartMusicResolver resolver = appInForeground.value
+            ? smartResolver
+            : smartResolver.fork(budget: const Duration(seconds: 65));
+        final hit = await resolver.resolve(smartRequest);
         if (!_isCurrentLoad(gen)) return;
         state.logEvent(
           '智能换源：${hit.platform.label}/${hit.script.name} '
@@ -2925,6 +2969,10 @@ class PlayerService {
       if (autoNext) _scheduleAutoNext(gen);
     } finally {
       _drainPendingGlitch(gen);
+    }
+    } finally {
+      // 与上面的 _enterResolveLock 配对：任何提前 return / 异常都会走到这里。
+      if (heldLock) await _leaveResolveLock();
     }
   }
 
@@ -4277,6 +4325,10 @@ class PlayerService {
   Future<void> dispose() async {
     unawaited(_flushListeningStats());
     _disposed = true;
+    if (_resolveLockCount > 0) {
+      _resolveLockCount = 0;
+      await releaseBackgroundResolveLock();
+    }
     if (identical(active, this)) active = null;
     state.queue.removeListener(_onQueueModeChanged);
     state.removeListener(_onAudioFxStateChanged);

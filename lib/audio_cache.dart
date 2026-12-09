@@ -84,6 +84,52 @@ class AudioCache {
     return file.path;
   }
 
+  /// 一次扫出这本书里哪些回目已经完整缓存。
+  ///
+  /// 打开几百集的选集抽屉时，逐集 [ready] 会做 N 次 md5 + 2N 次 stat。这里
+  /// 只列一次目录：没有 `.done` 标记就直接返回空集（连 md5 都不算）；有标记
+  /// 时才按文件名命中，并对命中的那一集复核文件体积，口径与 [ready] 一致。
+  static Future<Set<String>> readyRids(
+    String bookId,
+    Iterable<String> rids,
+  ) async {
+    final list = rids.toList(growable: false);
+    if (list.isEmpty) return <String>{};
+    final dir = await _directory();
+    final done = <String>{};
+    try {
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        const suffix = '.audio.done';
+        if (!entity.path.endsWith(suffix)) continue;
+        // 收的是「文件名」而不是绝对路径：下面拿 fileNameFor(bookId, rid)
+        // 的裸文件名来比。早先这里留下整条路径，结果一次扫描永远返回空集。
+        final slash = entity.path.lastIndexOf('/');
+        final bslash = entity.path.lastIndexOf(r'\');
+        final cut = slash > bslash ? slash : bslash;
+        final name = cut >= 0 ? entity.path.substring(cut + 1) : entity.path;
+        done.add(name.substring(0, name.length - '.done'.length));
+      }
+    } catch (_) {
+      return <String>{};
+    }
+    if (done.isEmpty) return <String>{};
+    final found = <String>{};
+    for (final rid in list) {
+      final name = fileNameFor(bookId, rid);
+      if (!done.contains(name)) continue;
+      final file = File('${dir.path}/$name');
+      try {
+        if (!await file.exists()) continue;
+        if (await file.length() < minBytes) continue;
+      } catch (_) {
+        continue;
+      }
+      found.add(rid);
+    }
+    return found;
+  }
+
   /// 下载进度到 1.0 时补写完成标记。
   static Future<void> markDone(File file) async {
     try {

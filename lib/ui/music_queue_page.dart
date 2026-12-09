@@ -176,6 +176,11 @@ class _MusicQueuePageState extends State<MusicQueuePage>
   bool _userSettlePending = false;
   double _gestureStartOffset = 0;
 
+  /// 历史区虚拟窗口（仅 historyItems.length > 24 时启用）。按 4 行步进量化，
+  /// 普通滚动只有跨步才 setState；进入下方待播区后窗口不再变化。
+  int _historyWindowStart = 0;
+  int _historyWindowEnd = 0;
+
   ScrollController get _scrollController =>
       widget.scrollController ??
       (_internalScrollController ??= ScrollController());
@@ -241,7 +246,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
   @override
   void initState() {
     super.initState();
-    _s.addListener(_onStateChanged);
+    _s.structuralChanges.addListener(_onStateChanged);
     _q.addListener(_onQueueChanged);
     _scrollController.addListener(_onScroll);
     widget.revealSignal?.addListener(_onRevealSignal);
@@ -261,9 +266,9 @@ class _MusicQueuePageState extends State<MusicQueuePage>
   void didUpdateWidget(MusicQueuePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.state != widget.state) {
-      oldWidget.state.removeListener(_onStateChanged);
+      oldWidget.state.structuralChanges.removeListener(_onStateChanged);
       oldWidget.state.queue.removeListener(_onQueueChanged);
-      _s.addListener(_onStateChanged);
+      _s.structuralChanges.addListener(_onStateChanged);
       _q.addListener(_onQueueChanged);
     }
     if (oldWidget.scrollController != widget.scrollController) {
@@ -301,7 +306,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
   @override
   void dispose() {
     widget.revealSignal?.removeListener(_onRevealSignal);
-    _s.removeListener(_onStateChanged);
+    _s.structuralChanges.removeListener(_onStateChanged);
     _q.removeListener(_onQueueChanged);
     if (widget.scrollController != null) {
       widget.scrollController!.removeListener(_onScroll);
@@ -336,6 +341,45 @@ class _MusicQueuePageState extends State<MusicQueuePage>
     if (!_scrollController.hasClients) return;
     _publishHeaderOffset();
     _syncStickyControls();
+    _syncHistoryWindow();
+  }
+
+  /// 按当前滚动位置刷新历史区可见行窗口；只在窗口量化值变化时重建。
+  void _syncHistoryWindow() {
+    final ctx = _historyWindowContext;
+    if (ctx == null) return;
+    final (start, end) = _historyWindow(ctx.$1, ctx.$2, ctx.$3);
+    if (start == _historyWindowStart && end == _historyWindowEnd) return;
+    if (!mounted) return;
+    setState(() {
+      _historyWindowStart = start;
+      _historyWindowEnd = end;
+    });
+  }
+
+  /// 记录最近一次 build 里的历史行数 / reveal 配置，供滚动回调计算窗口。
+  (int, bool, double)? _historyWindowContext;
+
+  /// 可见窗口：上下各留 6 行缓冲，起点按 4 行步进向下取整。
+  (int, int) _historyWindow(int count, bool revealCurrent, double fallbackHeight) {
+    if (count <= 24) return (0, count);
+    final rowH = AmLayout.queueRowHeight;
+    final offset = _scrollController.hasClients
+        ? _scrollController.offset
+        : (revealCurrent ? count * rowH : 0.0);
+    final viewport = _scrollController.hasClients &&
+            _scrollController.position.hasViewportDimension
+        ? _scrollController.position.viewportDimension
+        : fallbackHeight;
+    final first = (offset / rowH).floor() - 6;
+    final last = ((offset + (viewport > 0 ? viewport : 600)) / rowH).ceil() + 6;
+    // 步进 4：起点向下取到 4 的倍数，终点向上取到 4 的倍数，减少 setState。
+    var start = (first > 0 ? first : 0) ~/ 4 * 4;
+    if (start > count) start = count;
+    var end = ((last + 3) ~/ 4) * 4;
+    if (end > count) end = count;
+    if (end < start) end = start;
+    return (start, end);
   }
 
   /// 控制排（含「即将播放」标题行）滚到视口顶部时切到吸顶态。
@@ -481,8 +525,12 @@ class _MusicQueuePageState extends State<MusicQueuePage>
   ///
   /// 随机播放时两者不是一回事：`playOrder` 是打乱后的顺序，把它当 raw 下标拿去
   /// `removeAt` / `move` 会删错歌，落在末尾还会越界（Dismissible 直接抛异常）。
-  int _rawIndexOf(QueueItem item) {
-    final exact = _q.items.indexWhere((x) => identical(x, item));
+  int _rawIndexOf(
+    QueueItem item, {
+    Map<QueueItem, int>? identityIndex,
+  }) {
+    final exact = identityIndex?[item] ??
+        _q.items.indexWhere((x) => identical(x, item));
     if (exact >= 0) return exact;
     return _q.items.indexOf(item);
   }
@@ -558,6 +606,17 @@ class _MusicQueuePageState extends State<MusicQueuePage>
     // shuffle 命中末尾时变成空表。显示顺序 = 实际播放顺序，索引再映射回 raw
     // 供 removeAt / move 使用。
     final displayOrder = _q.shuffle ? _q.playOrder : items;
+    // 随机模式下视觉顺序与 raw 下标不一致：一次性建身份映射，让这一帧里
+    // 每一行拿到的 raw 下标都是 O(1)。非随机模式下行本身就是 raw 切片，
+    // 用算术即可，连 map 都不用建。
+    final Map<QueueItem, int>? identityIndex = _q.shuffle
+        ? Map<QueueItem, int>.identity()
+        : null;
+    if (identityIndex != null) {
+      for (var i = 0; i < items.length; i++) {
+        identityIndex[items[i]] = i;
+      }
+    }
     final displayPos = _q.orderPosition;
     final historyItems = hasValidCurrent && displayPos > 0
         ? displayOrder.sublist(0, displayPos)
@@ -639,6 +698,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
                   context: context,
                   historyItems: historyItems,
                   accent: accent,
+                  identityIndex: identityIndex,
                 ),
               ),
             _buildHeader(
@@ -660,7 +720,9 @@ class _MusicQueuePageState extends State<MusicQueuePage>
         },
         itemBuilder: (context, index) {
           final item = upcomingItems[index];
-          final actualIndex = _rawIndexOf(item);
+          final actualIndex = !_q.shuffle
+              ? (hasValidCurrent ? currentIndex + 1 : 0) + index
+              : _rawIndexOf(item, identityIndex: identityIndex);
           return _buildSongRow(
             context: context,
             key: ValueKey('queue_${item.bookId}#${item.epIndex}#$actualIndex'),
@@ -670,6 +732,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
             isCurrent: false,
             accent: accent,
             canReorder: !_q.shuffle,
+            identityIndex: identityIndex,
           );
         },
         // 无限播放开启时，在待播列表尾部给一行柔和提示 + 相似歌曲预览。
@@ -970,7 +1033,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
           child: Row(
             children: [
               ListenableBuilder(
-                listenable: widget.state,
+                listenable: widget.state.structuralChanges,
                 builder: (context, _) => PlayingCoverOverlay(
                   isActive: isActiveMusicTrack(
                     widget.state,
@@ -1083,6 +1146,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
           child: IgnorePointer(
             child: IosScrollEdgeBackdrop(
               surfaceKey: const ValueKey<String>('queue-sticky-glass'),
+              blurSigma: 18,
               progress: 1.0,
               color: widget.dark ? Colors.black : Colors.white,
               dark: widget.dark,
@@ -1556,19 +1620,52 @@ class _MusicQueuePageState extends State<MusicQueuePage>
     required BuildContext context,
     required List<QueueItem> historyItems,
     required Color accent,
+    Map<QueueItem, int>? identityIndex,
   }) {
+    // 历史区直接铺在 ReorderableListView 的 header 中：外层滚动条决定视口，
+    // 这里按 [start, end) 只实例化可见行，前后用等高 SizedBox 撑住总高度。
+    // MeasureSize 读到的仍是完整历史高度，向上滚到任意一行都是真实可交互行。
+    const bottomPad = 12.0;
+    final rowH = AmLayout.queueRowHeight;
+    final count = historyItems.length;
+    final canvasHeight = switch (_historyWindowContext) {
+      // 尚未在 build 中记录时（首帧）也按同口径兜底。
+      _ => MediaQuery.sizeOf(context).height,
+    };
+    _historyWindowContext = (count, widget.revealCurrentOnOpen, canvasHeight);
+    final (start, end) = _historyWindow(count, widget.revealCurrentOnOpen, canvasHeight);
+    // 首帧滚动控制器还没 attach：窗口按 offset=0 / reveal 算，但必须在 build
+    // 内同步缓存，否则 _onScroll 第一次触发时会用陈旧的 0 覆盖真实窗口。
+    _historyWindowStart = start;
+    _historyWindowEnd = end;
+
+    Widget row(int i) => _buildSongRow(
+          context: context,
+          key: ValueKey(
+            'history_${historyItems[i].bookId}#${historyItems[i].epIndex}#$i',
+          ),
+          item: historyItems[i],
+          index: i,
+          actualIndex: _q.shuffle
+              ? _rawIndexOf(historyItems[i], identityIndex: identityIndex)
+              : i,
+          identityIndex: identityIndex,
+          isCurrent: false,
+          accent: accent,
+          canReorder: false,
+        );
+
     return Column(
       key: const ValueKey('music_queue_history'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SizedBox(height: 4),
         Padding(
           padding: const EdgeInsets.symmetric(
             horizontal: AmLayout.lyricHeaderInset,
           ),
           child: Text(
-            '已播放 · ${historyItems.length} ${_multiEpisode ? '回' : '首'}',
+            '已播放 · $count ${_multiEpisode ? '回' : '首'}',
             style: MeiloType.style(
               size: 17,
               weight: FontWeight.w600,
@@ -1578,24 +1675,11 @@ class _MusicQueuePageState extends State<MusicQueuePage>
             ),
           ),
         ),
-        const SizedBox(height: 8),
-        for (var i = 0; i < historyItems.length; i++)
-          _buildSongRow(
-            context: context,
-            key: ValueKey(
-              'history_${historyItems[i].bookId}#${historyItems[i].epIndex}#$i',
-            ),
-            item: historyItems[i],
-            index: i,
-            // 随机播放时 [i] 是「播放顺序」里的视觉下标，直接拿去
-            // removeAt / move 会删错别的歌（甚至越界触发 Dismissible 异常）。
-            // 这里映射回 raw 下标。
-            actualIndex: _rawIndexOf(historyItems[i]),
-            isCurrent: false,
-            accent: accent,
-            canReorder: false,
-          ),
-        const SizedBox(height: 12),
+        if (start > 0) SizedBox(height: start * rowH),
+        for (var i = start; i < end; i++)
+          SizedBox(height: rowH, child: row(i)),
+        if (end < count) SizedBox(height: (count - end) * rowH),
+        const SizedBox(height: bottomPad),
       ],
     );
   }
@@ -1605,11 +1689,15 @@ class _MusicQueuePageState extends State<MusicQueuePage>
     required Key key,
     required QueueItem item,
     required int index,
-    required int actualIndex,
+    required int? actualIndex,
     required bool isCurrent,
     required Color accent,
     required bool canReorder,
+    Map<QueueItem, int>? identityIndex,
   }) {
+    // 只在真正需要时（删行回调没有预编译好的下标）才走线性查找。
+    final rawIndex = actualIndex ??
+        _rawIndexOf(item, identityIndex: identityIndex);
     final book = _s.book(item.bookId);
     final meta = _s.metaOf(item.bookId);
     final title = book?.title ?? meta.title;
@@ -1642,7 +1730,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
       child: Row(
         children: [
           ListenableBuilder(
-            listenable: widget.state,
+            listenable: widget.state.structuralChanges,
             builder: (context, _) => PlayingCoverOverlay(
               isActive: isActiveMusicTrack(
                 widget.state,
@@ -1743,9 +1831,9 @@ class _MusicQueuePageState extends State<MusicQueuePage>
     // 非当前曲目支持侧滑删除
     if (!isCurrent) {
       rowWidget = Dismissible(
-        key: ValueKey('dismiss_${item.bookId}#${item.epIndex}#$actualIndex'),
+        key: ValueKey('dismiss_${item.bookId}#${item.epIndex}#$rawIndex'),
         direction: DismissDirection.endToStart,
-        onDismissed: (_) => _removeItem(item, _rawIndexOf(item)),
+        onDismissed: (_) => _removeItem(item, rawIndex),
         background: Container(
           margin: const EdgeInsets.symmetric(
             horizontal: AmLayout.lyricHeaderInset - 5,

@@ -2078,29 +2078,31 @@ class _EqualizerBarsState extends State<EqualizerBars>
   @override
   Widget build(BuildContext context) {
     final barW = (widget.width - 6) / 3;
-    return SizedBox(
-      width: widget.width,
-      height: widget.height,
-      child: AnimatedBuilder(
-        animation: _c,
-        builder: (context, _) {
-          return Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: List<Widget>.generate(3, (i) {
-              final t = (_c.value + _phase[i]) % 1.0;
-              final wave = 0.5 - 0.5 * math.cos(t * 2 * math.pi);
-              return Container(
-                width: barW,
-                height: widget.height * (0.32 + 0.68 * wave),
-                decoration: BoxDecoration(
-                  color: widget.color ?? iosAccent(context),
-                  borderRadius: BorderRadius.circular(barW / 2),
-                ),
-              );
-            }),
-          );
-        },
+    return RepaintBoundary(
+      child: SizedBox(
+        width: widget.width,
+        height: widget.height,
+        child: AnimatedBuilder(
+          animation: _c,
+          builder: (context, _) {
+            return Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: List<Widget>.generate(3, (i) {
+                final t = (_c.value + _phase[i]) % 1.0;
+                final wave = 0.5 - 0.5 * math.cos(t * 2 * math.pi);
+                return Container(
+                  width: barW,
+                  height: widget.height * (0.32 + 0.68 * wave),
+                  decoration: BoxDecoration(
+                    color: widget.color ?? iosAccent(context),
+                    borderRadius: BorderRadius.circular(barW / 2),
+                  ),
+                );
+              }),
+            );
+          },
+        ),
       ),
     );
   }

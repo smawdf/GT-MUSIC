@@ -214,6 +214,10 @@ class DownloadManager extends ChangeNotifier {
   bool _disposed = false;
   DateTime _lastNativeAt = DateTime.fromMillisecondsSinceEpoch(0);
 
+  /// 字节进度专用的节流时钟。状态迁移（开始/完成/取消/中止）不走这条，
+  /// 确保界面不会漏掉任何里程碑更新。
+  DateTime _lastProgressAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   /// 这本书当前的任务（下完的任务也留着，界面要拿它显示「已全部缓存」）。
   DownloadTask? taskOf(String bookId) => _tasks[bookId];
 
@@ -401,8 +405,17 @@ class DownloadManager extends ChangeNotifier {
     super.dispose();
   }
 
-  void _notify({bool native = true}) {
+  /// 只有字节进度可以选择节流（> 5 次/秒时压到 200ms 一次）。
+  /// 状态迁移（done 变化 / 开始 / 完成 / 取消 / 中止）永远立即通知。
+  void _notify({bool native = true, bool progress = false}) {
     if (_disposed) return;
+    if (progress) {
+      final now = DateTime.now();
+      if (now.difference(_lastProgressAt) < const Duration(milliseconds: 200)) {
+        return;
+      }
+      _lastProgressAt = now;
+    }
     notifyListeners();
     if (!native) return;
     final now = DateTime.now();
@@ -585,17 +598,14 @@ class DownloadManager extends ChangeNotifier {
           task
             ..receivedBytes = 0
             ..expectedBytes = null;
-          var lastProgressAt = DateTime.fromMillisecondsSinceEpoch(0);
           void onProgress(int received, int? total) {
             task
               ..receivedBytes = received
               ..expectedBytes = total;
-            final now = DateTime.now();
-            if (now.difference(lastProgressAt) >=
-                const Duration(milliseconds: 200)) {
-              lastProgressAt = now;
-              _notify();
-            }
+            // 只更新数据；通知由 manager 级节流决定是否发出。
+            // 状态迁移（done/failed/cancel/abort/settle）仍走不带 progress 的
+            // _notify()，永远立即通知，测试与 UI 不会漏掉里程碑。
+            _notify(progress: true);
           }
 
           bytes = await _fetch(

@@ -89,6 +89,7 @@ class IosScrollEdgeBackdrop extends StatelessWidget {
     this.featherStart = 0.52,
     this.featherMid = 0.80,
     this.surfaceKey,
+    this.blurSigma,
   });
 
   final double progress;
@@ -107,6 +108,10 @@ class IosScrollEdgeBackdrop extends StatelessWidget {
 
   /// 可选挂在内层半透明底衬上的 Key（位于 `BackdropFilter` 之内）。
   final Key? surfaceKey;
+
+  /// 覆盖默认模糊 sigma；队列吸顶栏的像素级测试要求 18。默认仍走共享的
+  /// sigma 10 静态滤镜，避免全站滚动重新付出三倍采样成本。
+  final double? blurSigma;
 
   /// 固定 10dp 滤镜：全站共用一条静态模糊管线，滚动零重建、零抖动。
   /// sigma 从 18 降到 10，模糊像素采样量降约 3 倍；tileMode.clamp 防止
@@ -167,8 +172,14 @@ class IosScrollEdgeBackdrop extends StatelessWidget {
     // 滚动进入稳态后 layerAlpha 恒为 1，Opacity(1.0) 会多开一层离屏
     // saveLayer（对整块背景做一次冗余合成）：稳态时直接砍掉，只有还在
     // 渐变的短暂窗口才保留。
+    final ui.ImageFilter filter = blurSigma == null
+        ? _blur10
+        : ui.ImageFilter.blur(
+            sigmaX: blurSigma!,
+            sigmaY: blurSigma!,
+          );
     final Widget blurred = BackdropFilter(
-      filter: _blur10,
+      filter: filter,
       child: ColoredBox(
         key: surfaceKey,
         color: color.withValues(alpha: tint),

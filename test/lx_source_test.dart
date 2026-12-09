@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/bili.dart';
+import 'package:gt_listen/lx_sandbox.dart';
 import 'package:gt_listen/lx_script.dart';
 import 'package:gt_listen/lx_source.dart';
+import 'package:gt_listen/music_platform.dart';
 import 'package:gt_listen/music_quality.dart';
 import 'package:gt_listen/source.dart';
 
@@ -193,6 +195,20 @@ void main() {
     expect(hub.errorOf(scriptOf().id), contains('脚本写坏了'));
     // 冷却期内不再把这条链路挂出来（一次失败都不再花）。
     expect(hub.declares('wy'), isFalse);
+  });
+
+  test('resetCooldowns 立刻清掉冷启失败冷却，允许重试', () async {
+    final hub = hubOf(FakeEngine(mode: 'badInit'));
+    await expectLater(
+      hub.musicUrl(lxSource: 'wy', rid: 'wy:1'),
+      throwsA(isA<Exception>()),
+    );
+    // 失败后整条链路冷却， declarations 会假装没脚本可用。
+    expect(hub.declares('wy'), isFalse);
+
+    hub.resetCooldowns();
+    expect(hub.declares('wy'), isTrue);
+    hub.dispose();
   });
 
   test('删掉脚本后链路立刻闭嘴，沙箱被释放', () async {
@@ -418,5 +434,34 @@ void main() {
       router.dispose();
       hub.dispose();
     });
+  });
+
+  test('askScript 带 backgroundAttemptTimeout 时把 18s 传给沙箱而非默认 10s', () async {
+    final engine = FakeEngine(httpRequestMode: true);
+    final seen = <Duration>[];
+    final hub = LxSourceHub(
+      scripts: <LxScript>[scriptOf()],
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+      fetch: (request) async {
+        seen.add(request.timeout);
+        return const LxHttpResponse(statusCode: 200, body: 'ok');
+      },
+      mediaProbe: (_) async => null,
+    );
+    expect(hub.attemptTimeout, const Duration(seconds: 10));
+    expect(hub.backgroundAttemptTimeout, const Duration(seconds: 18));
+
+    final ask = await hub.askScript(
+      script: hub.scripts.single,
+      platform: MusicPlatform.netease,
+      rid: 'wy:1',
+      tier: MusicQuality.flac,
+      timeout: hub.backgroundAttemptTimeout,
+    );
+    expect(ask.error, isNull);
+    expect(seen, hasLength(1));
+    // 没显式写 timeout 的脚本 HTTP 应拿到 18s 预算，而不是默认的 6s/10s。
+    expect(seen.single, const Duration(seconds: 18));
+    hub.dispose();
   });
 }

@@ -23,6 +23,16 @@ import 'remote_catalog.dart';
 /// ─────────────────────────────────────────────────────────────────────────────
 
 class BiliCatalog {
+  /// 分 P 的占位名（P1 / 1 / 正片 / …）要退回视频标题，不是回目名。
+  /// 文件名形态（上传产生的 `lv_0_…` / `.mp4`）同理：都不能当曲名用。
+  /// 搜索高亮标签。三者都是无状态正则，提到静态字段避免在几百条结果的
+  /// 解析循环里反复编译。
+  static final RegExp _genericPartName =
+      RegExp(r'^(?:[Pp]\d{1,3}|\d{1,3}|正片|合集|完整版)$');
+  static final RegExp _fileExtension =
+      RegExp(r'\.(mp4|mov|m4v|mkv|flv|avi|wmv)$');
+  static final RegExp _htmlTag = RegExp(r'<[^>]*>');
+
   BiliCatalog(HttpClient client) : _api = BiliEndpoints(client);
 
   final BiliEndpoints _api;
@@ -324,7 +334,7 @@ class BiliCatalog {
       // 这类占位名时才退回视频标题（ep.title / 视频 title），别把占位名当集名。
       final generic =
           part.isEmpty ||
-          RegExp(r'^(?:[Pp]\d{1,3}|\d{1,3}|正片|合集|完整版)$').hasMatch(part);
+          _genericPartName.hasMatch(part);
       final name = generic
           ? (fallbackName.isNotEmpty ? fallbackName : part)
           : part;
@@ -444,17 +454,21 @@ class BiliCatalog {
     final t = raw.trim().toLowerCase();
     if (t.isEmpty) return false;
     if (t.contains('lv_0_') || t.contains('studio_video')) return true;
-    return RegExp(r'\.(mp4|mov|m4v|mkv|flv|avi|wmv)$').hasMatch(t);
+    return _fileExtension.hasMatch(t);
   }
 
-  static String stripTags(String raw) => raw
-      .replaceAll(RegExp(r'<[^>]*>'), '')
+  static String stripTags(String raw) {
+    // 搜索/简介绝大多数不含标签；没有 '<' 时 replaceAll 必然是空操作，直接
+    // 跳过正则与实体替换之外的开销。实体解码与 trim 照旧执行，语义不变。
+    final noTags = raw.contains('<') ? raw.replaceAll(_htmlTag, '') : raw;
+    return noTags
       .replaceAll('&quot;', '"')
       .replaceAll('&amp;', '&')
       .replaceAll('&lt;', '<')
       .replaceAll('&gt;', '>')
       .replaceAll('&#39;', "'")
       .trim();
+  }
 
   /// 搜索结果里 `duration` 是「12:34」或「1:02:03」，换成秒。
   static int parseDuration(String raw) {

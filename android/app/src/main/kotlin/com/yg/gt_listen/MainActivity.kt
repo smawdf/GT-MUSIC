@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.database.Cursor
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -18,6 +19,7 @@ import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import com.ryanheise.audioservice.AudioServiceActivity
@@ -46,6 +48,64 @@ class MainActivity : AudioServiceActivity() {
     private var audioFxSessionId = 0
     private var equalizer: Equalizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+
+    // 后台解析直链期间的保活锁：与 AudioService 自己在播放时持有的
+    // WakeLock/WifiLock 完全分开。它只覆盖「切歌 → 还没 setAudioSource」
+    // 这段解析窗口，且带超时上限，绝不可能跟着一次失败的解析永久泄漏。
+    private var resolveWakeLock: PowerManager.WakeLock? = null
+    private var resolveWifiLock: WifiManager.WifiLock? = null
+
+    /// 后台解析窗口加 CPU + Wi-Fi 锁。timeoutMs 夹到 [5s, 120s]，默认 90s；
+    /// WakeLock 用超时 acquire 兜底，任何一步失败都静默跳过（锁只是保活，
+    /// 拿不到就让解析照常跑，绝不把加载链路带崩）。
+    @Synchronized
+    private fun acquireResolveLock(timeoutMs: Long = 90_000L) {
+        val clamped = timeoutMs.coerceIn(5_000L, 120_000L)
+        try {
+            if (resolveWakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val lock = pm?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "gt_listen:resolve",
+                )
+                lock?.setReferenceCounted(false)
+                resolveWakeLock = lock
+            }
+            resolveWakeLock?.acquire(clamped)
+        } catch (e: Exception) {
+            // 省电策略 / ROM 拒绝 WakeLock：忽略。
+        }
+        try {
+            if (resolveWifiLock == null) {
+                val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                val lock = wifi?.createWifiLock(type, "gt_listen:resolve")
+                lock?.setReferenceCounted(false)
+                resolveWifiLock = lock
+            }
+            if (resolveWifiLock?.isHeld == false) resolveWifiLock?.acquire()
+        } catch (e: Exception) {
+            // 无 Wi-Fi 权限 / 服务不可用：忽略，蜂窝网络下本来也不需要。
+        }
+    }
+
+    /// 释放后台解析锁。非引用计数，重复调用安全；任何一步失败都吞掉。
+    @Synchronized
+    private fun releaseResolveLock() {
+        try {
+            resolveWakeLock?.let { if (it.isHeld) it.release() }
+        } catch (e: Exception) {
+        }
+        try {
+            resolveWifiLock?.let { if (it.isHeld) it.release() }
+        } catch (e: Exception) {
+        }
+    }
 
     // 系统媒体音量：播放页那条音量条读写 STREAM_MUSIC，实体音量键的变化再推回
     // Flutter，两边双向同步。
@@ -140,6 +200,80 @@ class MainActivity : AudioServiceActivity() {
         }
     } catch (e: Exception) {
         "other"
+    }
+
+    /// 后台播放诊断：网络可达性 + 电池优化/省电/后台流量状态。
+    /// 全部只读系统服务，任何一项拿不到都按「未知但安全」的默认值返回，
+    /// 不抛异常 —— 诊断失败绝不能影响解析/播放。
+    private fun backgroundStatus(): Map<String, Any> {
+        val connectivity = try {
+            getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        } catch (e: Exception) {
+            null
+        }
+        val network = try { connectivity?.activeNetwork } catch (e: Exception) { null }
+        val caps = if (network != null) {
+            try { connectivity?.getNetworkCapabilities(network) } catch (e: Exception) { null }
+        } else {
+            null
+        }
+        val pm = try {
+            getSystemService(Context.POWER_SERVICE) as? PowerManager
+        } catch (e: Exception) {
+            null
+        }
+        val ignored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && pm != null) {
+            try { pm.isIgnoringBatteryOptimizations(packageName) } catch (e: Exception) { false }
+        } else {
+            true
+        }
+        val powerSave = if (pm != null) {
+            try { pm.isPowerSaveMode } catch (e: Exception) { false }
+        } else {
+            false
+        }
+        val restrictBackground = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && connectivity != null) {
+            when (connectivity.restrictBackgroundStatus) {
+                ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED -> "enabled"
+                ConnectivityManager.RESTRICT_BACKGROUND_STATUS_WHITELISTED -> "whitelisted"
+                else -> "disabled"
+            }
+        } else {
+            "disabled"
+        }
+        return mapOf(
+            "transport" to currentNetworkTransport(),
+            "hasInternet" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true),
+            "validated" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true),
+            "batteryOptimizationIgnored" to ignored,
+            "powerSaveMode" to powerSave,
+            "restrictBackgroundStatus" to restrictBackground,
+        )
+    }
+
+    /// 拉起系统「忽略电池优化」授权页；先定位到本应用，失败再退回总列表。
+    private fun requestIgnoreBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    AndroidUri.parse("package:$packageName"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            return true
+        } catch (e: Exception) {
+            // 部分 ROM 砍掉了这个入口：退回总设置列表，用户还能自己找。
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                return true
+            } catch (e2: Exception) {
+                return false
+            }
+        }
     }
 
     private fun queryMediaStore(): List<Map<String, Any>> {
@@ -249,6 +383,18 @@ class MainActivity : AudioServiceActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "transport" -> result.success(currentNetworkTransport())
+                    "backgroundStatus" -> result.success(backgroundStatus())
+                    "requestIgnoreBatteryOptimizations" ->
+                        result.success(requestIgnoreBatteryOptimizations())
+                    "acquireResolveLock" -> {
+                        val timeoutMs = (call.argument<Number>("timeoutMs") ?: 90_000L).toLong()
+                        acquireResolveLock(timeoutMs)
+                        result.success(true)
+                    }
+                    "releaseResolveLock" -> {
+                        releaseResolveLock()
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -1039,6 +1185,7 @@ class MainActivity : AudioServiceActivity() {
         backgroundExecutor.shutdown()
         liquidSfx.dispose()
         releaseAudioFx()
+        releaseResolveLock()
         super.onDestroy()
     }
 

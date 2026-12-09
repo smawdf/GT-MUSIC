@@ -38,6 +38,7 @@ import '../models.dart';
 import '../lx_source.dart';
 import '../music_platform.dart';
 import '../music_quality.dart';
+import '../network_type.dart';
 import '../player.dart';
 import '../source.dart';
 import '../source_audit.dart';
@@ -400,9 +401,20 @@ class SettingsViewState extends State<SettingsView> {
   /// 读不到就空着，不影响其它设置项。
   IslandDiagnostics? _island;
 
+  /// Android 后台/电池优化诊断。非 Android 与测试环境恒为 null，对应入口不渲染。
+  BackgroundNetworkDiag? _bgDiag;
+
+  /// 读一次后台诊断；只在 Android 真机上有值，读不到就保持 null。
+  Future<void> _reloadBgDiag() async {
+    final diag = await readBackgroundNetworkDiag();
+    if (!mounted) return;
+    setState(() => _bgDiag = diag);
+  }
+
   @override
   void initState() {
     super.initState();
+    unawaited(_reloadBgDiag());
     _reloadIsland();
     // 目录页的「下载与缓存」行就要显示占用，所以进设置时先数一遍。
     _reloadUsage();
@@ -1019,6 +1031,26 @@ class SettingsViewState extends State<SettingsView> {
       );
     }
 
+    /// 电池优化豁免状态：只有 Android 读到诊断时才出现这一行。
+    Widget backgroundKeepAliveTile() => actionTile(
+      icon: AppIcons.settings,
+      title: '后台保活',
+      value: _bgDiag!.batteryOptimizationIgnored ? '已豁免' : '未豁免 · 点击设置',
+      onTap: () async {
+        HapticFeedback.selectionClick();
+        final ok = await requestIgnoreBatteryOptimizations();
+        if (!ok) {
+          showToast('请在系统应用设置中设为电池无限制');
+        } else {
+          // 系统设置页返回后原生侧状态可能晚一拍落盘，稍等再读。
+          unawaited(Future<void>.delayed(
+            const Duration(milliseconds: 800),
+            _reloadBgDiag,
+          ));
+        }
+      },
+    );
+
     /// 一级/二级页的正文：一段通栏列表，行间只画一根发丝线。
     ///
     /// 不用 [IosGroupedCard]：设置栈的背景是主题纸面（封面取色时是双色渐变），
@@ -1291,7 +1323,11 @@ class SettingsViewState extends State<SettingsView> {
           groupRow(SettingsGroup.data),
         ]),
         section('诊断与关于'),
-        list(<Widget>[playerLogTile(), groupRow(SettingsGroup.support)]),
+        list(<Widget>[
+          playerLogTile(),
+          if (_bgDiag != null) backgroundKeepAliveTile(),
+          groupRow(SettingsGroup.support),
+        ]),
       ],
     );
 

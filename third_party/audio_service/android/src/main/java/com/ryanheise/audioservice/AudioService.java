@@ -593,6 +593,13 @@ public class AudioService extends MediaBrowserServiceCompat {
             exitPlayingState();
         }
 
+        // 进入 loading/buffering 时（playing 可能尚未变 true）就把 CPU/Wi-Fi 锁
+        // 拿住：否则后台缓冲阶段系统随时可能休眠 CPU 或断 Wi-Fi，解析完直接失败。
+        if (processingState == AudioProcessingState.loading ||
+                processingState == AudioProcessingState.buffering) {
+            acquireWakeLock();
+        }
+
         if (oldProcessingState != AudioProcessingState.idle && processingState == AudioProcessingState.idle) {
             // TODO: Handle completed state as well?
             stop();

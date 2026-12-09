@@ -624,7 +624,7 @@ final class SmartMusicResolver {
     required this.findCandidates,
     this.canServe,
     this.maxAttempts = 24,
-    this.budget = const Duration(seconds: 28),
+    this.budget = const Duration(seconds: 36),
     this.reservedForDowngrade = 3,
   });
 

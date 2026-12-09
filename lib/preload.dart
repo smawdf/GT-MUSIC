@@ -179,12 +179,16 @@ class Preloader {
     IOSink? sink;
     var bytes = 0;
     try {
-      final request = await client.getUrl(uri);
+      final request = await client.getUrl(uri).timeout(
+        const Duration(seconds: 8),
+      );
       headers.forEach(request.headers.set);
-      final response = await request.close();
+      final response = await request.close().timeout(
+        const Duration(seconds: 10),
+      );
       if (response.statusCode != HttpStatus.ok) return 0;
       sink = part.openWrite();
-      await for (final chunk in response) {
+      await for (final chunk in response.timeout(const Duration(seconds: 15))) {
         if (cancelled()) return 0;
         sink.add(chunk);
         bytes += chunk.length;

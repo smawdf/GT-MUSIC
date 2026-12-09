@@ -17,12 +17,19 @@ final class FakeEngine implements LxEngine {
     this.mode = 'ok',
     this.servedType,
     this.failOn = const <String>{},
+    this.httpRequestMode = false,
+    this.httpTimeoutMs,
   });
 
   final Map<String, Object?> sources;
   final String mode;
   final String? servedType;
   final Set<String> failOn;
+
+  /// true = 脚本先发一次 HTTP 再给直链；false = 直接给直链。
+  final bool httpRequestMode;
+  /// 脚本显式写的 HTTP 超时（毫秒）。null = 不写，由沙箱按调用方预算兜底。
+  final int? httpTimeoutMs;
 
   late void Function(Map<String, Object?> message) onMessage;
 
@@ -62,7 +69,43 @@ final class FakeEngine implements LxEngine {
       case 'request':
         final data = Map<String, Object?>.from(payload as Map);
         requests.add(data);
+        if (httpRequestMode && data.containsKey('info')) {
+          // 脚本先发一次 HTTP 再给直链；回包由 evaluate('response') 送回来。
+          onMessage(<String, Object?>{
+            'action': 'request',
+            'data': <String, Object?>{
+              'requestKey': 'h-${data['requestKey'] ?? ''}',
+              'url': 'http://api.test/play',
+              'options': <String, Object?>{
+                'method': 'get',
+                if (httpTimeoutMs != null) 'timeout': httpTimeoutMs,
+              },
+            },
+          });
+          break;
+        }
         _answer(data);
+        break;
+      case 'response':
+        final data = Map<String, Object?>.from(payload as Map);
+        if (httpRequestMode && data.containsKey('response')) {
+          final key = data['requestKey']?.toString().replaceFirst('h-', '') ?? '';
+          onMessage(<String, Object?>{
+            'action': 'response',
+            'data': <String, Object?>{
+              'requestKey': key,
+              'status': true,
+              'result': <String, Object?>{
+                'source': 'wy',
+                'action': 'musicUrl',
+                'data': <String, Object?>{
+                  'url': 'http://cdn.test/wy/flac',
+                  'type': 'flac',
+                },
+              },
+            },
+          });
+        }
         break;
       case 'destroy':
         destroyed = true;

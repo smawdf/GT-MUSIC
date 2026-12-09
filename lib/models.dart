@@ -46,14 +46,26 @@ class BookAudio {
       cover: '${j['cover'] ?? ''}',
       palette: CoverPalette.fromJson(j['palette'] as Map<String, dynamic>?),
       startIndex: (j['startIndex'] as num?)?.toInt() ?? 1,
-      episodes: _resolveShownNumbers(
-        _normalizeOrder(
-          raw
-              .map((e) => Episode.fromJson(e as Map<String, dynamic>))
-              .toList(growable: false),
-        ),
+      episodes: _finishEpisodes(
+        raw
+            .map((e) => Episode.fromJson(e as Map<String, dynamic>))
+            .toList(growable: false),
       ),
     );
+  }
+
+  /// 一次算出全部回次，再依次完成「倒序摆正 → 显示回次判定」。
+  ///
+  /// 原先 [_normalizeOrder] 与 [_resolveShownNumbers] 各自 `map(chapterNo)`，
+  /// 500 集的书会把同一串正则跑两遍；这里把 O(N) 的解析只做一次。倒序摆正时
+  /// 连同 [nums] 一起反转，保证「回次」与「摆正后的集」逐一对齐。
+  static List<Episode> _finishEpisodes(List<Episode> eps) {
+    final nums = eps.map((e) => e.chapterNo).toList(growable: false);
+    final ordered = _normalizeOrder(eps, nums);
+    final orderedNums = identical(ordered, eps)
+        ? nums
+        : nums.reversed.toList(growable: false);
+    return _resolveShownNumbers(ordered, orderedNums);
   }
 
   /// 把倒序上传的册子摆正。
@@ -63,9 +75,8 @@ class BookAudio {
   ///
   /// 只在回次能读全、且两两不相同时重排。相声那种「桃花女破周公2」的尾巴数字
   /// 不成序列，一律不动：宁可保留上游顺序，也不臆造一个自己排的序。
-  static List<Episode> _normalizeOrder(List<Episode> eps) {
+  static List<Episode> _normalizeOrder(List<Episode> eps, List<int?> nums) {
     if (eps.length < 2) return eps;
-    final nums = eps.map((e) => e.chapterNo).toList(growable: false);
     if (nums.contains(null)) return eps;
     if (nums.toSet().length != nums.length) return eps;
     // 只认「严格单调下降」这一种情况，并且整册反转发回去 —— 不排序。
@@ -86,8 +97,7 @@ class BookAudio {
   /// 名字是 1..200 的连续序列，文件只有 199 个，所以 index 13 要印成第 14 回。
   /// 反过来，相声的段名（「桃花女破周公2」「白宗巍坠楼4」）尾巴上的数字是段名
   /// 的一部分，整册不递增 —— 那种情况必须退回文件序号，否则第一行就印成第 2 回。
-  static List<Episode> _resolveShownNumbers(List<Episode> eps) {
-    final nums = eps.map((e) => e.chapterNo).toList(growable: false);
+  static List<Episode> _resolveShownNumbers(List<Episode> eps, List<int?> nums) {
     var consistent = nums.isNotEmpty && !nums.contains(null);
     if (consistent) {
       for (var i = 1; i < nums.length; i++) {
@@ -114,6 +124,13 @@ class BookAudio {
 }
 
 class Episode {
+  /// 回次解析的三段正则与通知标题的纯数字正则都是无状态的，提到静态字段避免
+  /// 每集每次访问都重新编译（500 集 × 4 次是实打实的主线程开销）。
+  static final RegExp _chapterCn = RegExp(r'第\s*(\d{1,4})\s*[回集]');
+  static final RegExp _chapterTail = RegExp(r'[\u4e00-\u9fff]\s*(\d{1,4})\s*$');
+  static final RegExp _chapterHead = RegExp(r'^\s*(\d{1,4})\s*[\u4e00-\u9fff]');
+  static final RegExp _numericTitle = RegExp(r'^[0-9]+$');
+
   String get displayTitle => name.isNotEmpty ? name : '第$index回';
   String get title => displayTitle;
 
@@ -124,7 +141,7 @@ class Episode {
   /// 纯数字补成「第N回」；「第13回」「01 白眉大侠」这类本身有内容的原样不动。
   String get notifyTitle {
     final t = displayTitle;
-    return RegExp(r'^[0-9]+$').hasMatch(t) ? '第$t回' : t;
+    return _numericTitle.hasMatch(t) ? '第$t回' : t;
   }
 
   /// 上游自己标的回次（「第 13 回」「第13集」「白眉大侠0013」→ 13）。
@@ -134,11 +151,11 @@ class Episode {
   /// 起的文件其实是第 14 回。凡是要对用户说「第几回」的地方都必须用它，
   /// 否则数字会从缺口处开始整体少 1，听感就是「选集和内容对不上」。
   int? get chapterNo {
-    final cn = RegExp(r'第\s*(\d{1,4})\s*[回集]').firstMatch(name);
+    final cn = _chapterCn.firstMatch(name);
     if (cn != null) return int.tryParse(cn.group(1)!);
-    final tail = RegExp(r'[\u4e00-\u9fff]\s*(\d{1,4})\s*$').firstMatch(name);
+    final tail = _chapterTail.firstMatch(name);
     if (tail != null) return int.tryParse(tail.group(1)!);
-    final head = RegExp(r'^\s*(\d{1,4})\s*[\u4e00-\u9fff]').firstMatch(name);
+    final head = _chapterHead.firstMatch(name);
     if (head != null) return int.tryParse(head.group(1)!);
     return null;
   }

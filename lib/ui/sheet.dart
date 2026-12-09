@@ -54,10 +54,15 @@ double playerSheetHeight(BuildContext context) => iosSheetHeight(context);
 ///
 /// 行内发丝线、按压高亮、输入框光标都从 Theme 取色；不把子树按抽屉自己的深浅
 /// 包起来，浅色主题下弹一张墨底表就会出现「白字压浅色分隔线」。
-ThemeData sheetTheme(bool dark) => ThemeData(
-  brightness: dark ? Brightness.dark : Brightness.light,
+final ThemeData _sheetThemeDark = ThemeData(
+  brightness: Brightness.dark,
   useMaterial3: true,
 );
+final ThemeData _sheetThemeLight = ThemeData(
+  brightness: Brightness.light,
+  useMaterial3: true,
+);
+ThemeData sheetTheme(bool dark) => dark ? _sheetThemeDark : _sheetThemeLight;
 
 /// 抽屉自己的强调色。
 ///
@@ -174,9 +179,19 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
   /// 抽屉里所有会改变渲染的源：播放状态 + 下载进度。
   late final Listenable _listen;
 
-  /// 默认判据：走 AudioCache 的正式契约（有完成标记 + 体积达标）。
-  static Future<bool> _probeCache(String bookId, String rid) async =>
-      await AudioCache.ready(bookId, rid) != null;
+  /// 测试注入的逐集探针走这条路径，保持假时钟下原有行为不变。
+  Future<Set<String>> _probeWith(
+    CachedProbe probe,
+    String bookId,
+    List<Episode> episodes,
+  ) async {
+    final found = <String>{};
+    for (final ep in episodes) {
+      if (!mounted) break;
+      if (await probe(bookId, ep.rid)) found.add(ep.rid);
+    }
+    return found;
+  }
 
   /// 扫一遍这本书的回目在不在盘上。
   ///
@@ -195,17 +210,22 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
         _rescanQueued = false;
         final bookId = widget.state.bookId;
         final episodes = widget.state.book(bookId)?.episodes ?? const [];
-        final probe = widget.cachedProbe ?? _probeCache;
-        final found = <String>{};
-        for (final ep in episodes) {
-          if (!mounted) return;
-          if (await probe(bookId, ep.rid)) found.add(ep.rid);
-        }
+        final probe = widget.cachedProbe;
+        final found = probe == null
+            ? await AudioCache.readyRids(
+                bookId,
+                episodes.map((e) => e.rid),
+              )
+            : await _probeWith(probe, bookId, episodes);
         if (!mounted) return;
-        setState(() {
-          _cached = found;
-          _cachedBookId = bookId;
-        });
+        if (_cachedBookId != bookId ||
+            _cached.length != found.length ||
+            !_cached.containsAll(found)) {
+          setState(() {
+            _cached = found;
+            _cachedBookId = bookId;
+          });
+        }
       } while (_rescanQueued && mounted);
     } finally {
       _scanning = false;
@@ -258,8 +278,14 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
   }) {
     final audio = state.book(state.bookId);
     final rawEpisodes = audio?.episodes ?? const [];
-    final episodes = isAsc ? rawEpisodes : rawEpisodes.reversed.toList();
-    final targetIndex = episodes.indexWhere((ep) => ep.index == state.epIndex);
+    // 顺序 headings 与 raw 同序，倒序时第 i 个显示项对应 raw 的倒数第 i 个。
+    final guess = state.epIndex - 1;
+    final rawIndex = (guess >= 0 && guess < rawEpisodes.length &&
+                rawEpisodes[guess].index == state.epIndex)
+            ? guess
+            : rawEpisodes.indexWhere((ep) => ep.index == state.epIndex);
+    if (rawIndex < 0) return 0.0;
+    final targetIndex = isAsc ? rawIndex : (rawEpisodes.length - 1 - rawIndex);
     if (targetIndex <= 0) return 0.0;
     // 居中/微偏上可见位置（露出前2回作为上下文）
     final offset =
@@ -275,7 +301,10 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
       isAsc: _isAsc,
     );
     _scrollController = ScrollController(initialScrollOffset: initialOffset);
-    _listen = Listenable.merge(<Listenable?>[widget.state, widget.downloads]);
+    _listen = Listenable.merge(<Listenable?>[
+      widget.state.structuralChanges,
+      widget.downloads,
+    ]);
     _listen.addListener(_onChanged);
     _seenBookId = widget.state.bookId;
     // 放到首帧之后：扫盘要 await IO，在 initState 里直接 setState 会撞上
@@ -300,7 +329,9 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
     );
     final maxScroll = _scrollController.position.maxScrollExtent;
     final clamped = targetOffset.clamp(0.0, maxScroll);
-    if (Motion.reduced(context)) {
+    // 跨几百回的跳转若逐帧动画，中间每行都会被构建/布局一次；直接跳过去。
+    if (Motion.reduced(context) ||
+        (clamped - _scrollController.offset).abs() > rowHeight * 40) {
       _scrollController.jumpTo(clamped);
       return;
     }
@@ -332,11 +363,10 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
             final total = (audio?.total ?? 0) > 0
                 ? audio!.total
                 : rawEpisodes.length;
-            final episodes = _isAsc ? rawEpisodes : rawEpisodes.reversed.toList();
             final player = widget.player;
             final faved = widget.state.isFaved(widget.state.bookId);
             final cachedCount = _cachedCount(widget.state.bookId);
-            final heardUpTo = _heardCount(episodes);
+            final heardUpTo = _heardCount(rawEpisodes);
 
             return Column(
               children: [
@@ -345,7 +375,7 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
                   audio,
                   meta,
                   total,
-                  episodes,
+                  heardUpTo,
                   cachedCount,
                   isDark,
                   faved,
@@ -363,10 +393,12 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
                       horizontal: 16,
                       vertical: listVerticalPadding,
                     ),
-                    itemCount: episodes.length,
+                    itemCount: rawEpisodes.length,
                     itemBuilder: (context, index) => _episodeRow(
                       context,
-                      episodes[index],
+                      _isAsc
+                          ? rawEpisodes[index]
+                          : rawEpisodes[rawEpisodes.length - 1 - index],
                       isDark,
                       heardUpTo,
                       tracking,
@@ -390,7 +422,7 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
     BookAudio? audio,
     BookMeta meta,
     int total,
-    List<Episode> episodes,
+    int heardUpTo,
     int cachedCount,
     bool isDark,
     bool faved,
@@ -428,7 +460,7 @@ class EpisodeSheetContentState extends State<EpisodeSheetContent> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '已听 ${_heardCount(episodes)} 回 · 已下 $cachedCount 回',
+                  '已听 $heardUpTo 回 · 已下 $cachedCount 回',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: MeiloType.footnote(tracking).copyWith(color: sub),

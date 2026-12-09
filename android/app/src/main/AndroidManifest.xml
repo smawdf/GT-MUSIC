@@ -5,6 +5,8 @@
     <!-- 移动网络省流：判断当前走 Wi-Fi 还是蜂窝，普通权限无需动态申请 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- 后台长时播放保活：申请忽略电池优化，避免系统休眠打断缓冲/续播 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <!-- Android 13+ 发通知要用户授权；播放器的媒体通知没有它就不显示 -->

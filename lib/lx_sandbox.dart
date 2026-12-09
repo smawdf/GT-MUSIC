@@ -242,54 +242,122 @@ typedef LxFetcher = Future<LxHttpResponse> Function(LxHttpRequest request);
 /// 不做任何魔法：脚本要什么头就给什么头，失败让异常往上冒，由沙箱包成
 /// [LxErrorKind.http] 交回脚本 —— 重试与否是脚本自己的策略。
 LxFetcher createLxFetcher({HttpClient? client}) {
-  final http = client ?? HttpClient();
-  http.connectionTimeout = const Duration(seconds: 8);
-  // 只有自己新建的默认 client 才设空闲超时：后台放久了会复用已经死掉的
-  // keep-alive 连接；注入的自定义 client（含单测假 client）保持原样。
-  if (client == null) {
-    http.idleTimeout = const Duration(seconds: 15);
+  /// 新建一只只服务当前请求的 client：后台放久了 keep-alive 会变成半开socket，
+  /// 用完（含超时）立刻 force close，不给它留到下次请求复用。
+  HttpClient newClient(Duration timeout) {
+    final c = HttpClient()
+      ..connectionTimeout = timeout < const Duration(seconds: 10)
+          ? timeout
+          : const Duration(seconds: 10)
+      ..idleTimeout = const Duration(seconds: 10);
+    return c;
+  }
+
+  if (client != null) {
+    // 注入的 client（含单测假 client）所有权在调用方：不 close、不重试，只做
+    // 超时 abort（尽量打断还挂着的 socket），然后原样抛回去。
+    return (LxHttpRequest request) async {
+      HttpClientRequest? req;
+      try {
+        final uri = Uri.parse(request.url);
+        final isPost = request.method.toLowerCase() == 'post';
+        req = await (isPost
+                ? client.postUrl(uri)
+                : client.getUrl(uri))
+            .timeout(request.timeout);
+        _fillLxRequest(req, request);
+        return await _readLxResponse(req, request.timeout);
+      } on TimeoutException {
+        try {
+          req?.abort();
+        } on Object {
+          // 已经关掉/假的 request：abort 失败不影响原超时向上抛。
+        }
+        rethrow;
+      }
+    };
   }
 
   return (LxHttpRequest request) async {
     final uri = Uri.parse(request.url);
     final isPost = request.method.toLowerCase() == 'post';
-    final req = await (isPost ? http.postUrl(uri) : http.getUrl(uri)).timeout(
-      request.timeout,
-    );
-    request.headers.forEach((key, value) => req.headers.set(key, value));
-
-    final form = request.form;
-    if (form != null && form.isNotEmpty) {
-      req.headers.contentType = ContentType(
-        'application',
-        'x-www-form-urlencoded',
-        charset: 'utf-8',
-      );
-      req.add(utf8.encode(Uri(queryParameters: form).query));
-    } else if (request.body != null && request.body!.isNotEmpty) {
-      req.add(utf8.encode(request.body!));
+    final hasBody = request.form != null && request.form!.isNotEmpty ||
+        request.body != null && request.body!.isNotEmpty;
+    final started = DateTime.now();
+    var attempt = 0;
+    while (true) {
+      final http = newClient(request.timeout);
+      HttpClientRequest? req;
+      try {
+        req = await (isPost ? http.postUrl(uri) : http.getUrl(uri)).timeout(
+          request.timeout,
+        );
+        req.persistentConnection = false;
+        _fillLxRequest(req, request);
+        return await _readLxResponse(req, request.timeout);
+      } on TimeoutException {
+        rethrow;
+      } on Object catch (error) {
+        final retriable = error is SocketException ||
+            error is HandshakeException ||
+            error is HttpException;
+        final remaining = request.timeout -
+            DateTime.now().difference(started);
+        // 只对无 body/form 的 GET 做一次干净重试；后台冷启动时第一把 DNS /
+        // TLS 经常失败，剩下的时间够就立刻换一条全新的 client 再试。
+        if (attempt == 0 &&
+            !isPost &&
+            !hasBody &&
+            retriable &&
+            remaining > const Duration(milliseconds: 800)) {
+          attempt++;
+          continue;
+        }
+        rethrow;
+      } finally {
+        http.close(force: true);
+      }
     }
-
-    final resp = await req.close().timeout(request.timeout);
-    final buffer = await resp
-        .fold<BytesBuilder>(
-          BytesBuilder(copy: false),
-          (acc, chunk) => acc..add(chunk),
-        )
-        .timeout(request.timeout);
-    final raw = buffer.takeBytes();
-    final headers = <String, List<String>>{};
-    resp.headers.forEach((name, values) => headers[name] = values);
-
-    return LxHttpResponse(
-      statusCode: resp.statusCode,
-      statusMessage: resp.reasonPhrase,
-      headers: headers,
-      // 沙箱只换直链，不搬运媒体流；音频本体由播放器自己拉。
-      body: utf8.decode(raw, allowMalformed: true),
-      bytes: raw,
-    );
   };
+}
+
+void _fillLxRequest(HttpClientRequest req, LxHttpRequest request) {
+  request.headers.forEach((key, value) => req.headers.set(key, value));
+  final form = request.form;
+  if (form != null && form.isNotEmpty) {
+    req.headers.contentType = ContentType(
+      'application',
+      'x-www-form-urlencoded',
+      charset: 'utf-8',
+    );
+    req.add(utf8.encode(Uri(queryParameters: form).query));
+  } else if (request.body != null && request.body!.isNotEmpty) {
+    req.add(utf8.encode(request.body!));
+  }
+}
+
+Future<LxHttpResponse> _readLxResponse(
+  HttpClientRequest req,
+  Duration timeout,
+) async {
+  final resp = await req.close().timeout(timeout);
+  final buffer = await resp
+      .fold<BytesBuilder>(
+        BytesBuilder(copy: false),
+        (acc, chunk) => acc..add(chunk),
+      )
+      .timeout(timeout);
+  final raw = buffer.takeBytes();
+  final headers = <String, List<String>>{};
+  resp.headers.forEach((name, values) => headers[name] = values);
+  return LxHttpResponse(
+    statusCode: resp.statusCode,
+    statusMessage: resp.reasonPhrase,
+    headers: headers,
+    // 沙箱只换直链，不搬运媒体流；音频本体由播放器自己拉。
+    body: utf8.decode(raw, allowMalformed: true),
+    bytes: raw,
+  );
 }
 
 /// ── 沙箱 ────────────────────────────────────────────────────────────────────
@@ -376,6 +444,19 @@ final class LxSandbox {
       <String, Completer<({String url, String type})>>{};
   final Set<String> _cancelled = <String>{};
 
+  /// flutter_js 的 setTimeout 回调里 settle 的 Promise 不会主动通知宿主；
+  /// 每 50ms 泵一次微任务，确保这类回包立刻 drain，而不是拖到下一次 evaluate。
+  Timer? _pumpTimer;
+
+  /// 当前 musicUrl 调用的最长等待时间；脚本自己报的 10s HTTP 默认值不能
+  /// 比调用方给的 6s 还长，出请求时按它夹紧。
+  Duration? _activeRequestTimeout;
+  int _httpSeq = 0;
+  String? _inFlightHost;
+  String? _inFlightStage;
+  String? _lastHttpError;
+  int? _lastHttpStatus;
+
   String? _initError;
   bool _busy = false;
   bool _draining = false;
@@ -433,41 +514,91 @@ final class LxSandbox {
     final requestKey = 'q${++_seq}';
     final completer = Completer<({String url, String type})>();
     _pending[requestKey] = completer;
+    _startPumpTimer();
+    final prevTimeout = _activeRequestTimeout;
+    _activeRequestTimeout =
+        prevTimeout == null || timeout < prevTimeout ? timeout : prevTimeout;
+    final httpSeqSnapshot = _httpSeq;
     try {
-      _evaluate(
-        _invoke('request', <String, Object?>{
-          'requestKey': requestKey,
-          'source': source,
-          'action': kLxActionMusicUrl,
-          // LX 脚本的入参是 { type, musicInfo }：社区脚本普遍写
-          // info.musicInfo.songmid / .hash / .musicId。顶层也平铺一份，
-          // 好让只读顶层字段的老脚本照样能跑。
-          'info': <String, Object?>{
-            ...info,
-            'type': quality,
-            'musicInfo': info,
-          },
-        }),
-      );
-    } on Object {
-      _pending.remove(requestKey);
-      rethrow;
-    }
+      try {
+        _evaluate(
+          _invoke('request', <String, Object?>{
+            'requestKey': requestKey,
+            'source': source,
+            'action': kLxActionMusicUrl,
+            // LX 脚本的入参是 { type, musicInfo }：社区脚本普遍写
+            // info.musicInfo.songmid / .hash / .musicId。顶层也平铺一份，
+            // 好让只读顶层字段的老脚本照样能跑。
+            'info': <String, Object?>{
+              ...info,
+              'type': quality,
+              'musicInfo': info,
+            },
+          }),
+        );
+      } on Object {
+        _pending.remove(requestKey);
+        rethrow;
+      }
 
-    try {
-      return await completer.future.timeout(timeout);
-    } on TimeoutException {
-      _pending.remove(requestKey);
-      throw LxScriptError(
-        '脚本 ${timeout.inSeconds}s 内没有给出直链',
-        kind: LxErrorKind.timeout,
-      );
+      try {
+        return await completer.future.timeout(timeout);
+      } on TimeoutException {
+        _pending.remove(requestKey);
+        throw LxScriptError(
+          '脚本 ${timeout.inSeconds}s 内没有给出直链${_timeoutContext(httpSeqSnapshot)}',
+          kind: LxErrorKind.timeout,
+        );
+      }
+    } finally {
+      _activeRequestTimeout = prevTimeout;
+      if (_pending.isEmpty) {
+        _pumpTimer?.cancel();
+        _pumpTimer = null;
+      }
     }
+  }
+
+  /// 超时时把「脚本到底有没有发请求、卡在哪一步」附在错误后面，省得只看到
+  /// 一句「没有给出直链」却分不清是脚本没发、HTTP 卡住还是回包后没回调。
+  String _timeoutContext(int seqSnapshot) {
+    if (_httpSeq == seqSnapshot) return '（脚本未发请求）';
+    final stage = _inFlightStage;
+    if (stage != null) {
+      return '（HTTP $stage超时 ${_inFlightHost ?? ""}）';
+    }
+    final error = _lastHttpError;
+    if (error != null && error.isNotEmpty) {
+      return '（HTTP异常: $error）';
+    }
+    return '（HTTP ${_lastHttpStatus ?? ""}已回包，待脚本回调）';
+  }
+
+  void _startPumpTimer() {
+    if (_closed || _pumpTimer != null) return;
+    _pumpTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
+      if (_closed) {
+        _pumpTimer?.cancel();
+        _pumpTimer = null;
+        return;
+      }
+      if (_pending.isEmpty) {
+        _pumpTimer?.cancel();
+        _pumpTimer = null;
+        return;
+      }
+      if (!_busy) {
+        _engine.pump();
+        _scheduleDrain();
+      }
+    });
   }
 
   void dispose() {
     if (_closed) return;
     _closed = true;
+    _pumpTimer?.cancel();
+    _pumpTimer = null;
     try {
       _engine.evaluate(_invoke('destroy', null));
     } on Object {
@@ -593,17 +724,35 @@ final class LxSandbox {
     if (requestKey.isEmpty || url.isEmpty) return;
 
     final timeoutMs = options['timeout'];
+    final active = _activeRequestTimeout;
+    // 脚本没写 timeout 时按调用方给的取链预算来（后台可能 18s），但上限 60s；
+    // 显式写的 timeout 仍夹到 active，请求不会比取链调用还活得久。
+    var timeout = timeoutMs is num
+        ? Duration(milliseconds: timeoutMs.clamp(500, 60000).toInt())
+        : (active != null && active > const Duration(seconds: 10)
+            ? active
+            : const Duration(seconds: 10));
+    if (active != null && timeout > active) {
+      timeout = active >= const Duration(milliseconds: 500)
+          ? active
+          : const Duration(milliseconds: 500);
+    }
     final request = LxHttpRequest(
       url: url,
       method: (options['method'] ?? 'get').toString(),
       headers: _stringMap(options['headers']),
       form: options['form'] == null ? null : _stringMap(options['form']),
       body: _stringBody(options),
-      timeout: timeoutMs is num
-          ? Duration(milliseconds: timeoutMs.clamp(500, 60000).toInt())
-          : const Duration(seconds: 10),
+      timeout: timeout,
     );
 
+    _httpSeq++;
+    try {
+      _inFlightHost = Uri.parse(url).host;
+    } on FormatException {
+      _inFlightHost = '';
+    }
+    _inFlightStage = 'connect';
     unawaited(_dispatch(requestKey, request));
   }
 
@@ -611,6 +760,8 @@ final class LxSandbox {
     if (_cancelled.remove(requestKey)) return;
     try {
       final response = await _fetch(request);
+      _inFlightStage = null;
+      _lastHttpStatus = response.statusCode;
       if (_closed || _cancelled.remove(requestKey)) return;
       _captureUpdate(response.body);
       _deliver(<String, Object?>{
@@ -619,6 +770,8 @@ final class LxSandbox {
         'response': response.toJson(),
       });
     } on Object catch (error) {
+      _inFlightStage = null;
+      _lastHttpError = '$error';
       if (_closed || _cancelled.remove(requestKey)) return;
       _deliver(<String, Object?>{
         'requestKey': requestKey,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -83,11 +84,16 @@ class MusicSongSearch {
     this.getter,
     this.poster,
     this.timeout = const Duration(seconds: 8),
-  }) : _client = client ?? HttpClient(),
+  }) : _client = client ?? _newClient(),
        _netease = netease,
        _ownsClient = client == null && netease == null;
 
-  final HttpClient _client;
+  /// 自有 client 每次新建都收紧超时：后台放久了 keep-alive 会半开。
+  static HttpClient _newClient() => HttpClient()
+    ..connectionTimeout = const Duration(seconds: 5)
+    ..idleTimeout = const Duration(seconds: 10);
+
+  HttpClient _client;
   final SongGetter? getter;
   final SongPoster? poster;
   final Duration timeout;
@@ -672,6 +678,19 @@ class MusicSongSearch {
             },
           );
 
+  /// 网络失败后换一只干净的 client：旧连接池里可能全是后台搁死的 socket。
+  /// 持有 NeteaseClient 时也让它跟着指向新 client（避免继续用旧连接池）。
+  void _resetClient() {
+    if (!_ownsClient) return;
+    _client.close(force: true);
+    _client = _newClient();
+    final netease = _netease;
+    if (netease != null) {
+      netease.dispose();
+      _netease = NeteaseClient(client: _client);
+    }
+  }
+
   void dispose() {
     _netease?.dispose();
     if (_ownsClient) _client.close(force: true);
@@ -708,14 +727,34 @@ class MusicSongSearch {
     };
     final g = getter;
     if (g != null) return g(uri, headers);
-    final req = await _client.getUrl(uri).timeout(timeout);
-    headers.forEach(req.headers.set);
-    final resp = await req.close().timeout(timeout);
-    final body = await resp.transform(utf8.decoder).join().timeout(timeout);
-    if (resp.statusCode != HttpStatus.ok) {
-      throw HttpException('搜歌 HTTP ${resp.statusCode}', uri: uri);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      HttpClientRequest? req;
+      try {
+        req = await _client.getUrl(uri).timeout(timeout);
+        req.persistentConnection = false;
+        headers.forEach(req.headers.set);
+        final resp = await req.close().timeout(timeout);
+        final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+        if (resp.statusCode != HttpStatus.ok) {
+          throw HttpException('搜歌 HTTP ${resp.statusCode}', uri: uri);
+        }
+        return body;
+      } on Object catch (error) {
+        try {
+          req?.abort();
+        } on Object {
+          // 请求已经结束 / 假 client：abort 失败不影响原异常。
+        }
+        if (attempt == 0 &&
+            _ownsClient &&
+            _retryable(error)) {
+          _resetClient();
+          continue;
+        }
+        rethrow;
+      }
     }
-    return body;
+    throw StateError('unreachable');
   }
 
   /// 酷我搜索回来的歌不带封面：`abslist` 里没有 pic 字段（实测 2026-11-06），
@@ -799,18 +838,43 @@ class MusicSongSearch {
     };
     final p = poster;
     if (p != null) return p(uri, headers, body);
-    final req = await _client.postUrl(uri).timeout(timeout);
-    headers.forEach(req.headers.set);
-    // content-type 不能走 headers.set（Dart 会抛），必须用 contentType。
-    req.headers.contentType = ContentType.json;
-    req.write(body);
-    final resp = await req.close().timeout(timeout);
-    final text = await resp.transform(utf8.decoder).join().timeout(timeout);
-    if (resp.statusCode != HttpStatus.ok) {
-      throw HttpException('QQ POST HTTP ${resp.statusCode}', uri: uri);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      HttpClientRequest? req;
+      try {
+        req = await _client.postUrl(uri).timeout(timeout);
+        req.persistentConnection = false;
+        headers.forEach(req.headers.set);
+        // content-type 不能走 headers.set（Dart 会抛），必须用 contentType。
+        req.headers.contentType = ContentType.json;
+        req.write(body);
+        final resp = await req.close().timeout(timeout);
+        final text = await resp.transform(utf8.decoder).join().timeout(timeout);
+        if (resp.statusCode != HttpStatus.ok) {
+          throw HttpException('QQ POST HTTP ${resp.statusCode}', uri: uri);
+        }
+        return text;
+      } on Object catch (error) {
+        try {
+          req?.abort();
+        } on Object {
+          // 同上：abort 失败就按原异常收场。
+        }
+        if (attempt == 0 && _ownsClient && _retryable(error)) {
+          _resetClient();
+          continue;
+        }
+        rethrow;
+      }
     }
-    return text;
+    throw StateError('unreachable');
   }
+
+  /// 只有连接层失败才值得换 client 重试；HTTP 状态错由调用方如实吞成空表。
+  static bool _retryable(Object error) =>
+      error is TimeoutException ||
+      error is SocketException ||
+      error is HandshakeException ||
+      error is HttpException;
 }
 
 /// 网易云的搜索结果是对象，取前 [limit] 首转成播放链路认的 [MusicSong]。

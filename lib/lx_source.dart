@@ -282,13 +282,17 @@ final class LxSourceHub {
     this.fetch,
     this.preload,
     this.mediaProbe,
-    this.attemptTimeout = const Duration(seconds: 6),
+    this.attemptTimeout = const Duration(seconds: 10),
+    this.backgroundAttemptTimeout = const Duration(seconds: 18),
   }) : _scripts = List<LxScript>.of(scripts),
        _engineFactory = engineFactory ?? QuickJsLxEngine.create;
 
   /// 单条脚本、单个档位最多等多久。比沙箱默认的 15s 短：调度器是「试错式」
   /// 的，一条链路慢到 15s 还不如立刻换下一条。
   final Duration attemptTimeout;
+
+  /// 后台息屏冷握手/代理往返更慢：调用方把这条预算传给 [askScript] 的 timeout。
+  final Duration backgroundAttemptTimeout;
 
   final LxEngineFactory _engineFactory;
 
@@ -410,6 +414,7 @@ final class LxSourceHub {
     String? singer,
     int? seconds,
     bool Function()? isCancelled,
+    Duration? timeout,
   }) async {
     final lxSource = lxCodeOf(platform);
     final info = lxSource == null
@@ -475,12 +480,15 @@ final class LxSourceHub {
         lxSource: lxSource,
         tier: tier,
         info: info,
+        timeout: timeout,
       );
       if (isCancelled?.call() ?? false) {
         return _cancelledAsk(watch.elapsed);
       }
+      final background = timeout != null && timeout > attemptTimeout;
       final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 5);
+        ..connectionTimeout =
+            background ? const Duration(seconds: 6) : const Duration(seconds: 5);
       int? bytes;
       String? format;
       MediaProbe? probe;
@@ -490,7 +498,10 @@ final class LxSourceHub {
             : await SourceRouter.probeMedia(
                 client,
                 got.url,
-                timeout: const Duration(seconds: 4),
+                timeout:
+                    background
+                        ? const Duration(seconds: 6)
+                        : const Duration(seconds: 4),
               );
         bytes = probe?.bytes;
         format = probe?.format;
@@ -974,13 +985,14 @@ final class LxSourceHub {
     required String lxSource,
     required MusicQuality tier,
     required Map<String, Object?> info,
+    Duration? timeout,
   }) async {
     final sandbox = await _sandboxFor(script);
     final got = await sandbox.musicUrl(
       source: lxSource,
       quality: tier.id,
       info: info,
-      timeout: attemptTimeout,
+      timeout: timeout ?? attemptTimeout,
     );
     _known[script.id] = sandbox.capabilities;
     return got;
@@ -1189,6 +1201,12 @@ final class LxSourceHub {
       'standard' => MusicQuality.k128,
       _ => MusicQuality.tryOf(id),
     };
+  }
+
+  /// 前台恢复 / 后台回到实时播放时调用：后台冷启失败写下的冷却已经过期，
+  /// 立刻清掉，不必等 2 分钟。不改 _known / _lastGood，只是放行重试。
+  void resetCooldowns() {
+    _badUntil.clear();
   }
 
   void dispose() {

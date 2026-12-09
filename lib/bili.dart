@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 
@@ -188,7 +189,7 @@ class BiliEndpoints {
   static const ridTag = 'bili:';
 
   /// playurl 实测 0.6–1.2s；给 8s 是为了 4G 抖动，不是常态。
-  static const _timeout = Duration(seconds: 8);
+  static const _timeout = Duration(seconds: 15);
 
   /// WBI 密钥的本地寿命。服务端每天零点换密钥，6 小时足够保守。
   static const _keyTtl = Duration(hours: 6);
@@ -354,7 +355,12 @@ class BiliEndpoints {
         risk: code == 412 || code == 403 || code == 429,
       );
     }
-    final decoded = jsonDecode(body);
+    // 几百集的 view 响应（含 ugc_season 的全部 pages）能到几十万字符：
+    // jsonDecode 是纯 CPU 活，放到 isolate 里跑，别让主线程掉帧。小响应走
+    // 同步路径，省掉 isolate 的启动/拷贝成本。
+    final decoded = body.length > 32768
+        ? await Isolate.run(() => jsonDecode(body))
+        : jsonDecode(body);
     if (decoded is! Map<String, dynamic>) {
       throw const BiliException('返回的不是 JSON 对象');
     }

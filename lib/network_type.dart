@@ -12,6 +12,118 @@ import 'package:flutter/services.dart';
 
 import 'music_quality.dart';
 
+/// Android 后台/网络诊断快照（由 `MainActivity.backgroundStatus` 提供）。
+/// 仅用于失败时打点，不参与播放决策。
+final class BackgroundNetworkDiag {
+  const BackgroundNetworkDiag({
+    required this.transport,
+    required this.hasInternet,
+    required this.validated,
+    required this.batteryOptimizationIgnored,
+    required this.powerSaveMode,
+    required this.restrictBackgroundStatus,
+  });
+
+  final String transport;
+  final bool hasInternet;
+  final bool validated;
+  final bool batteryOptimizationIgnored;
+  final bool powerSaveMode;
+  final String restrictBackgroundStatus;
+
+  /// 一句话摘要：正常时只给网络类型，异常时把可疑开关并列出来。
+  String toShortLog() {
+    final base = switch (transport) {
+      'wifi' => 'wifi',
+      'cellular' => '蜂窝',
+      _ => '无网络',
+    };
+    final flags = <String>[
+      if (!hasInternet) '无互联网能力',
+      if (!validated) '未验证',
+      if (!batteryOptimizationIgnored) '电池优化未豁免',
+      if (powerSaveMode) '省电模式',
+      if (restrictBackgroundStatus == 'enabled') '后台流量受限',
+    ];
+    return flags.isEmpty ? base : '$base/${flags.join('·')}';
+  }
+}
+
+/// 读取 Android 后台/网络诊断。非 Android、通道缺失或解析失败一律返回 null。
+Future<BackgroundNetworkDiag?> readBackgroundNetworkDiag() async {
+  if (kIsWeb || !Platform.isAndroid) return null;
+  try {
+    final raw = await const MethodChannel('com.yg.gt_listen/network')
+        .invokeMapMethod<String, Object>('backgroundStatus');
+    if (raw == null) return null;
+    return BackgroundNetworkDiag(
+      transport: raw['transport']?.toString() ?? 'other',
+      hasInternet: raw['hasInternet'] == true,
+      validated: raw['validated'] == true,
+      batteryOptimizationIgnored: raw['batteryOptimizationIgnored'] != false,
+      powerSaveMode: raw['powerSaveMode'] == true,
+      restrictBackgroundStatus:
+          raw['restrictBackgroundStatus']?.toString() ?? 'disabled',
+    );
+  } catch (_) {
+    // 诊断只读：收不到就完全沉默，绝不把加载失败变成通道异常。
+    return null;
+  }
+}
+
+/// 请求忽略电池优化（Android 6+）。非 Android / 失败一律返回 false。
+Future<bool> requestIgnoreBatteryOptimizations() async {
+  if (kIsWeb || !Platform.isAndroid) return false;
+  try {
+    return await const MethodChannel('com.yg.gt_listen/network')
+            .invokeMethod<bool>('requestIgnoreBatteryOptimizations') ==
+        true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// 测试钩子：替换后台解析锁的 acquire/release，避免依赖平台通道。
+@visibleForTesting
+Future<void> Function(Duration timeout)? acquireResolveLockOverride;
+
+/// 测试钩子：见 [acquireResolveLockOverride]。
+@visibleForTesting
+Future<void> Function()? releaseResolveLockOverride;
+
+const _resolveLockChannel = MethodChannel('com.yg.gt_listen/network');
+
+/// 后台解析直链期间申请 CPU + Wi-Fi 保活锁（原生侧带硬性超时上限）。
+///
+/// 非 Android / Web / 通道缺失一律静默 no-op：解析失败绝不该变成通道异常。
+Future<void> acquireBackgroundResolveLock({
+  Duration timeout = const Duration(seconds: 90),
+}) async {
+  final override = acquireResolveLockOverride;
+  if (override != null) return override(timeout);
+  if (kIsWeb || !Platform.isAndroid) return;
+  try {
+    await _resolveLockChannel.invokeMethod<bool>(
+      'acquireResolveLock',
+      <String, Object>{'timeoutMs': timeout.inMilliseconds},
+    );
+  } catch (_) {
+    // 原生侧不可用：解析照常跑，不把保活失败当成加载失败。
+  }
+}
+
+/// 释放后台解析保活锁；重复调用安全。
+Future<void> releaseBackgroundResolveLock() async {
+  final override = releaseResolveLockOverride;
+  if (override != null) return override();
+  if (kIsWeb || !Platform.isAndroid) return;
+  try {
+    await _resolveLockChannel.invokeMethod<bool>('releaseResolveLock');
+  } catch (_) {
+    // 同上：失败完全沉默。
+  }
+}
+
 /// 当前承载流量的网络类型。
 enum NetworkTransport { wifi, cellular, other }
 

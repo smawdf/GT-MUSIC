@@ -5,6 +5,7 @@
 //   2. 脚本要的 HTTP 一定经过宿主，头/方法一个字不改地送出去；
 //   3. 脚本不给话时宿主必须自己超时收场，不能把播放链路吊死；
 //   4. 释放之后的调用一律 closed，不允许半死状态继续接活。
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -34,6 +35,8 @@ final class FakeEngine implements LxEngine {
     this.initStatus = true,
     this.mode = 'direct',
     this.failMessage = '平台没有版权',
+    this.httpTimeoutMs = 3000,
+    this.deferredAnswers = const <int>{},
   });
 
   /// 由 engineFactory 在造沙箱时接上（真实实现里这是 flutter_js 的通道）。
@@ -42,12 +45,22 @@ final class FakeEngine implements LxEngine {
   final bool initStatus;
 
   /// direct：脚本直接给链；http：脚本先发一次 HTTP 再给链；
-  /// error：脚本报错；never：永不回话。
+  /// error：脚本报错；never：永不回话；httpHold：HTTP 请求发出后挂住。
   final String mode;
   final String failMessage;
 
+  /// httpHold：发完 HTTP 请求后不回包，也不给直链（模拟在途请求挂住）。
+  /// null = 脚本不写 timeout 选项，交给沙箱用调用方预算兜底。
+  final int? httpTimeoutMs;
+
+  /// 第 N 次（从 1 计）取链请求要等 pump() 才回话，模拟脚本里的
+  /// Promise/setTimeout —— 只有沙箱的周期性 pump 还活着才会完成。
+  final Set<int> deferredAnswers;
+
   final List<String> evaluated = <String>[];
   final List<Map<String, Object?>> requests = <Map<String, Object?>>[];
+  final Set<String> _deferredKeys = <String>{};
+  final Map<String, int> _pumpsAtDefer = <String, int>{};
   bool destroyed = false;
   int pumps = 0;
 
@@ -99,6 +112,12 @@ final class FakeEngine implements LxEngine {
     final requestKey = (payload['requestKey'] ?? '').toString();
     switch (mode) {
       case 'direct':
+        if (deferredAnswers.contains(requests.length)) {
+          // 挂住不答，等 pump() 里补发（见 pump 覆写）。
+          _deferredKeys.add(requestKey);
+          _pumpsAtDefer[requestKey] = pumps;
+          break;
+        }
         final info = payload['info'] is Map
             ? Map<String, Object?>.from(payload['info'] as Map)
             : const <String, Object?>{};
@@ -119,7 +138,7 @@ final class FakeEngine implements LxEngine {
               'method': 'post',
               'headers': <String, Object?>{'x-src': 'lx'},
               'form': <String, Object?>{'id': '42'},
-              'timeout': 3000,
+              if (httpTimeoutMs != null) 'timeout': httpTimeoutMs,
             },
           },
         });
@@ -163,7 +182,30 @@ final class FakeEngine implements LxEngine {
   }
 
   @override
-  void pump() => pumps++;
+  void pump() {
+    pumps++;
+    if (_deferredKeys.isEmpty) return;
+    // 挂起后至少要再经历两次 pump 才回话：没有周期性 pump 的沙箱会永远卡住。
+    final pendingKeys = _deferredKeys
+        .where((key) => pumps - (_pumpsAtDefer[key] ?? pumps) >= 2)
+        .toList();
+    if (pendingKeys.isEmpty) return;
+    _deferredKeys.removeAll(pendingKeys);
+    for (final key in pendingKeys) {
+      final payload = requests.firstWhere(
+        (r) => (r['requestKey'] ?? '') == key,
+        orElse: () => const <String, Object?>{},
+      );
+      final info = payload['info'] is Map
+          ? Map<String, Object?>.from(payload['info'] as Map)
+          : const <String, Object?>{};
+      _answer(
+        key,
+        'http://cdn.test/${payload['source']}/${info['type']}',
+        type: (info['type'] ?? '').toString(),
+      );
+    }
+  }
 
   @override
   void dispose() => destroyed = true;
@@ -298,6 +340,116 @@ void main() {
     box.dispose();
   });
 
+  test('超时错误区分脚本没发请求与 HTTP 在途', () async {
+    // 后台恢复超时可能被误报成「脚本没干活」；这两种情形必须能在文案里分开。
+    final neverEngine = FakeEngine(mode: 'never');
+    final neverBox = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => neverEngine..onMessage = onMessage,
+    );
+    await expectLater(
+      neverBox.musicUrl(
+        source: 'kg',
+        quality: 'flac',
+        timeout: const Duration(milliseconds: 100),
+      ),
+      throwsA(
+        isA<LxScriptError>()
+            .having((e) => e.kind, 'kind', LxErrorKind.timeout)
+            .having(
+              (e) => e.message,
+              'message',
+              allOf(
+                contains('脚本 0s 内没有给出直链'),
+                contains('（脚本未发请求）'),
+              ),
+            ),
+      ),
+    );
+    neverBox.dispose();
+
+    final heldEngine = FakeEngine(mode: 'http');
+    final heldBox = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => heldEngine..onMessage = onMessage,
+      fetch: (request) => Completer<LxHttpResponse>().future,
+    );
+    await expectLater(
+      heldBox.musicUrl(
+        source: 'kg',
+        quality: 'flac',
+        timeout: const Duration(milliseconds: 400),
+      ),
+      throwsA(
+        isA<LxScriptError>()
+            .having((e) => e.kind, 'kind', LxErrorKind.timeout)
+            .having(
+              (e) => e.message,
+              'message',
+              allOf(
+                contains('脚本 0s 内没有给出直链'),
+                contains('（HTTP connect超时 api.test）'),
+              ),
+            ),
+      ),
+    );
+    heldBox.dispose();
+  });
+
+  test('脚本请求的 timeout 被夹到 musicUrl 的超时', () async {
+    final engine = FakeEngine(mode: 'http', httpTimeoutMs: 15000);
+    final seen = <LxHttpRequest>[];
+    final box = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+      fetch: (request) async {
+        seen.add(request);
+        return const LxHttpResponse(statusCode: 200, body: 'http://real.test/a.flac');
+      },
+    );
+    await box.musicUrl(
+      source: 'kg',
+      quality: 'flac',
+      timeout: const Duration(seconds: 2),
+    );
+    expect(seen, hasLength(1));
+    expect(seen.single.timeout <= const Duration(seconds: 2), isTrue);
+    box.dispose();
+  });
+
+  test('pending 期间定时 pump，完成后停止', () async {
+    final engine = FakeEngine(mode: 'never');
+    final box = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+    );
+    final pending = box.musicUrl(
+      source: 'kg',
+      quality: 'flac',
+      timeout: const Duration(milliseconds: 250),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    // 这 120ms 内没有新的 evaluate（脚本一直沉默），pump 必须由内部定时器驱动。
+    final afterRequest = engine.evaluated.length;
+    final pumpsAfterRequest = engine.pumps;
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(engine.evaluated.length, afterRequest);
+    expect(engine.pumps, greaterThan(pumpsAfterRequest));
+    await expectLater(
+      pending,
+      throwsA(isA<LxScriptError>().having((e) => e.kind, 'kind', LxErrorKind.timeout)),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    final afterTimeout = engine.pumps;
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(engine.pumps, afterTimeout);
+    box.dispose();
+  });
+
   test('脚本不上报能力表就是 init 失败', () async {
     final engine = FakeEngine(initStatus: false);
     await expectLater(
@@ -429,6 +581,60 @@ lx.send('inited', { sources: {
     );
     // sky 优先级高于 jyeffect，两个都声明时回传 sky。
     expect(atmos.url, 'http://cdn.test/sky');
+    box.dispose();
+  });
+
+  test('第二次 musicUrl 仍靠周期性 pump 解出异步回调（_pumpTimer 必须重置）', () async {
+    // 回归：第一次取链结束后 finally 里只 cancel() 没置 null，第二次
+    // _startPumpTimer() 见 _pumpTimer != null 直接 return，QuickJS 再不 pump，
+    // 脚本里靠 Promise/setTimeout 的回调永远不会回来 → 第二次取链超时。
+    final engine = FakeEngine(deferredAnswers: const <int>{2});
+    final box = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+    );
+
+    final first = await box.musicUrl(
+      source: 'kg',
+      quality: 'flac',
+      timeout: const Duration(seconds: 2),
+    );
+    expect(first.url, 'http://cdn.test/kg/flac');
+
+    final second = await box.musicUrl(
+      source: 'kg',
+      quality: '320k',
+      timeout: const Duration(seconds: 2),
+    );
+    expect(second.url, 'http://cdn.test/kg/320k');
+    expect(engine.pumps, greaterThan(2));
+    box.dispose();
+  });
+
+  test('自定义 18s 超时透传给脚本 HTTP 请求，不被夹到 6s/10s', () async {
+    final engine = FakeEngine(
+      mode: 'http',
+      // 脚本没写 timeout：沙箱应沿用调用方的 18s，而不是退回默认 10s。
+      httpTimeoutMs: null,
+    );
+    final seen = <LxHttpRequest>[];
+    final box = await LxSandbox.create(
+      script: userScript(),
+      preload: '/* preload */',
+      engineFactory: (onMessage) => engine..onMessage = onMessage,
+      fetch: (request) async {
+        seen.add(request);
+        return const LxHttpResponse(statusCode: 200, body: 'http://real.test/a.flac');
+      },
+    );
+    await box.musicUrl(
+      source: 'kg',
+      quality: 'flac',
+      timeout: const Duration(seconds: 18),
+    );
+    expect(seen, hasLength(1));
+    expect(seen.single.timeout, const Duration(seconds: 18));
     box.dispose();
   });
 }

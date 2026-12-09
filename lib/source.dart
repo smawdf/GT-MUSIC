@@ -1721,7 +1721,7 @@ class SourceRouter {
     Duration timeout = const Duration(milliseconds: 2500),
   }) async {
     try {
-      final req = await client.getUrl(Uri.parse(url));
+      final req = await client.getUrl(Uri.parse(url)).timeout(timeout);
       req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-16383');
       headers.forEach(req.headers.set);
       final resp = await req.close().timeout(timeout);
