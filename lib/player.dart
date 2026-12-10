@@ -87,8 +87,8 @@ class PlayerService {
       deckFactory: crossfadeDeckFactory ?? (() => JustAudioCrossfadeDeck()),
     );
     state.queue.addListener(_onQueueModeChanged);
-    state.addListener(_onAudioFxStateChanged);
-    state.addListener(_onNetworkPolicyChanged);
+    state.structuralChanges.addListener(_onAudioFxStateChanged);
+    state.structuralChanges.addListener(_onNetworkPolicyChanged);
     _installNotifControls();
     active = this;
   }
@@ -1080,7 +1080,7 @@ class PlayerService {
     // 收藏态可能在 App 内任意位置被改（播放页、收藏页、长按菜单），通知卡片
     // 上的爱心得跟着变，否则要等下一次播放状态广播才同步。
     _lastNotifFavKey = _notifFavKey();
-    state.addListener(_onNotifFavChanged);
+    state.structuralChanges.addListener(_onNotifFavChanged);
   }
 
   /// 通知卡片爱心的「当前曲目 + 收藏态」指纹。
@@ -4381,9 +4381,9 @@ class PlayerService {
     }
     if (identical(active, this)) active = null;
     state.queue.removeListener(_onQueueModeChanged);
-    state.removeListener(_onAudioFxStateChanged);
-    state.removeListener(_onNetworkPolicyChanged);
-    state.removeListener(_onNotifFavChanged);
+    state.structuralChanges.removeListener(_onAudioFxStateChanged);
+    state.structuralChanges.removeListener(_onNetworkPolicyChanged);
+    state.structuralChanges.removeListener(_onNotifFavChanged);
     state.structuralChanges.removeListener(_onAudioPolicyChanged);
     _gen++;
     _preloader.stop();

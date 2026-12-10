@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'audio_cache.dart';
 import 'models.dart';
 import 'source.dart';
@@ -209,6 +211,25 @@ class Preloader {
     }
   }
 
+  /// 预加载共用的 keep-alive 连接池。每次预加载都新建一个 HttpClient 会反复
+  /// 握手，关页面时又 force close 掉别的主机正在复用的连接；这里按
+  /// [DownloadManager] 的参数懒建一个共享池，传输层出错才整体换掉。
+  static HttpClient? _sharedHttpClient;
+
+  static HttpClient _httpClient() => _sharedHttpClient ??= HttpClient()
+    ..connectionTimeout = const Duration(seconds: 8)
+    ..idleTimeout = const Duration(seconds: 25)
+    ..maxConnectionsPerHost = 4;
+
+  /// 传输层出错后把坏连接连同整个池丢弃，下一次请求重建。
+  static void _resetHttpClient() {
+    _sharedHttpClient?.close(force: true);
+    _sharedHttpClient = null;
+  }
+
+  @visibleForTesting
+  static void resetHttpClient() => _resetHttpClient();
+
   /// 默认下载器：裸 HTTP 拉整段。B 站这种绑身份的源要带的头从 [headers] 透传。
   static Future<int> _httpFetch(
     Uri uri,
@@ -216,7 +237,7 @@ class Preloader {
     File part,
     bool Function() cancelled,
   ) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    final client = _httpClient();
     IOSink? sink;
     var bytes = 0;
     try {
@@ -227,14 +248,27 @@ class Preloader {
       final response = await request.close().timeout(
         const Duration(seconds: 10),
       );
-      if (response.statusCode != HttpStatus.ok) return 0;
+      if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>();
+        return 0;
+      }
       sink = part.openWrite();
+      // 取消时直接 return 会自动 cancel 当前响应流订阅，不影响共享连接池复用。
       await for (final chunk in response.timeout(const Duration(seconds: 15))) {
         if (cancelled()) return 0;
         sink.add(chunk);
         bytes += chunk.length;
       }
       return bytes;
+    } on SocketException catch (_) {
+      _resetHttpClient();
+      return 0;
+    } on TlsException catch (_) {
+      _resetHttpClient();
+      return 0;
+    } on HttpException catch (_) {
+      _resetHttpClient();
+      return 0;
     } catch (_) {
       return 0;
     } finally {
@@ -243,7 +277,7 @@ class Preloader {
       } catch (_) {
         // 半截写的 sink 关不上也无所谓，调用方会把 .part 删掉。
       }
-      client.close(force: true);
+      // 共享池不在请求结束时关闭：keep-alive 连接要留给下一次预加载复用。
     }
   }
 }

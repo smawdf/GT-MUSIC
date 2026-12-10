@@ -215,7 +215,7 @@ class LyricPerSongOffsetRow extends StatelessWidget {
     // 点一下就要看见读数变，而且下一次点击要基于新值加 —— 所以整行跟着
     // state 重建（尺寸由 IosListRow 定，不会因为重建跳高）。
     return AnimatedBuilder(
-      animation: state,
+      animation: state.structuralChanges,
       builder: (context, _) => _buildRow(context),
     );
   }

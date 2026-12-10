@@ -56,7 +56,7 @@ class SmartFailoverSheet extends StatelessWidget {
       child: SafeArea(
         top: false,
         child: ListenableBuilder(
-          listenable: state,
+          listenable: state.structuralChanges,
           builder: (context, _) => _body(context),
         ),
       ),

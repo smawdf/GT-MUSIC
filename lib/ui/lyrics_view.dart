@@ -596,12 +596,19 @@ class _LyricsPaneState extends State<LyricsPane>
   /// 逐字扫光时复用两种极端状态的 TextStyle：已唱完 / 未唱到的字每帧都
   /// 一样，只有 1~2 个正在过渡的字才新建带插值色+辉光的样式。
   static Color? _glyphStyleInk;
+  static bool? _glyphStyleDark;
   static TextStyle? _litGlyphStyle;
   static TextStyle? _unlitGlyphStyle;
 
   static void _ensureGlyphStyles(Color ink, bool dark) {
-    if (identical(_glyphStyleInk, ink) && _litGlyphStyle != null) return;
+    // dark 会改变已唱字的辉光，必须一起进缓存键；Color 也可能同值不同实例。
+    if (_glyphStyleInk == ink &&
+        _glyphStyleDark == dark &&
+        _litGlyphStyle != null) {
+      return;
+    }
     _glyphStyleInk = ink;
+    _glyphStyleDark = dark;
     _litGlyphStyle = TextStyle(
       color: ink,
       shadows: lyricGlyphGlow(1.0, ink, dark: dark),

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
@@ -10,6 +11,7 @@ import '../artist_detail.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
+import '../core/net_image.dart';
 import '../core/skin_controller.dart';
 import '../models.dart';
 import '../music_feed.dart';
@@ -797,7 +799,22 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     final url = _latestCoverUrl(finalLatest);
     if (url.isNotEmpty) {
       try {
-        await precacheImage(NetworkImage(url), context).catchError((_) {});
+        // 和「最新发布」卡里的 CoverArt(size: 84) 用同一把缓存键：按物理像素
+        // 要缩略图、带网易云 UA、按 decodePx 解码，预热完直接命中 ImageCache，
+        // 不会先把多 MB 原图塞进缓存再被卡片重新拉一遍。
+        const cardSize = 84.0;
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        final decodePx = (cardSize * dpr).round();
+        final sizedUrl = coverRequestUrl(url, px: decodePx);
+        final provider = ResizeImage.resizeIfNeeded(
+          decodePx,
+          null,
+          CachedNetworkImageProvider(
+            sizedUrl,
+            headers: imageHeadersFor(sizedUrl),
+          ),
+        );
+        await precacheImage(provider, context).catchError((_) {});
       } catch (_) {
         // 静默：网络图取不到不影响卡片照常显示。
       }

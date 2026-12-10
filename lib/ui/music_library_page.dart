@@ -416,62 +416,116 @@ class _MusicListPageState extends State<MusicListPage>
 
   /// 搜索 + 排序（Task 17）。默认模式且无关键词时返回原列表（同一实例），
   /// 保证旧行为与空态、计数 100% 不变。
+  List<_ListRow>? _visibleRowsCache;
+  String? _visibleRowsCacheKey;
+
   List<_ListRow> _visibleRows(List<_ListRow> source) {
     final q = _filter.text.trim();
+    // structuralChanges 也会因为播放进度等无关变化重跑 build。列表内容、
+    // 查询和排序都没变时直接复用上次结果，避免每帧重做 O(N) 拼音转换 + 排序。
+    // _ListRow 每次 _rows() 都会新建闭包，只有 key/title/subtitle/length 是
+    // 真正决定过滤与排序结果的内容；key 相同而内容变化时签名也跟着变。
+    final signature = StringBuffer()
+      ..write(q)
+      ..write('\u{0}')
+      ..write(_sort.index)
+      ..write('\u{0}');
+    for (final r in source) {
+      signature
+        ..write(r.key.length)
+        ..write(':')
+        ..write(r.key)
+        ..write(r.title.length)
+        ..write(':')
+        ..write(r.title)
+        ..write(r.subtitle.length)
+        ..write(':')
+        ..write(r.subtitle)
+        ..write(r.length.length)
+        ..write(':')
+        ..write(r.length)
+        ..write(r.cover.length)
+        ..write(':')
+        ..write(r.cover)
+        ..write('\u{1}');
+    }
+    final cacheKey = signature.toString();
+    final cached = _visibleRowsCache;
+    if (cached != null && cacheKey == _visibleRowsCacheKey) {
+      if (!identical(cached, _availableLetterRows)) {
+        _availableLetters = _availableLetterRowsLetters;
+        _availableLetterRows = cached;
+      }
+      return cached;
+    }
     Iterable<_ListRow> rows = source;
     if (q.isNotEmpty) {
       rows = rows.where(
         (r) => matchesQuery(r.title, q) || matchesQuery(r.subtitle, q),
       );
     }
+    List<_ListRow> out;
+    Set<String>? sortedLetters;
     if (_sort == LibrarySortMode.defaultOrder) {
-      final out = rows.toList(growable: false);
-      _syncAvailableLetters(out);
-      return out;
-    }
-    final out = rows.toList();
-    // 预构建拼音/首字母缓存：把 sort 比较器里 O(N log N) 次重复转换
+      out = rows.toList(growable: false);
+    } else {
+      out = rows.toList();
+      // 预构建拼音/首字母缓存：把 sort 比较器里 O(N log N) 次重复转换
     // 降为 O(N) 次，消除大曲库排序与结构变更时的卡顿。
     final pinyinCache = <String, String>{};
     final letterCache = <String, String>{};
-    for (final r in out) {
-      final key = _sort == LibrarySortMode.titleAsc
-          ? r.title
-          : r.subtitle.isEmpty
-          ? r.title
-          : r.subtitle;
-      pinyinCache[key] ??= _fullPinyin(key);
-      letterCache[key] ??= pinyinInitialLetter(key);
+      for (final r in out) {
+        final key = _sort == LibrarySortMode.titleAsc
+            ? r.title
+            : r.subtitle.isEmpty
+            ? r.title
+            : r.subtitle;
+        pinyinCache[key] ??= _fullPinyin(key);
+        letterCache[key] ??= pinyinInitialLetter(key);
+      }
+      // Dart 的 List.sort 在 Dart 3 是稳定排序；键相同时保持原序。
+      out.sort((a, b) {
+        final keyA = _sort == LibrarySortMode.titleAsc
+            ? a.title
+            : a.subtitle.isEmpty
+            ? a.title
+            : a.subtitle;
+        final keyB = _sort == LibrarySortMode.titleAsc
+            ? b.title
+            : b.subtitle.isEmpty
+            ? b.title
+            : b.subtitle;
+        final headA = letterCache[keyA]!;
+        final headB = letterCache[keyB]!;
+        // '#' 排在 Z 之后。
+        final rankA = headA == '#' ? 27 : headA.codeUnitAt(0) - 65;
+        final rankB = headB == '#' ? 27 : headB.codeUnitAt(0) - 65;
+        final byHead = rankA.compareTo(rankB);
+        if (byHead != 0) return byHead;
+        final byPinyin = pinyinCache[keyA]!.compareTo(pinyinCache[keyB]!);
+        if (byPinyin != 0) return byPinyin;
+        return keyA.compareTo(keyB);
+      });
+      // 只用 O(N) 建缓存时算过的首字母重建可用字母集合：默认态仍需逐行算。
+      sortedLetters = letterCache.values.toSet();
     }
-    // Dart 的 List.sort 在 Dart 3 是稳定排序；键相同时保持原序。
-    out.sort((a, b) {
-      final keyA = _sort == LibrarySortMode.titleAsc
-          ? a.title
-          : a.subtitle.isEmpty
-          ? a.title
-          : a.subtitle;
-      final keyB = _sort == LibrarySortMode.titleAsc
-          ? b.title
-          : b.subtitle.isEmpty
-          ? b.title
-          : b.subtitle;
-      final headA = letterCache[keyA]!;
-      final headB = letterCache[keyB]!;
-      // '#' 排在 Z 之后。
-      final rankA = headA == '#' ? 27 : headA.codeUnitAt(0) - 65;
-      final rankB = headB == '#' ? 27 : headB.codeUnitAt(0) - 65;
-      final byHead = rankA.compareTo(rankB);
-      if (byHead != 0) return byHead;
-      final byPinyin = pinyinCache[keyA]!.compareTo(pinyinCache[keyB]!);
-      if (byPinyin != 0) return byPinyin;
-      return keyA.compareTo(keyB);
-    });
-    _syncAvailableLetters(out);
+    _syncAvailableLetters(out, sortedLetters: sortedLetters);
+    _visibleRowsCache = out;
+    _visibleRowsCacheKey = cacheKey;
+    _availableLetterRows = out;
+    _availableLetterRowsLetters = _availableLetters;
     return out;
   }
 
-  void _syncAvailableLetters(List<_ListRow> rows) {
-    final letters = <String>{
+  /// 命中缓存时用来恢复 [_availableLetters] 的快照。
+  List<_ListRow>? _availableLetterRows;
+  Set<String> _availableLetterRowsLetters = <String>{};
+
+  void _syncAvailableLetters(
+    List<_ListRow> rows, {
+    Set<String>? sortedLetters,
+  }) {
+    final letters = sortedLetters ?? <String>{
       for (final r in rows)
         pinyinInitialLetter(
           _sort == LibrarySortMode.artistAsc && r.subtitle.isNotEmpty

@@ -38,10 +38,13 @@ enum PlaylistSortMode {
 ///
 /// 用全拼而非首字母，是因为首字母撞车太厉害（「zs」能匹配一堆歌）；全拼的
 /// 字典序更接近用户在中文通讯录里看到的顺序。空串排到最后。
+/// ASCII 判定固定不变，提到顶层只编译一次（_sortKey 对每首歌都会跑）。
+final RegExp _kAsciiSortRe = RegExp(r'^[A-Za-z0-9\s\-_]+$');
+
 String _sortKey(String text) {
   final s = text.trim();
   if (s.isEmpty) return '\u{FFFF}';
-  final ascii = RegExp(r'^[A-Za-z0-9\s\-_]+$').hasMatch(s);
+  final ascii = _kAsciiSortRe.hasMatch(s);
   String key;
   if (ascii) {
     key = s.toLowerCase();
@@ -76,15 +79,22 @@ List<MusicSong> visibleSongs(
     case PlaylistSortMode.defaultOrder:
       return [for (final e in indexed) e.$2];
     case PlaylistSortMode.title:
-      indexed.sort((a, b) {
-        final cmp = _sortKey(a.$2.name).compareTo(_sortKey(b.$2.name));
-        return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
-      });
     case PlaylistSortMode.artist:
-      indexed.sort((a, b) {
-        final cmp = _sortKey(a.$2.artist).compareTo(_sortKey(b.$2.artist));
+      // Schwartzian transform：按键转换从 O(N log N) 次降到每首歌一次。
+      // 元组第三位是原下标，排序键相同时刻意按原顺序打破平局，行为与旧版一致。
+      final keyed = <(int index, MusicSong song, String key)>[
+        for (final e in indexed)
+          (
+            e.$1,
+            e.$2,
+            _sortKey(mode == PlaylistSortMode.title ? e.$2.name : e.$2.artist),
+          ),
+      ];
+      keyed.sort((a, b) {
+        final cmp = a.$3.compareTo(b.$3);
         return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
       });
+      return [for (final e in keyed) e.$2];
     case PlaylistSortMode.duration:
       indexed.sort((a, b) {
         final cmp = a.$2.seconds.compareTo(b.$2.seconds);

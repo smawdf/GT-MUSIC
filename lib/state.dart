@@ -28,6 +28,12 @@ class AppState extends ChangeNotifier {
   /// this AppState so existing elapsed labels and lyrics receive every update.
   Listenable get structuralChanges => _structuralChanges;
 
+  /// 播放日志单独一条通知通道：记日志不该让整棵 UI 跟着重建。
+  final ChangeNotifier _eventLogChanges = ChangeNotifier();
+
+  /// 只关心播放日志的监听者订阅这里，而非 [structuralChanges]。
+  Listenable get eventLogChanges => _eventLogChanges;
+
   @override
   void notifyListeners() {
     super.notifyListeners();
@@ -81,6 +87,7 @@ class AppState extends ChangeNotifier {
     activeLyrics.dispose();
     positionListenable.dispose();
     _structuralChanges.dispose();
+    _eventLogChanges.dispose();
     super.dispose();
   }
 
@@ -461,7 +468,9 @@ class AppState extends ChangeNotifier {
     _lyricOffsetByRidModified = true;
     _syncActiveLyrics();
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{
+      _kLyricOffsetByRid: jsonEncode(_lyricOffsetByRid),
+    });
   }
 
   /// 歌词页此刻对着的那一句（**显示时间**，已含校正）；没唱到第一句时是 null。
@@ -781,7 +790,7 @@ class AppState extends ChangeNotifier {
     lyricScale = scale;
     _lyricScaleModifiedByUser = true;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kLyricScale: scale});
   }
 
   /// 改歌词对齐。已经是这一档就直接返回 —— 设置页每次点都调它，
@@ -791,7 +800,7 @@ class AppState extends ChangeNotifier {
     lyricAlign = v;
     _lyricAlignModifiedByUser = true;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kLyricAlign: v.id});
   }
 
   /// 改歌词字体。
@@ -800,7 +809,7 @@ class AppState extends ChangeNotifier {
     lyricFont = v;
     _lyricFontModifiedByUser = true;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kLyricFont: v.id});
   }
 
   /// 改逐字高亮速度。夹在 0.5–2.0，避免旧备份或手写值把扫光拉飞。
@@ -810,7 +819,7 @@ class AppState extends ChangeNotifier {
     lyricGlowSpeed = speed;
     _lyricGlowSpeedModifiedByUser = true;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kLyricGlowSpeed: speed});
   }
 
   /// 改歌词时间轴校正。夹在 ±3s：再大的偏差已经不是「版本前奏差」，
@@ -822,7 +831,7 @@ class AppState extends ChangeNotifier {
     _lyricOffsetModifiedByUser = true;
     _syncActiveLyrics();
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kLyricOffset: v});
   }
 
   /// 改首页推荐来源（开着的平台 + 顺序）。
@@ -839,7 +848,10 @@ class AppState extends ChangeNotifier {
     homeRecEnabledIds = List<String>.unmodifiable(enabledIds);
     homeRecOrderIds = List<String>.unmodifiable(orderIds);
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{
+      _kHomeRecEnabled: homeRecEnabledIds,
+      _kHomeRecOrder: homeRecOrderIds,
+    });
   }
 
   /// 改发现页分类（切 Tab / 重启后仍保留）。
@@ -847,7 +859,7 @@ class AppState extends ChangeNotifier {
     if (musicDiscoverCat == name) return;
     musicDiscoverCat = name;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kMusicDiscoverCat: name});
   }
 
   /// 改某平台的默认音质档（空串 = 全部回到默认档）。
@@ -855,7 +867,7 @@ class AppState extends ChangeNotifier {
     if (spec == musicQualitySpec) return;
     musicQualitySpec = spec;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kMusicQuality: spec});
   }
 
   /// 移动网络省流开关：写偏好文件并通知播放器下次取链时按新规则封顶。
@@ -863,7 +875,7 @@ class AppState extends ChangeNotifier {
     if (cellularDataSaver == value) return;
     cellularDataSaver = value;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kCellularSaver: value});
   }
 
   /// 移动网络省流的最高档：写偏好文件（存枚举 name）。
@@ -871,7 +883,7 @@ class AppState extends ChangeNotifier {
     if (cellularQuality == quality) return;
     cellularQuality = quality;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kCellularQuality: quality.name});
   }
 
   /// 私密听歌开关：开着时 [touchHistory] 与播放器的统计落账都跳过。
@@ -879,7 +891,7 @@ class AppState extends ChangeNotifier {
     if (pauseListeningHistory == value) return;
     pauseListeningHistory = value;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kPauseHistory: value});
   }
 
   /// 改「脚本先试还是内置先试」。
@@ -889,7 +901,7 @@ class AppState extends ChangeNotifier {
     if (scriptsFirst == value) return;
     scriptsFirst = value;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kScriptsFirst: value});
   }
 
   /// 换一份 LX 音源脚本表（导入 / 删除 / 开关都走这里）。
@@ -924,7 +936,7 @@ class AppState extends ChangeNotifier {
     moreSort = id;
     _moreOrderModifiedByUser = true;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kMoreSort: id});
   }
 
   void markMoreOrder(List<String> ids) {
@@ -932,7 +944,7 @@ class AppState extends ChangeNotifier {
     moreOrder = List<String>.unmodifiable(ids);
     _moreOrderModifiedByUser = true;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kMoreOrder: moreOrder});
   }
 
   static bool _sameList(List<String> a, List<String> b) {
@@ -950,7 +962,7 @@ class AppState extends ChangeNotifier {
     _speedModifiedByUser = true;
     _syncActiveLyrics(lightweight: true);
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kSpeed: speed});
   }
 
   /// 音量 0..1 —— 播放页底部那条滑杆就是它（Apple Music 的音量槽位）。
@@ -991,7 +1003,7 @@ class AppState extends ChangeNotifier {
     soundCheck = v;
     _audioFxModifiedByUser = true;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kSoundCheck: v});
   }
 
   /// 切换 EQ 预设：同步写入合法 id 与该预设的 5 段 dB 表。
@@ -1026,7 +1038,7 @@ class AppState extends ChangeNotifier {
       eqLastPreset = preset.id;
       _audioFxModifiedByUser = true;
       notifyListeners();
-      unawaited(savePreferences());
+      _queueEqPrefs();
       return;
     }
     final bands = List<double>.of(preset.bandsDb, growable: false);
@@ -1041,7 +1053,7 @@ class AppState extends ChangeNotifier {
     if (remember) eqLastPreset = preset.id;
     _audioFxModifiedByUser = true;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueEqPrefs();
   }
 
   /// 用户最近一次拖出的自定义 5 段增益：关掉 EQ 主开关做 A/B 对比再打开时，
@@ -1090,7 +1102,7 @@ class AppState extends ChangeNotifier {
     _eqLastCustomBands = clamped;
     _audioFxModifiedByUser = true;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueEqPrefs();
   }
 
   /// 解一条落盘的 5 段 JSON（`set.eqBands` / `set.eqLastCustomBands` 共用）。
@@ -1134,7 +1146,7 @@ class AppState extends ChangeNotifier {
     skipIntro = v;
     _skipIntroModifiedByUser = true;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kSkipIntro: v});
   }
 
   void toggleSkipIntro() => markSkipIntro(!skipIntro);
@@ -1144,7 +1156,7 @@ class AppState extends ChangeNotifier {
     skipOutro = v;
     _skipOutroModifiedByUser = true;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kSkipOutro: v});
   }
 
   void toggleSkipOutro() => markSkipOutro(!skipOutro);
@@ -1341,7 +1353,7 @@ class AppState extends ChangeNotifier {
     if (next.encode() == smartFailover.encode()) return;
     smartFailover = next;
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{_kSmartFailover: next.encode()});
   }
 
   /// 用户导入的 LX 音源脚本（洛雪格式），按导入顺序存。
@@ -1387,7 +1399,9 @@ class AppState extends ChangeNotifier {
     _lyricSimplifiedModifiedByUser = true;
     activeLyrics.setSimplified(v);
     notifyListeners();
-    await savePreferences();
+    _queueDirtyPrefs(<String, Object?>{keyLyricSimplified: v});
+    _flushDirtyPrefs();
+    await _prefsWriteChain;
   }
 
   /// 预加载后面几回（0 = 关闭，上限 [kMaxPreloadAhead]）。
@@ -1424,23 +1438,47 @@ class AppState extends ChangeNotifier {
     if (eventLog.length > eventLogLimit) {
       eventLog.removeRange(0, eventLog.length - eventLogLimit);
     }
-    unawaited(_persistEventLog());
-    // 设置页用 ListenableBuilder 盯着 state，通知一声日志就当场刷新。
-    notifyListeners();
+    _eventLogChanges.notifyListeners();
+    _persistEventLog();
   }
 
-  Future<void> _persistEventLog() async {
+  Future<void> _eventLogSave = Future<void>.value();
+  bool _eventLogDirty = false;
+  bool _eventLogDraining = false;
+
+  /// 连续 logEvent 在单条串行写盘循环里合并：首次调用立刻进入 `getInstance()`，
+  /// 同帧/同轮次后续事件全部并入下一次最新快照，不引入额外 microtask 滞后。
+  void _persistEventLog() {
+    _eventLogDirty = true;
+    if (!_eventLogDraining) {
+      _eventLogSave = _drainEventLog();
+    }
+  }
+
+  Future<void> _drainEventLog() async {
+    _eventLogDraining = true;
     try {
       final p = await SharedPreferences.getInstance();
-      await p.setStringList(_kEventLog, eventLog);
-    } catch (_) {}
+      while (_eventLogDirty) {
+        _eventLogDirty = false;
+        final snapshot = List<String>.of(eventLog);
+        await p.setStringList(_kEventLog, snapshot);
+      }
+    } catch (_) {
+    } finally {
+      _eventLogDraining = false;
+    }
   }
 
   /// 清空现场（用户自己点「清空」时用）。
   Future<void> clearEventLog() async {
     eventLog.clear();
-    notifyListeners();
-    await _persistEventLog();
+    _eventLogDirty = true;
+    _eventLogChanges.notifyListeners();
+    if (!_eventLogDraining) {
+      _eventLogSave = _drainEventLog();
+    }
+    await _eventLogSave;
   }
 
   /// 断点位置（只在启动时用一次：播放器加载完新回目后 seek 到这里）。
@@ -1469,6 +1507,74 @@ class AppState extends ChangeNotifier {
 
   Duration _lastSavedPos = Duration.zero;
   Future<void> _playbackSave = Future<void>.value();
+
+  /// 增量写盘：mark* 只把实际改动的键塞进这里；首次写入立刻进入 getInstance()，
+  /// 同轮次及在途新增的脏键全部并入串行 drain 循环，既合并写盘又不滞后于后续读盘。
+  final Map<String, Object?> _dirtyPrefs = <String, Object?>{};
+  Future<void> _prefsWriteChain = Future<void>.value();
+  bool _prefsDraining = false;
+
+  /// 删除键的哨兵值。
+  static const Object _kRemovePref = Object();
+
+  /// 把一组键值排进下一次合并写盘（同一轮次的多次调用只写一次）。
+  /// EQ 相关的 4 个键总是一起写（savePreferences 原本也是整批写）。
+  void _queueEqPrefs() {
+    _queueDirtyPrefs(<String, Object?>{
+      _kEqPreset: eqPreset,
+      _kEqBands: jsonEncode(eqBands),
+      _kEqLastPreset: eqLastPreset,
+      if (_eqLastCustomBands == null)
+        _kEqLastCustomBands: _kRemovePref
+      else
+        _kEqLastCustomBands: jsonEncode(_eqLastCustomBands!),
+    });
+  }
+
+  void _queueDirtyPrefs(Map<String, Object?> values) {
+    _dirtyPrefs.addAll(values);
+    if (!_prefsDraining) {
+      _prefsWriteChain = _drainDirtyPrefs();
+    }
+  }
+
+  void _flushDirtyPrefs() {
+    if (_dirtyPrefs.isEmpty) return;
+    if (!_prefsDraining) {
+      _prefsWriteChain = _drainDirtyPrefs();
+    }
+  }
+
+  Future<void> _drainDirtyPrefs() async {
+    _prefsDraining = true;
+    try {
+      final p = await SharedPreferences.getInstance();
+      while (_dirtyPrefs.isNotEmpty) {
+        final batch = Map<String, Object?>.of(_dirtyPrefs);
+        _dirtyPrefs.clear();
+        for (final entry in batch.entries) {
+          final value = entry.value;
+          if (identical(value, _kRemovePref)) {
+            await p.remove(entry.key);
+          } else if (value is bool) {
+            await p.setBool(entry.key, value);
+          } else if (value is int) {
+            await p.setInt(entry.key, value);
+          } else if (value is double) {
+            await p.setDouble(entry.key, value);
+          } else if (value is String) {
+            await p.setString(entry.key, value);
+          } else if (value is List<String>) {
+            await p.setStringList(entry.key, value);
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('设置保存失败: $e');
+    } finally {
+      _prefsDraining = false;
+    }
+  }
 
   Future<void> _saveFlags() async {
     try {
@@ -1571,43 +1677,41 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 全量偏好写盘：把所有偏好键并入脏集合，单次合并写出并等待串行链完成。
   Future<void> savePreferences() async {
-    try {
-      final p = await SharedPreferences.getInstance();
-      await p.setDouble(_kSpeed, speed);
-      await p.setDouble(_kLyricScale, lyricScale);
-      await p.setString(_kLyricAlign, lyricAlign.id);
-      await p.setString(_kLyricFont, lyricFont.id);
-      await p.setDouble(_kLyricGlowSpeed, lyricGlowSpeed);
-      await p.setInt(_kLyricOffset, lyricOffsetMs);
-      await p.setString(_kLyricOffsetByRid, jsonEncode(_lyricOffsetByRid));
-      await p.setBool(keyLyricSimplified, _lyricSimplified);
-      await p.setBool(_kSkipIntro, skipIntro);
-      await p.setBool(_kSkipOutro, skipOutro);
-      await p.setString(_kMoreSort, moreSort);
-      await p.setStringList(_kMoreOrder, moreOrder);
-      await p.setStringList(_kHomeRecEnabled, homeRecEnabledIds);
-      await p.setStringList(_kHomeRecOrder, homeRecOrderIds);
-      await p.setString(_kMusicDiscoverCat, musicDiscoverCat);
-      await p.setString(_kMusicQuality, musicQualitySpec);
-      await p.setBool(_kCellularSaver, cellularDataSaver);
-      await p.setString(_kCellularQuality, cellularQuality.name);
-      await p.setBool(_kPauseHistory, pauseListeningHistory);
-      await p.setBool(_kScriptsFirst, scriptsFirst);
-      await p.setString(_kSmartFailover, smartFailover.encode());
-      await p.setBool(_kSoundCheck, soundCheck);
-      await p.setString(_kEqPreset, eqPreset);
-      await p.setString(_kEqBands, jsonEncode(eqBands));
-      await p.setString(_kEqLastPreset, eqLastPreset);
-      final lastCustom = _eqLastCustomBands;
-      if (lastCustom == null) {
-        await p.remove(_kEqLastCustomBands);
-      } else {
-        await p.setString(_kEqLastCustomBands, jsonEncode(lastCustom));
-      }
-    } catch (e) {
-      debugPrint('偏好保存失败: $e');
-    }
+    _queueDirtyPrefs(<String, Object?>{
+      _kSpeed: speed,
+      _kLyricScale: lyricScale,
+      _kLyricAlign: lyricAlign.id,
+      _kLyricFont: lyricFont.id,
+      _kLyricGlowSpeed: lyricGlowSpeed,
+      _kLyricOffset: lyricOffsetMs,
+      _kLyricOffsetByRid: jsonEncode(_lyricOffsetByRid),
+      keyLyricSimplified: _lyricSimplified,
+      _kSkipIntro: skipIntro,
+      _kSkipOutro: skipOutro,
+      _kMoreSort: moreSort,
+      _kMoreOrder: moreOrder,
+      _kHomeRecEnabled: homeRecEnabledIds,
+      _kHomeRecOrder: homeRecOrderIds,
+      _kMusicDiscoverCat: musicDiscoverCat,
+      _kMusicQuality: musicQualitySpec,
+      _kCellularSaver: cellularDataSaver,
+      _kCellularQuality: cellularQuality.name,
+      _kPauseHistory: pauseListeningHistory,
+      _kScriptsFirst: scriptsFirst,
+      _kSmartFailover: smartFailover.encode(),
+      _kSoundCheck: soundCheck,
+      _kEqPreset: eqPreset,
+      _kEqBands: jsonEncode(eqBands),
+      _kEqLastPreset: eqLastPreset,
+      if (_eqLastCustomBands == null)
+        _kEqLastCustomBands: _kRemovePref
+      else
+        _kEqLastCustomBands: jsonEncode(_eqLastCustomBands!),
+    });
+    _flushDirtyPrefs();
+    await _prefsWriteChain;
   }
 
   void markAutoResume(bool v) {
@@ -1625,14 +1729,14 @@ class AppState extends ChangeNotifier {
       });
     }
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kAutoResume: autoResume});
   }
 
   void markCrossFade(bool v) {
     crossFade = v;
     _crossFadeModifiedByUser = true;
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kCrossFade: v});
   }
 
   /// 交叉淡化秒数：0 = 关，1–12 秒合法；越界值直接夹住，不吃脏数据。
@@ -1642,7 +1746,7 @@ class AppState extends ChangeNotifier {
     crossFadeSeconds = next;
     _crossFadeSecondsModifiedByUser = true;
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kCrossFadeSec: next});
   }
 
   void markGaplessPlayback(bool v) {
@@ -1650,35 +1754,35 @@ class AppState extends ChangeNotifier {
     gaplessPlayback = v;
     _gaplessModifiedByUser = true;
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kGapless: v});
   }
 
   void markAllowAudioMixing(bool v) {
     allowAudioMixing = v;
     _allowAudioMixingModifiedByUser = true;
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kAllowAudioMixing: v});
   }
 
   void markAmbientBreath(bool v) {
     ambientBreath = v;
     _ambientBreathModifiedByUser = true;
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kBreath: v});
   }
 
   void markHiTransGlass(bool v) {
     hiTransGlass = v;
     _hiTransGlassModifiedByUser = true;
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kHiTrans: v});
   }
 
   void markMeshStatic(bool v) {
     meshStatic = v;
     _meshStaticModifiedByUser = true;
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kMeshStatic: v});
   }
 
   /// 歌词译文开关：写盘并通知歌词页立即刷新。
@@ -1686,7 +1790,7 @@ class AppState extends ChangeNotifier {
     if (showLyricTranslation == v) return;
     showLyricTranslation = v;
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kLyricTrans: v});
   }
 
   /// 发音 / 罗马音开关：写盘并通知歌词页立即刷新。
@@ -1694,7 +1798,7 @@ class AppState extends ChangeNotifier {
     if (showLyricRomaji == v) return;
     showLyricRomaji = v;
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kLyricRomaji: v});
   }
 
   /// 拖滑块改预加载档位。越界值直接夹住，不吃脏数据。
@@ -1704,7 +1808,7 @@ class AppState extends ChangeNotifier {
     preloadAhead = next;
     _preloadModifiedByUser = true;
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kPreloadAhead: next});
   }
 
   /// 缓存上限（MB）。只接受设置页给出的五档，其余按最近的合法值处理；
@@ -1716,17 +1820,16 @@ class AppState extends ChangeNotifier {
   void markAudioCacheBudgetMb(int mb) {
     final next = kCacheBudgetMbChoices.contains(mb) ? mb : 512;
     AudioCache.maxBudgetBytes = next <= 0 ? 0 : (next << 20);
-    // 必须走 [_saveFlags]：`set.cacheBudgetMb` 是在那里写的。
-    // `savePreferences()` 只写偏好那一批键，调它等于「拖了滑杆、重启又弹回去」。
+    // 键 set.cacheBudgetMb 由增量 writer 一并写出（原本在 _saveFlags 里）。
     if (next == audioCacheBudgetMb) {
       notifyListeners();
-      unawaited(_saveFlags());
+      _queueDirtyPrefs(<String, Object?>{_kCacheBudgetMb: next});
       return;
     }
     audioCacheBudgetMb = next;
     _cacheBudgetModifiedByUser = true;
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kCacheBudgetMb: next});
     unawaited(AudioCache.trim());
   }
 
@@ -1740,7 +1843,7 @@ class AppState extends ChangeNotifier {
     wifiOnlyPreload = v;
     _wifiOnlyPreloadModifiedByUser = true;
     notifyListeners();
-    unawaited(_saveFlags());
+    _queueDirtyPrefs(<String, Object?>{_kWifiOnlyPreload: v});
   }
 
   /// 把所有歌词时间轴校正清零（全局 + 逐曲）。
@@ -1754,7 +1857,10 @@ class AppState extends ChangeNotifier {
     _lyricOffsetByRidModified = true;
     _syncActiveLyrics();
     notifyListeners();
-    unawaited(savePreferences());
+    _queueDirtyPrefs(<String, Object?>{
+      _kLyricOffset: lyricOffsetMs,
+      _kLyricOffsetByRid: jsonEncode(_lyricOffsetByRid),
+    });
   }
 
   /// 把「播放与歌词 / 网络与缓存」两组设置恢复出厂值。
@@ -1913,6 +2019,7 @@ class AppState extends ChangeNotifier {
   /// [SettingsBackup.contentPrefixes]），不清这两个标记的话，恢复完页面上还是
   /// 旧的那一份。断点不在这里处理 —— 它只影响下一次开书时的续播。
   Future<void> reloadFromPrefs() async {
+    _dirtyPrefs.clear();
     _favsModifiedByUser = false;
     _meshStaticModifiedByUser = false;
     _lyricOffsetByRidModified = false;

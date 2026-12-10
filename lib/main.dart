@@ -327,21 +327,17 @@ class _PingshuAppState extends State<PingshuApp> with WidgetsBindingObserver {
             final bool liquidAnimating = _revealController.isAnimating;
             final ThemeMode effectiveMode = _revealController
                 .effectiveThemeMode(widget.themeController.themeMode);
-            return ListenableBuilder(
-              listenable: Listenable.merge(<Listenable>[
-                kCoverSeed,
-                kCoverSeed2,
-              ]),
-              builder: (context, _) {
-                final Color? coverSeed = kCoverSeed.value;
-                // 主题来源：固定配色用 skin.preset；封面取色用当前封面种子色。
-                MeiloSkin.activePreset =
-                    (skin != null &&
-                        skin.themeSource == ThemeSource.cover &&
-                        coverSeed != null)
-                    ? coverPreset(coverSeed, seed2: kCoverSeed2.value)
-                    : (skin?.preset ?? MeiloSkin.activePreset);
-                return MaterialApp(
+            // 固定配色主题不随封面种子变化：连订阅都不挂，换歌时 MaterialApp 不重建。
+            Widget buildApp() {
+              final Color? coverSeed = kCoverSeed.value;
+              // 主题来源：固定配色用 skin.preset；封面取色用当前封面种子色。
+              MeiloSkin.activePreset =
+                  (skin != null &&
+                      skin.themeSource == ThemeSource.cover &&
+                      coverSeed != null)
+                  ? coverPreset(coverSeed, seed2: kCoverSeed2.value)
+                  : (skin?.preset ?? MeiloSkin.activePreset);
+              return MaterialApp(
                   debugShowCheckedModeBanner: false,
                   title: 'GT Listen',
                   themeMode: effectiveMode,
@@ -407,8 +403,15 @@ class _PingshuAppState extends State<PingshuApp> with WidgetsBindingObserver {
                     rules: widget.rules,
                   ),
                 );
-              },
-            );
+            }
+            final bool useCover = skin != null &&
+                skin.themeSource == ThemeSource.cover;
+            return useCover
+                ? ListenableBuilder(
+                    listenable: kCoverSeedChanges,
+                    builder: (context, _) => buildApp(),
+                  )
+                : buildApp();
           },
         ),
       ),
@@ -976,6 +979,7 @@ class _ShellState extends State<Shell>
   static const Duration _openingHudDelay = Duration(milliseconds: 250);
 
   bool _hasPlayedOnce = false; // 播放条一旦出现过就常驻（换集时 position 会归零，不能再用它判断）
+  bool _savedOnBackground = false; // 一次退后台只强存一次（inactive→hidden→paused→detached）
 
   CoverPalette _pal = CoverPalette.fallback;
   int _palGen = 0;
@@ -1007,8 +1011,7 @@ class _ShellState extends State<Shell>
     _navHide.addStatusListener(_onNavHideStatus);
     // 封面主色与第二色相变化都要让主壳重建：底栏留白 / 各 Tab 的纸面是在 Shell
     // 里画的，只靠 MaterialApp.builder 重建会漏掉它们，看起来就是“换歌背景不变”。
-    kCoverSeed.addListener(_onCoverSeedChange);
-    kCoverSeed2.addListener(_onCoverSeedChange);
+    kCoverSeedChanges.addListener(_onCoverSeedChange);
     _boot();
   }
 
@@ -1029,10 +1032,12 @@ class _ShellState extends State<Shell>
         // 有进度才写：冷启动还没开书时 bookId 为空，写一次就会把磁盘上真正
         // 的断点覆盖成「空书 + 0 秒」（savePlayback 内部也拦这道，这里先挡，
         // 省掉一次无意义的异步排队）。
-        if (_state.bookId.isNotEmpty) {
+        if (!_savedOnBackground && _state.bookId.isNotEmpty) {
+          _savedOnBackground = true;
           unawaited(_state.savePlayback(force: true));
         }
       case AppLifecycleState.resumed:
+        _savedOnBackground = false;
         // 后台因网络 / 装载失败停在错误态时安全自愈；_player 是本 State 自己
         // 持有的 late final，进入 resumed 时必然已装配完成，无 late 风险。
         unawaited(_player.onAppResumed());
@@ -1040,7 +1045,11 @@ class _ShellState extends State<Shell>
   }
 
   void _onCoverSeedChange() {
-    if (mounted) setState(() {});
+    final skin = _skinListened;
+    if (!mounted || skin == null || skin.themeSource != ThemeSource.cover) {
+      return;
+    }
+    setState(() {});
   }
 
   /// 皮肤变了（配色 / 字间距 / 玻璃 / 主题来源 / 封面取色档）都会走到这里，
@@ -1481,19 +1490,21 @@ class _ShellState extends State<Shell>
     final memo = CoverSampler.peekMemo(url);
     final preset = cached ?? memo;
     if (preset != null) {
-      setState(() => _pal = preset);
+      if (_pal != preset) setState(() => _pal = preset);
       // 先写第二色相再写主色：命中缓存时直接双色到位，不先闪回单色或旧色。
-      kCoverSeed2.value = preset.accent2 ?? preset.accent3;
-      kCoverSeed.value = preset.accent;
+      setCoverSeeds(
+        preset.accent,
+        secondary: preset.accent2 ?? preset.accent3,
+      );
     } else if (url.isEmpty) {
       // 真没有封面：兜底朱红是唯一诚实的答案，同时清掉上一曲的第二色相。
-      setState(() => _pal = CoverPalette.fallback);
-      kCoverSeed2.value = null;
-      kCoverSeed.value = _pal.accent;
+      final fallback = CoverPalette.fallback;
+      if (_pal != fallback) setState(() => _pal = fallback);
+      setCoverSeeds(_pal.accent, secondary: null);
     } else {
       // 有封面、但颜色还没算出来：**保持上一曲的 _pal 与 seed2**，不要先闪成
       // 单色或兜底朱红。收藏键 / 背景读同一份种子，颜色只会平滑晚到，不会先错一帧。
-      kCoverSeed.value = _pal.accent;
+      setCoverSeeds(_pal.accent, updateSecondary: false);
     }
 
     _palUrl = url;
@@ -1517,22 +1528,25 @@ class _ShellState extends State<Shell>
     if (presetPalette != null) {
       _syncCoverSeedFromImage(url, seedGen, samplerPalette: presetPalette);
     }
-    CoverSampler.fromUrl(url).then((p) {
-      if (p != null &&
-          presetPalette == null &&
-          seedGen == _seedGen &&
-          mounted) {
-        _syncCoverSeedFromImage(url, seedGen, samplerPalette: p);
-      }
-      if (p == null || gen != _palGen || !mounted) return;
-      setState(() => _pal = p);
-      // 先更新响应式第二色相（真实第二族色；没有则 null），再按需补主种子，
-      // 保证双色渐变立刻通知重建，不会落后一首歌。
-      kCoverSeed2.value = p.accent2 ?? p.accent3;
-      if (_coverSeedUrl != url) {
-        kCoverSeed.value = p.accent;
-      }
-    });
+    // memo 已在上面同步命中：CoverSampler 内部也有记忆，不必再排一次同一张图。
+    if (memo == null) {
+      CoverSampler.fromUrl(url).then((p) {
+        if (p != null &&
+            presetPalette == null &&
+            seedGen == _seedGen &&
+            mounted) {
+          _syncCoverSeedFromImage(url, seedGen, samplerPalette: p);
+        }
+        if (p == null || gen != _palGen || !mounted) return;
+        if (_pal != p) setState(() => _pal = p);
+        // 先更新响应式第二色相（真实第二族色；没有则 null），再按需补主种子，
+        // 保证双色渐变立刻通知重建，不会落后一首歌。
+        setCoverSeeds(
+          _coverSeedUrl == url ? kCoverSeed.value ?? p.accent : p.accent,
+          secondary: p.accent2 ?? p.accent3,
+        );
+      });
+    }
   }
 
   /// 冷启动后库里没有这本书时，按历史里存下的「哪一家 + 源站 id」现场取回集表。
@@ -1586,10 +1600,12 @@ class _ShellState extends State<Shell>
     if (rb.sourceId == RemoteBook.t78) {
       throw const RemoteCatalogException('该听书源已下线，请改用其他听书源');
     }
-    final kuwo = KuwoCatalog(HttpClient());
-    final echo = RemoteCatalog(HttpClient());
-    final qtfm = QtfmCatalog(HttpClient());
-    final bili = BiliCatalog(HttpClient());
+    // 只按这本书的来源惰性建一个目录 + 一个 HttpClient：历史/收藏里大量
+    // netease/qq/kugou 等歌曲根本不走网络目录，没必要为它们各建 4 个 client。
+    KuwoCatalog? kuwo;
+    RemoteCatalog? echo;
+    QtfmCatalog? qtfm;
+    BiliCatalog? bili;
     // 自建库要按设置里那份配置现拼签名地址，所以单独一支，晚建晚关。
     SubsonicClient? sub;
     try {
@@ -1601,10 +1617,10 @@ class _ShellState extends State<Shell>
         return await sub.album(rb.id);
       }
       return switch (rb.sourceId) {
-        RemoteBook.kuwo => await kuwo.loadBook(rb),
-        RemoteBook.kuwoTs => await kuwo.loadTingshuBook(rb),
-        RemoteBook.qtfm => await qtfm.loadBook(rb),
-        RemoteBook.bili => await bili.loadBook(rb),
+        RemoteBook.kuwo => await (kuwo ??= KuwoCatalog(HttpClient())).loadBook(rb),
+        RemoteBook.kuwoTs => await (kuwo ??= KuwoCatalog(HttpClient())).loadTingshuBook(rb),
+        RemoteBook.qtfm => await (qtfm ??= QtfmCatalog(HttpClient())).loadBook(rb),
+        RemoteBook.bili => await (bili ??= BiliCatalog(HttpClient())).loadBook(rb),
         // 歌曲的单集表是本地拼的（一首歌一条音轨），不打网络；直链等到真
         // 开播那一刻才去换。
         // 酷我音乐（localId 前缀 u）也走这条：它的 rid 就是数字歌曲 id，
@@ -1614,16 +1630,16 @@ class _ShellState extends State<Shell>
         RemoteBook.kugou ||
         RemoteBook.kuwoMusic ||
         RemoteBook.migu => musicBookOfRemote(rb),
-        _ => await echo.loadBook(rb),
+        _ => await (echo ??= RemoteCatalog(HttpClient())).loadBook(rb),
       };
     } catch (e) {
       debugPrint('重新取表失败（${rb.sourceId}:${rb.id}）：$e');
       return null;
     } finally {
-      kuwo.dispose();
-      echo.dispose();
-      qtfm.dispose();
-      bili.dispose();
+      kuwo?.dispose();
+      echo?.dispose();
+      qtfm?.dispose();
+      bili?.dispose();
       sub?.dispose();
     }
   }
@@ -2944,8 +2960,7 @@ class _ShellState extends State<Shell>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _state.structuralChanges.removeListener(_onState);
-    kCoverSeed.removeListener(_onCoverSeedChange);
-    kCoverSeed2.removeListener(_onCoverSeedChange);
+    kCoverSeedChanges.removeListener(_onCoverSeedChange);
     _skinListened?.removeListener(_onSkinChanged);
     _skinListened = null;
     _playEnter.removeListener(_syncSheetAnimating);

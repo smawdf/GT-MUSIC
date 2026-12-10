@@ -356,24 +356,23 @@ class MainActivity : AudioServiceActivity() {
                     val coverPath = call.argument<String>("coverPath") ?: ""
                     val hasTrack = call.argument<Boolean>("hasTrack") ?: false
                     try {
-                        backgroundExecutor.execute {
-                            try {
-                                MusicAppWidgetProvider.updateAll(
-                                    applicationContext,
-                                    title,
-                                    artist,
-                                    playing,
-                                    accentColor,
-                                    coverPath,
-                                    hasTrack,
-                                )
-                                runOnUiThread { result.success(true) }
-                            } catch (e: Exception) {
+                        // 与 onUpdate 共用 MusicAppWidgetProvider 内部那条串行线程，
+                        // 消除两个 executor 并发刷新同一批 widget 的竞态。
+                        MusicAppWidgetProvider.enqueueUpdate(
+                            applicationContext,
+                            title,
+                            artist,
+                            playing,
+                            accentColor,
+                            coverPath,
+                            hasTrack,
+                            onSuccess = { runOnUiThread { result.success(true) } },
+                            onError = { e ->
                                 runOnUiThread {
                                     result.error("widget_update_failed", e.message, null)
                                 }
-                            }
-                        }
+                            },
+                        )
                     } catch (e: Exception) {
                         // 线程池已 shutdown（Activity 正在销毁）：如实回报失败。
                         result.error("widget_update_failed", e.message, null)
@@ -461,15 +460,20 @@ class MainActivity : AudioServiceActivity() {
                         // diagnose 内部会跨进程 contentResolver.call + getRunningServices(200)，
                         // 放主线程会直接卡住切歌动画；结果回主线程再交给 MethodChannel。
                         val playing = call.argument<Boolean>("playing") ?: false
-                        backgroundExecutor.execute {
-                            try {
-                                val diagnosis = MiuiIsland.diagnose(applicationContext, playing)
-                                runOnUiThread { result.success(diagnosis) }
-                            } catch (e: Throwable) {
-                                runOnUiThread {
-                                    result.error("DIAGNOSE_FAILED", e.message, null)
+                        try {
+                            backgroundExecutor.execute {
+                                try {
+                                    val diagnosis = MiuiIsland.diagnose(applicationContext, playing)
+                                    runOnUiThread { result.success(diagnosis) }
+                                } catch (e: Throwable) {
+                                    runOnUiThread {
+                                        result.error("DIAGNOSE_FAILED", e.message, null)
+                                    }
                                 }
                             }
+                        } catch (e: Exception) {
+                            // onDestroy 里线程池已 shutdown：如实回报失败，别让通道抛异常。
+                            result.error("DIAGNOSE_FAILED", e.message, null)
                         }
                     }
                     "openNotificationSettings" -> {
@@ -672,10 +676,37 @@ class MainActivity : AudioServiceActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "shareImage" -> {
+                        // 参数在主线程读出来（MethodCall 不跨线程）；磁盘/MediaStore
+                        // 写入放后台线程，拿到 Uri 后回主线程起 chooser 并回报结果。
                         val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
                         val title = call.argument<String>("title") ?: "gt_music"
                         val text = call.argument<String>("text") ?: ""
-                        result.success(shareImage(bytes, title, text))
+                        try {
+                            backgroundExecutor.execute {
+                                val uri = writePngToMediaStore(bytes)
+                                runOnUiThread {
+                                    if (uri == null) {
+                                        result.success(false)
+                                    } else {
+                                        try {
+                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "image/png"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                putExtra(Intent.EXTRA_TEXT, text)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            startActivity(Intent.createChooser(sendIntent, title))
+                                            result.success(true)
+                                        } catch (e: Exception) {
+                                            result.success(false)
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            // 线程池已 shutdown（Activity 正在销毁）：如实回报失败。
+                            result.success(false)
+                        }
                     }
                     else -> result.notImplemented()
                 }
@@ -773,10 +804,11 @@ class MainActivity : AudioServiceActivity() {
         false
     }
 
-    /// 把 PNG 字节存进相册并唤起系统分享面板。任何一步失败都返回 false。
-    private fun shareImage(bytes: ByteArray, title: String, text: String): Boolean = try {
-        if (bytes.isEmpty()) return false
-        val uri: AndroidUri
+    /// 把 PNG 字节写进 MediaStore.Pictures/GTListen（Q+）或 cacheDir +
+    /// FileProvider（<Q），返回可供 ACTION_SEND 的 content:// Uri；任何一步失败
+    /// 都返回 null。纯磁盘/MediaStore 操作，运行在 backgroundExecutor 上。
+    private fun writePngToMediaStore(bytes: ByteArray): AndroidUri? = try {
+        if (bytes.isEmpty()) return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = android.content.ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, "GTListen_${System.currentTimeMillis()}.png")
@@ -786,36 +818,28 @@ class MainActivity : AudioServiceActivity() {
             }
             val resolver = contentResolver
             val inserted = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: return false
+                ?: return null
             try {
-                resolver.openOutputStream(inserted)?.use { it.write(bytes) } ?: return false
+                resolver.openOutputStream(inserted)?.use { it.write(bytes) } ?: return null
                 values.clear()
                 values.put(MediaStore.Images.Media.IS_PENDING, 0)
                 resolver.update(inserted, values, null, null)
             } catch (e: Exception) {
                 resolver.delete(inserted, null, null)
-                return false
+                return null
             }
-            uri = inserted
+            inserted
         } else {
             // 老设备：回落到应用私有缓存目录 + FileProvider（这里简单写 filesDir，
-            // 若未配置 FileProvider 则分享会失败并返回 false，Dart 侧照常回落）。
+            // 若未配置 FileProvider 则分享会失败并返回 null，Dart 侧照常回落）。
             val file = java.io.File(cacheDir, "GTListen_${System.currentTimeMillis()}.png")
             file.writeBytes(bytes)
-            uri = androidx.core.content.FileProvider.getUriForFile(
+            androidx.core.content.FileProvider.getUriForFile(
                 this, "$packageName.fileprovider", file
             )
         }
-        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "image/png"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, text)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        startActivity(Intent.createChooser(sendIntent, title))
-        true
     } catch (e: Exception) {
-        false
+        null
     }
 
     /// 切换 audio session：session id 变了就释放旧效果器，避免旧 session 上的
@@ -874,12 +898,19 @@ class MainActivity : AudioServiceActivity() {
     /// 具体响度归一化在 Dart 侧乘到播放器音量上。
     private fun applySoundCheck(sessionId: Int, enabled: Boolean): Boolean = try {
         if (!ensureFxSession(sessionId)) false else {
-            val le = loudnessEnhancer
-                ?: LoudnessEnhancer(sessionId).also { loudnessEnhancer = it }
-            // 0 = 不做额外放大；关闭时禁用效果器。Dart 侧已按响度乘好音量。
-            le.setTargetGain(0)
-            le.enabled = enabled
-            true
+            if (!enabled) {
+                // 跟 applyEq 的 off 分支一致：只禁用已有实例，绝不为「关闭」
+                // 新建一个 LoudnessEnhancer 挂在音频 session 上空转。
+                loudnessEnhancer?.enabled = false
+                true
+            } else {
+                val le = loudnessEnhancer
+                    ?: LoudnessEnhancer(sessionId).also { loudnessEnhancer = it }
+                // 0 = 不做额外放大；Dart 侧已按响度乘好音量。
+                le.setTargetGain(0)
+                le.enabled = true
+                true
+            }
         }
     } catch (t: Throwable) {
         false

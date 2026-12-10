@@ -1,11 +1,59 @@
 import 'package:flutter/material.dart';
 
 /// 当前播放封面的种子色（全局「封面取色」主题用它）。Shell 换封面时更新。
+///
+/// 直接写仍会通知自己的监听者（现有测试/调用方依赖这一点），同时转发一次
+/// [kCoverSeedChanges]。成对更新请用 [setCoverSeeds]，它只广播一次合并通知。
 final ValueNotifier<Color?> kCoverSeed = ValueNotifier<Color?>(null);
 
 /// 当前播放封面的第二色相种子（双色渐变用）。与 [kCoverSeed] 同步订阅，
 /// 避免第二色相异步到达时全局背景漏刷。
 final ValueNotifier<Color?> kCoverSeed2 = ValueNotifier<Color?>(null);
+
+class _CoverSeedNotifier extends ChangeNotifier {
+  void notify() => notifyListeners();
+}
+
+final _CoverSeedNotifier _coverSeedChanges = _CoverSeedNotifier();
+
+void _onDirectCoverSeedChange() {
+  if (!_batchingCoverSeeds) _coverSeedChanges.notify();
+}
+
+/// 合并后的封面种子变化信号。成对更新时最多通知一次；固定配色主题不订阅它。
+Listenable get kCoverSeedChanges {
+  // 首次访问时才挂转发：Dart 顶层惰性初始化保证 notifier 与回调都已就位。
+  _seedForwardingSetup ??= () {
+    kCoverSeed.addListener(_onDirectCoverSeedChange);
+    kCoverSeed2.addListener(_onDirectCoverSeedChange);
+    return true;
+  }();
+  return _coverSeedChanges;
+}
+
+bool? _seedForwardingSetup;
+
+bool _batchingCoverSeeds = false;
+
+/// 原子更新两个封面种子：任一值真的变化才广播，且整个批次只广播一次。
+void setCoverSeeds(
+  Color? primary, {
+  Color? secondary,
+  bool updateSecondary = true,
+}) {
+  final bool primaryChanged = kCoverSeed.value != primary;
+  final bool secondaryChanged =
+      updateSecondary && kCoverSeed2.value != secondary;
+  if (!primaryChanged && !secondaryChanged) return;
+  _batchingCoverSeeds = true;
+  try {
+    if (secondaryChanged) kCoverSeed2.value = secondary;
+    if (primaryChanged) kCoverSeed.value = primary;
+  } finally {
+    _batchingCoverSeeds = false;
+  }
+  _coverSeedChanges.notify();
+}
 
 /// 一套全局配色主题：只存「种子色 + 名字」，具体面颜色由
 /// [MeiloSkin.surfacesOf] 按种子色的色相现算（低彩度、按亮度分深浅）。

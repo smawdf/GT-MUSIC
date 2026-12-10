@@ -100,30 +100,45 @@ class _SearchViewState extends State<SearchView> {
   String _keyword = '';
   int _categoryIndex = 0;
 
-  /// 在线书目（回声 /api/search/ecms + 酷我 search.kuwo.cn）。本地库只有内建
-  /// 那十几本，只搜本地等于「库里有什么就只能搜到什么」，所以关键词一落就
-  /// 同时问两个源站 —— 两个源的书目互不覆盖，缺一个就等于缺一半。
-  final RemoteCatalog _remote = RemoteCatalog(HttpClient());
-  final KuwoCatalog _kuwo = KuwoCatalog(HttpClient());
-  final QtfmCatalog _qtfm = QtfmCatalog(HttpClient());
-  final BiliCatalog _bili = BiliCatalog(HttpClient());
-
-  /// 听歌那一路：网易云搜歌（搜索接口匿名可打，换直链是播放时的事）。
-  ///
-  /// 它和听书几路共用同一个列表组件，但结果单独成段 —— 搜「周杰伦」时用户想
-  /// 要的是歌，搜「单田芳」时想要的是书，混在一列里两边都读不清。
-  final NeteaseCatalog _netease = NeteaseCatalog(NeteaseClient());
-
   /// 五路并行取数 + 去重 + 排序（与音乐搜索页的「听书」结果面共用同一份实现）。
+  /// 注入服务时完全不碰下面五路客户端：它们既不该被创建，也不该由本页关闭。
   late final BookSearchService _books =
-      widget.searchService ??
-      BookSearchService(
-        remote: _remote,
-        kuwo: _kuwo,
-        qtfm: _qtfm,
-        bili: _bili,
-        netease: _netease,
-      );
+      widget.searchService ?? _createOwnedSearchService();
+
+  BookSearchService _createOwnedSearchService() {
+    final remote = RemoteCatalog(HttpClient());
+    final kuwo = KuwoCatalog(HttpClient());
+    final qtfm = QtfmCatalog(HttpClient());
+    final bili = BiliCatalog(HttpClient());
+    final netease = NeteaseCatalog(NeteaseClient());
+    _ownedRemote = remote;
+    _ownedKuwo = kuwo;
+    _ownedQtfm = qtfm;
+    _ownedBili = bili;
+    _ownedNetease = netease;
+    return BookSearchService(
+      remote: remote,
+      kuwo: kuwo,
+      qtfm: qtfm,
+      bili: bili,
+      netease: netease,
+    );
+  }
+
+  /// 只有本页自己建的客户端才记在这里（注入 service 时全是 null）。
+  RemoteCatalog? _ownedRemote;
+  KuwoCatalog? _ownedKuwo;
+  QtfmCatalog? _ownedQtfm;
+  BiliCatalog? _ownedBili;
+  NeteaseCatalog? _ownedNetease;
+
+  /// 点开在线书目时仍需要各源自己的 loadBook；拿本页拥有的那份，拿不到就
+  /// 复用注入 service 暴露的那一份，不再为此新建 HttpClient。
+  RemoteCatalog get _remote => _ownedRemote ?? _books.remote;
+  KuwoCatalog get _kuwo => _ownedKuwo ?? _books.kuwo;
+  QtfmCatalog get _qtfm => _ownedQtfm ?? _books.qtfm;
+  BiliCatalog get _bili => _ownedBili ?? _books.bili;
+  NeteaseCatalog get _netease => _ownedNetease ?? _books.netease;
   List<RemoteBook> _songHits = const [];
   List<RemoteBook> _remoteHits = const [];
   bool _remoteLoading = false;
@@ -264,11 +279,10 @@ class _SearchViewState extends State<SearchView> {
   @override
   void dispose() {
     _remoteDebounce?.cancel();
-    _remote.dispose();
-    _kuwo.dispose();
-    _qtfm.dispose();
-    _bili.dispose();
-    _netease.dispose();
+    if (widget.searchService == null) {
+      // 只有本页创建的 service 才归本页关；注入的 service 由持有者负责。
+      _books.dispose();
+    }
     _controller.dispose();
     _focusNode.dispose();
     _collapse.removeListener(_mirrorProgress);

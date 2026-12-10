@@ -2186,7 +2186,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
     // 与 _songRow / _topResultRow 同一口径：这一行的「正在播放」指示灯要跟着
     // 播放状态变，套一层 ListenableBuilder 才能就地刷新，不用整页 setState。
     return ListenableBuilder(
-      listenable: widget.state,
+      listenable: widget.state.structuralChanges,
       builder: (context, _) => _biliRowContent(book, dark, tracking),
     );
   }
@@ -2280,7 +2280,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
   Widget _topResultRow(MusicSearchRow row, bool dark, double tracking) {
     // 正在播放的曲目切换 / 暂停时，这一行的均衡器条要跟着活起来。
     return ListenableBuilder(
-      listenable: widget.state,
+      listenable: widget.state.structuralChanges,
       builder: (context, _) => _topResultRowContent(row, dark, tracking),
     );
   }
@@ -2438,7 +2438,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
   Widget _songRow(MusicSearchRow row, bool dark, double tracking) {
     // 当前曲目 / 播放状态一变，这一行的均衡器条要立刻跟着动。
     return ListenableBuilder(
-      listenable: widget.state,
+      listenable: widget.state.structuralChanges,
       builder: (context, _) => _songRowContent(row, dark, tracking),
     );
   }

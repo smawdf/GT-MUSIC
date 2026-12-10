@@ -73,7 +73,7 @@ class _LyricSettingsSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final ink = MeiloSkin.text(dark);
     return AnimatedBuilder(
-      animation: state,
+      animation: state.structuralChanges,
       builder: (context, _) => Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,

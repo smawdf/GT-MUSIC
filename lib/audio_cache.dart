@@ -148,11 +148,13 @@ class AudioCache {
   static Future<void> markDone(File file) async {
     try {
       if (!await file.exists()) return;
-      if (await file.length() < minBytes) return;
+      // 只读一次文件大小：同一集写入完成后不会变，却能省一次系统调用。
+      final len = await file.length();
+      if (len < minBytes) return;
       final marker = await _markerFor(file);
       await marker.writeAsString('ok', flush: true);
       if (_cachedTotalBytes != null) {
-        _cachedTotalBytes = _cachedTotalBytes! + await file.length();
+        _cachedTotalBytes = _cachedTotalBytes! + len;
       }
     } catch (_) {
       // 标记写不进去只是下次多走一次网络，不该冒到播放链路上。
@@ -307,7 +309,12 @@ class AudioCache {
         await drop(entry.file);
         total -= entry.size;
       }
+      // drop() 会让扫描缓存失效（新增/删除文件后必须重扫）；但这次全量扫描
+      // 的结果仍然有效，淘汰完之后要把预算快照和 30 秒节流窗口一起恢复，
+      // 否则紧接着的每次写入都会再触发一次全目录 list + stat。
       _cachedTotalBytes = total;
+      _trimmedBudget = limit;
+      _lastTrimAt = DateTime.now();
     } catch (_) {
       // 清理失败只是占点空间，不影响播放。
     }

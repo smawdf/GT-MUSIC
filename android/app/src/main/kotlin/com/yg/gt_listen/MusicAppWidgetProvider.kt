@@ -93,6 +93,36 @@ class MusicAppWidgetProvider : AppWidgetProvider() {
             Thread(r, "gt-widget-update").apply { isDaemon = true }
         }
 
+        // 最近一次圆角封面的缓存，key = (封面路径, 文件最后修改时间, 圆角半径px)。
+        // 所有写入都发生在 updateExecutor 这一条串行线程上，无需加锁；
+        // 同一封面文件在播放/暂停或主题色变化时可直接复用，避免重复 i/o 解码。
+        private var cachedCoverKey: Triple<String, Long, Float>? = null
+        private var cachedCoverBitmap: Bitmap? = null
+
+        /// 把一次 widget 全量刷新投递到与 onUpdate 共用的串行线程上，消除
+        /// MainActivity 与 onUpdate 两条 executor 并发刷新同一批 widget 的竞态。
+        /// 回调在 widget 更新线程上触发，调用方负责切回主线程再回 MethodChannel。
+        fun enqueueUpdate(
+            context: Context,
+            title: String,
+            artist: String,
+            playing: Boolean,
+            accentColor: Int,
+            coverPath: String,
+            hasTrack: Boolean,
+            onSuccess: (() -> Unit)? = null,
+            onError: ((Exception) -> Unit)? = null,
+        ) {
+            updateExecutor.execute {
+                try {
+                    updateAll(context, title, artist, playing, accentColor, coverPath, hasTrack)
+                    onSuccess?.invoke()
+                } catch (e: Exception) {
+                    onError?.invoke(e)
+                }
+            }
+        }
+
         private fun prefs(context: Context) =
             context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -119,8 +149,13 @@ class MusicAppWidgetProvider : AppWidgetProvider() {
                 val ids = manager.getAppWidgetIds(
                     ComponentName(appContext, MusicAppWidgetProvider::class.java)
                 )
+                if (ids.isEmpty()) return // 没有 widget：别白解码一次封面。
+                // 封面解码 + 圆角只做一次，所有 widget 共享同一份 RemoteViews。
+                val coverBitmap = loadRoundedCover(appContext, coverPath)
+                val views = buildViews(
+                    appContext, title, artist, playing, accentColor, coverBitmap, hasTrack
+                )
                 for (id in ids) {
-                    val views = buildViews(appContext, title, artist, playing, accentColor, coverPath, hasTrack)
                     manager.updateAppWidget(id, views)
                 }
             } catch (e: Exception) {
@@ -152,6 +187,30 @@ class MusicAppWidgetProvider : AppWidgetProvider() {
             return out
         }
 
+        /// 解码并按 [radiusPx] 圆角封面；命中缓存时直接复用上次那份圆角位图。
+        /// 只在 updateExecutor 上调用，缓存读写无需同步。raw bitmap 在圆角后
+        /// 立即回收，避免中间的大位图滞留在 native 内存里。
+        private fun loadRoundedCover(context: Context, path: String): Bitmap? {
+            val radiusPx = 10f * context.resources.displayMetrics.density
+            val lastModified = if (path.isEmpty()) 0L else try {
+                File(path).lastModified()
+            } catch (e: Exception) {
+                0L
+            }
+            val key = Triple(path, lastModified, radiusPx)
+            if (cachedCoverKey == key) return cachedCoverBitmap
+            val raw = decodeCover(path)
+            val rounded = if (raw != null) roundCorners(raw, radiusPx) else null
+            if (raw != null && rounded !== raw) {
+                try { raw.recycle() } catch (e: Exception) {}
+            }
+            // 先换新值再让旧缓存引用自然释放：绝不 recycle 可能还在被上一次
+            // updateAppWidget 的 RemoteViews parcel 引用的 bitmap。
+            cachedCoverKey = key
+            cachedCoverBitmap = rounded
+            return rounded
+        }
+
         private fun decodeCover(path: String): Bitmap? {
             if (path.isEmpty()) return null
             return try {
@@ -180,7 +239,7 @@ class MusicAppWidgetProvider : AppWidgetProvider() {
             artist: String,
             playing: Boolean,
             accent: Int,
-            coverPath: String,
+            coverBitmap: Bitmap?,
             hasTrack: Boolean,
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_music_player)
@@ -191,11 +250,8 @@ class MusicAppWidgetProvider : AppWidgetProvider() {
                 R.id.widget_button_play,
                 if (playing) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
             )
-            val bitmap = decodeCover(coverPath)
-            if (bitmap != null) {
-                // 10dp → px：RoundCorners 让封面跟 Apple Music 一样是柔角。
-                val radiusPx = 10f * context.resources.displayMetrics.density
-                views.setImageViewBitmap(R.id.widget_cover, roundCorners(bitmap, radiusPx))
+            if (coverBitmap != null) {
+                views.setImageViewBitmap(R.id.widget_cover, coverBitmap)
             } else {
                 views.setImageViewResource(R.id.widget_cover, R.drawable.ic_widget_note)
             }
