@@ -6,15 +6,16 @@
 library;
 
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' show ImageFilter, lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../core/app_colors.dart';
+import '../../core/liquid_glass.dart';
 import '../../core/meilo_skin.dart';
 import '../../core/meilo_type.dart';
 import '../../core/motion.dart';
+import '../../core/skin_controller.dart';
 import '../../library_store.dart';
 import '../../music_feed.dart';
 import '../common.dart' show CoverArt;
@@ -38,6 +39,51 @@ class IosContextAction {
   final bool destructive;
 }
 
+/// 预览卡与菜单卡共用的圆角：消除外层 ClipRRect 与内层 borderRadius 错位。
+const double _kContextRadius = 16;
+
+/// 两卡共用同一组投影（菜单卡由外层 DecoratedBox 绘制，不被 ClipRRect 裁掉）。
+const List<BoxShadow> _kContextShadows = <BoxShadow>[
+  BoxShadow(
+    color: Color(0x33000000),
+    blurRadius: 28,
+    offset: Offset(0, 12),
+  ),
+];
+
+/// 当前是否走半透明磨砂（与 sheet.dart 同口径：减少动态效果 / 高对比度降级为不透明）。
+bool _contextFrosted(BuildContext context) =>
+    !Motion.reduced(context) &&
+    !(MediaQuery.maybeOf(context)?.highContrast ?? false);
+
+/// 当前表面不透明度：frosted 时按 glassTransparency 平滑插值，降级时为 1.0。
+double _contextSurfaceAlpha(BuildContext context, bool dark, bool frosted) {
+  if (!frosted) return 1.0;
+  final double t =
+      (SkinScope.maybeOf(context)?.glassTransparency ?? kGlassTransparency)
+          .clamp(0.0, 1.0)
+          .toDouble();
+  return (dark
+          ? lerpDouble(0.86, 0.68, t)
+          : lerpDouble(0.92, 0.76, t)) ??
+      1.0;
+}
+
+/// frosted 态的描边用高光柔边，非 frosted / 高对比度用 MeiloSkin.hairline。
+BoxBorder _contextBorder(BuildContext context, bool dark, bool frosted) =>
+    Border.all(
+      color: frosted
+          ? Colors.white.withValues(alpha: dark ? 0.14 : 0.58)
+          : MeiloSkin.hairline(dark),
+      width: 0.5,
+    );
+
+/// 两卡共用的底色：有 surfaceTint 时按该封面种子派生，否则走全局 elevated。
+Color _contextSurfaceColor(bool dark, Color? surfaceTint) =>
+    surfaceTint != null
+        ? MeiloSkin.elevatedForSeed(surfaceTint, dark)
+        : MeiloSkin.elevated(dark);
+
 /// 菜单里统一的悬浮预览卡：52dp 封面 + 两行文字。
 ///
 /// 曲目、歌单卡都用它，避免各页面各画一张「长得差不多」的卡面。
@@ -48,6 +94,7 @@ class IosContextPreviewCard extends StatelessWidget {
     required this.title,
     this.subtitle,
     required this.dark,
+    this.surfaceTint,
   });
 
   final String coverUrl;
@@ -55,28 +102,28 @@ class IosContextPreviewCard extends StatelessWidget {
   final String? subtitle;
   final bool dark;
 
+  /// 详情页当前封面取色；非 null 时预览卡与菜单卡用它派生抬升面底色。
+  final Color? surfaceTint;
+
   static const double coverSize = 52;
-  static const double radius = 16;
+  static const double radius = _kContextRadius;
   static const double gap = 12;
 
   @override
   Widget build(BuildContext context) {
     final tracking = iosTracking(context);
+    final bool frosted = _contextFrosted(context);
+    final double alpha = _contextSurfaceAlpha(context, dark, frosted);
+    final Color surface = _contextSurfaceColor(dark, surfaceTint);
     return Container(
       key: const ValueKey<String>('ios-context-preview'),
       width: double.infinity,
       padding: const EdgeInsets.all(gap),
       decoration: BoxDecoration(
-        color: MeiloSkin.card(dark),
+        color: surface.withValues(alpha: alpha),
         borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: MeiloSkin.hairline(dark), width: 0.5),
-        boxShadow: const <BoxShadow>[
-          BoxShadow(
-            color: Color(0x33000000),
-            blurRadius: 28,
-            offset: Offset(0, 12),
-          ),
-        ],
+        border: _contextBorder(context, dark, frosted),
+        boxShadow: _kContextShadows,
       ),
       child: Row(
         children: <Widget>[
@@ -189,6 +236,7 @@ Future<void> showIosContextMenu({
   required Widget preview,
   required List<IosContextAction> actions,
   Rect? anchorRect,
+  Color? surfaceTint,
 }) {
   // 与「下一首播放 / 加入队列」共用 Medium：长按已经完成了选中，这一下是
   // 「菜单确实起来了」的确认反馈。
@@ -229,6 +277,7 @@ Future<void> showIosContextMenu({
           screenHeight: screenHeight,
           padding: media.padding,
           media: media,
+          surfaceTint: surfaceTint,
         );
       },
     ),
@@ -309,6 +358,7 @@ class _IosContextMenuRoute extends StatefulWidget {
     required this.screenHeight,
     required this.padding,
     required this.media,
+    this.surfaceTint,
   });
 
   final Animation<double> animation;
@@ -322,6 +372,7 @@ class _IosContextMenuRoute extends StatefulWidget {
   final double screenHeight;
   final EdgeInsets padding;
   final MediaQueryData media;
+  final Color? surfaceTint;
 
   @override
   State<_IosContextMenuRoute> createState() => _IosContextMenuRouteState();
@@ -383,6 +434,7 @@ class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
         _ContextMenuCard(
           dark: widget.dark,
           actions: widget.actions,
+          surfaceTint: widget.surfaceTint,
         ),
       ],
     );
@@ -472,36 +524,37 @@ class _ContextMenuCard extends StatelessWidget {
   const _ContextMenuCard({
     required this.dark,
     required this.actions,
+    this.surfaceTint,
   });
 
   final bool dark;
   final List<IosContextAction> actions;
+  final Color? surfaceTint;
 
   @override
   Widget build(BuildContext context) {
     final tracking = iosTracking(context);
     final ink = MeiloSkin.text(dark);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+    final bool frosted = _contextFrosted(context);
+    final double alpha = _contextSurfaceAlpha(context, dark, frosted);
+    final Color surface = _contextSurfaceColor(dark, surfaceTint);
+
+    // 阴影画在外层 DecoratedBox 上（不进 ClipRRect），否则被圆角裁掉看不见。
+    // 内层 ClipRRect 只负责把菜单行的按压高亮裁进圆角。
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(_kContextRadius),
+        boxShadow: _kContextShadows,
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(_kContextRadius),
         child: Container(
           key: const ValueKey<String>('ios-context-menu'),
           width: 240,
           decoration: BoxDecoration(
-            color: MeiloSkin.card(dark).withValues(alpha: dark ? 0.78 : 0.84),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: dark ? 0.14 : 0.58),
-              width: 0.5,
-            ),
-            boxShadow: const <BoxShadow>[
-              BoxShadow(
-                color: Color(0x33000000),
-                blurRadius: 28,
-                offset: Offset(0, 12),
-              ),
-            ],
+            color: surface.withValues(alpha: alpha),
+            borderRadius: BorderRadius.circular(_kContextRadius),
+            border: _contextBorder(context, dark, frosted),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -516,7 +569,9 @@ class _ContextMenuCard extends StatelessWidget {
                     child: SizedBox(
                       height: IosKit.hairline,
                       child: ColoredBox(
-                        color: MeiloSkin.hairline(dark).withValues(alpha: 0.45),
+                        color: frosted
+                            ? MeiloSkin.hairline(dark).withValues(alpha: 0.45)
+                            : MeiloSkin.hairline(dark),
                       ),
                     ),
                   ),
@@ -550,7 +605,11 @@ class _ContextMenuRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color color = action.destructive ? AppColors.danger : ink;
+    final Color color = action.destructive ? MeiloSkin.destructive(dark) : ink;
+    // 中性按压高亮：深色叠 10% 白、浅色叠 6% 黑，不再跟主题色 / 危险红混色。
+    final Color pressHighlight = dark
+        ? Colors.white.withValues(alpha: 0.10)
+        : Colors.black.withValues(alpha: 0.06);
     return Semantics(
       button: true,
       label: action.label,
@@ -562,7 +621,7 @@ class _ContextMenuRow extends StatelessWidget {
         },
         builder: (context, pressed) => Container(
           height: 46,
-          color: pressed ? MeiloSkin.segmentTrack(dark) : const Color(0x00000000),
+          color: pressed ? pressHighlight : const Color(0x00000000),
           padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
           child: Row(
             children: <Widget>[

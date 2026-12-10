@@ -1003,11 +1003,13 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
       context: context,
       dark: true,
       anchorRect: anchorRect,
+      surfaceTint: _tint,
       preview: IosContextPreviewCard(
         dark: true,
         coverUrl: song.cover,
         title: song.name,
         subtitle: song.subtitleCompact.isEmpty ? null : song.subtitleCompact,
+        surfaceTint: _tint,
       ),
       actions: actions,
     );

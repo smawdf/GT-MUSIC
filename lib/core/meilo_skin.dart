@@ -206,6 +206,22 @@ class MeiloSkin {
     return dark ? _cacheDark! : _cacheLight!;
   }
 
+  /// 按指定封面种子色算出「抬升面」底色，与 [surfacesOf] 共用同一套 HCT 派生
+  /// 公式（包括 `chroma < 4` 的灰阶回落），但不读 [activePreset]、不写缓存。
+  /// 用于详情页弹层在全局主题之外保留当前封面的色彩身份，避免串色。
+  static Color elevatedForSeed(Color seed, bool dark) {
+    final hct = Hct.fromInt(seed.toARGB32());
+    final double tint = hct.chroma < 4
+        ? 2.5
+        : (hct.chroma * (vividCover ? 1.0 : 0.6))
+              .clamp(8.0, vividCover ? 72.0 : 40.0)
+              .toDouble();
+    final double tone = dark
+        ? (vividCover ? 24.0 : 20.5)
+        : (vividCover ? 94.2 : 96.2);
+    return Color(Hct.from(hct.hue, tint, tone).toInt());
+  }
+
   static Color page(bool dark) => _surfaces(dark).page;
 
   /// 首页与发现页的页底。

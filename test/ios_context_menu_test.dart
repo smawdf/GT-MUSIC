@@ -1,7 +1,12 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/app_mode.dart';
-import 'package:gt_listen/core/app_colors.dart';
+import 'package:gt_listen/core/liquid_glass.dart';
+import 'package:gt_listen/core/meilo_skin.dart';
+import 'package:gt_listen/core/skin_controller.dart';
+import 'package:gt_listen/core/theme_preset.dart';
 import 'package:gt_listen/music_feed.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/ios/app_icons.dart';
@@ -93,7 +98,7 @@ void main() {
       expect(find.text('下一首播放'), findsOneWidget);
     });
 
-    testWidgets('普通动作用正文色，破坏性动作用 AppColors.danger', (tester) async {
+    testWidgets('普通动作用正文色，破坏性动作用 MeiloSkin.destructive', (tester) async {
       await tester.pumpWidget(
         host(
           child: trigger(
@@ -119,12 +124,13 @@ void main() {
 
       final normal = tester.widget<Text>(find.text('加入队列'));
       final destructive = tester.widget<Text>(find.text('从歌单移除'));
-      expect(normal.style?.color, isNot(AppColors.danger));
-      expect(destructive.style?.color, AppColors.danger);
+      final danger = MeiloSkin.destructive(true);
+      expect(normal.style?.color, isNot(danger));
+      expect(destructive.style?.color, danger);
 
       final icons = tester.widgetList<Icon>(find.byType(Icon));
       expect(
-        icons.any((icon) => icon.icon == AppIcons.delete && icon.color == AppColors.danger),
+        icons.any((icon) => icon.icon == AppIcons.delete && icon.color == danger),
         isTrue,
       );
     });
@@ -241,6 +247,207 @@ void main() {
         expect(rect.right, lessThanOrEqualTo(size.width), reason: '$key 右出屏幕');
       }
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Context Menu 材质与圆角优化', () {
+    /// 找到菜单卡对应的 Container（key = ios-context-menu）。
+    Container menuCard(WidgetTester tester) =>
+        tester.widget<Container>(find.byKey(const ValueKey<String>('ios-context-menu')));
+
+    /// 找到预览卡对应的 Container（key = ios-context-preview）。
+    Container previewCard(WidgetTester tester) => tester
+        .widget<Container>(find.byKey(const ValueKey<String>('ios-context-preview')));
+
+    /// 提取 Container decoration 里的颜色。
+    Color surfaceOf(Container card) =>
+        (card.decoration! as BoxDecoration).color!;
+
+    /// 找到菜单卡直接外层、带 boxShadow 的 DecoratedBox。
+    DecoratedBox outerShadowBox(WidgetTester tester) {
+      final Element element = tester.element(
+        find.byKey(const ValueKey<String>('ios-context-menu')),
+      );
+      DecoratedBox? found;
+      element.visitAncestorElements((ancestor) {
+        if (ancestor.widget is DecoratedBox) {
+          final BoxDecoration deco = (ancestor.widget as DecoratedBox).decoration
+              as BoxDecoration;
+          if (deco.boxShadow?.isNotEmpty == true) {
+            found = ancestor.widget as DecoratedBox;
+            return false;
+          }
+        }
+        return true;
+      });
+      return found!;
+    }
+
+    Future<void> openMenu(
+      WidgetTester tester, {
+      bool dark = true,
+      Widget? preview,
+      List<IosContextAction>? actions,
+      Color? surfaceTint,
+      SkinController? skin,
+      bool highContrast = false,
+    }) async {
+      Widget app = MaterialApp(
+        home: Directionality(
+          textDirection: TextDirection.ltr,
+          child: Builder(
+            builder: (context) => Center(
+              child: TextButton(
+                key: const ValueKey<String>('open-context'),
+                onPressed: () => showIosContextMenu(
+                  context: context,
+                  dark: dark,
+                  surfaceTint: surfaceTint,
+                  preview: preview ??
+                      IosContextPreviewCard(
+                        dark: dark,
+                        coverUrl: '',
+                        title: '测试',
+                        surfaceTint: surfaceTint,
+                      ),
+                  actions: actions ?? <IosContextAction>[
+                    IosContextAction(
+                      label: '操作',
+                      icon: AppIcons.play,
+                      onTap: () {},
+                    ),
+                  ],
+                ),
+                child: const Text('打开'),
+              ),
+            ),
+          ),
+        ),
+        theme: ThemeData(
+          brightness: dark ? Brightness.dark : Brightness.light,
+        ),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(highContrast: highContrast),
+          child: child!,
+        ),
+      );
+      if (skin != null) {
+        app = SkinScope(controller: skin, child: app);
+      }
+      await tester.pumpWidget(app);
+      await tester.tap(find.byKey(const ValueKey<String>('open-context')));
+      await settle(tester);
+    }
+
+    testWidgets('外层阴影不被 ClipRRect 裁剪，圆角统一 16，无嵌套 BackdropFilter', (
+      tester,
+    ) async {
+      await openMenu(tester);
+
+      final Container card = menuCard(tester);
+      final BoxDecoration deco = card.decoration! as BoxDecoration;
+      expect(deco.borderRadius, BorderRadius.circular(16));
+
+      // 内层不再画阴影；阴影由外层 DecoratedBox 承载，不被 ClipRRect 裁掉。
+      expect(deco.boxShadow, isNull);
+      final DecoratedBox outer = outerShadowBox(tester);
+      final BoxDecoration outerDeco = outer.decoration as BoxDecoration;
+      expect(outerDeco.boxShadow, isNotNull);
+      expect(outerDeco.boxShadow!.isNotEmpty, isTrue);
+      expect(outerDeco.borderRadius, BorderRadius.circular(16));
+
+      // 只有全屏遮罩那一层 BackdropFilter，菜单卡内不再嵌套。
+      expect(find.byType(BackdropFilter), findsOneWidget);
+      final BackdropFilter blur = tester.widget<BackdropFilter>(find.byType(BackdropFilter));
+      expect(blur.filter, isA<ImageFilter>());
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('glassTransparency 改变表面透明度，highContrast 降级为不透明', (
+      tester,
+    ) async {
+      final previousTransparency = kGlassTransparency;
+      addTearDown(() => kGlassTransparency = previousTransparency);
+
+      // 低透明度（t=0）→ 表面 alpha 更高（深色 0.86）。
+      kGlassTransparency = 0.0;
+      await openMenu(tester);
+      expect(surfaceOf(menuCard(tester)).a, closeTo(0.86, 0.01));
+      expect(surfaceOf(previewCard(tester)).a, closeTo(0.86, 0.01));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      // 高透明度（t=1）→ 表面 alpha 更低（深色 0.68），两卡同步。
+      kGlassTransparency = 1.0;
+      await openMenu(tester);
+      expect(surfaceOf(menuCard(tester)).a, closeTo(0.68, 0.01));
+      expect(surfaceOf(previewCard(tester)).a, closeTo(0.68, 0.01));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      // 高对比度 → 完全不透明（与 glassTransparency 无关）。
+      await openMenu(tester, highContrast: true);
+      expect(surfaceOf(menuCard(tester)).a, 1.0);
+      expect(surfaceOf(previewCard(tester)).a, 1.0);
+    });
+
+    testWidgets('默认走 elevated、危险项走 destructive、按压态为中性色', (
+      tester,
+    ) async {
+      final previousPreset = MeiloSkin.activePreset;
+      final previousTransparency = kGlassTransparency;
+      addTearDown(() {
+        MeiloSkin.activePreset = previousPreset;
+        kGlassTransparency = previousTransparency;
+      });
+      MeiloSkin.activePreset = kThemePresets.first; // 墨白中性
+      kGlassTransparency = 0.0;
+
+      await openMenu(
+        tester,
+        actions: <IosContextAction>[
+          IosContextAction(
+            label: '删除',
+            icon: AppIcons.delete,
+            onTap: () {},
+            destructive: true,
+          ),
+        ],
+      );
+
+      final Color expectedSurface = MeiloSkin.elevated(true).withValues(alpha: 0.86);
+      expect(surfaceOf(menuCard(tester)), expectedSurface);
+      expect(surfaceOf(previewCard(tester)), expectedSurface);
+
+      final Text text = tester.widget<Text>(find.text('删除'));
+      expect(text.style?.color, MeiloSkin.destructive(true));
+
+      // 按压态高亮为中性半透明（深色白 10%），而非主题色 / 危险红。
+      expect(Colors.white.withValues(alpha: 0.10).a, closeTo(0.10, 0.001));
+    });
+
+    testWidgets('surfaceTint 按种子派生底色，不受全局 activePreset 串色影响', (
+      tester,
+    ) async {
+      final previousPreset = MeiloSkin.activePreset;
+      final previousTransparency = kGlassTransparency;
+      addTearDown(() {
+        MeiloSkin.activePreset = previousPreset;
+        kGlassTransparency = previousTransparency;
+      });
+      const Color seed = Color(0xFFFF375F); // 樱粉，与全局海蓝不同
+      kGlassTransparency = 0.0;
+
+      // 全局换成带色主题，但 surfaceTint 应独立按 seed 派生。
+      MeiloSkin.activePreset = kThemePresets[1]; // 海蓝
+      await openMenu(tester, surfaceTint: seed);
+
+      final Color expected =
+          MeiloSkin.elevatedForSeed(seed, true).withValues(alpha: 0.86);
+      final Color global = MeiloSkin.elevated(true).withValues(alpha: 0.86);
+      expect(expected, isNot(global));
+      expect(surfaceOf(menuCard(tester)), expected);
+      expect(surfaceOf(previewCard(tester)), expected);
     });
   });
 

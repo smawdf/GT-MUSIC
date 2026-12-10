@@ -1137,11 +1137,13 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
       context: context,
       dark: true,
       anchorRect: anchorRect,
+      surfaceTint: _tint,
       preview: IosContextPreviewCard(
         dark: true,
         coverUrl: song.cover.isNotEmpty ? song.cover : fallbackCover,
         title: song.name,
         subtitle: song.subtitleCompact.isEmpty ? null : song.subtitleCompact,
+        surfaceTint: _tint,
       ),
       actions: actions,
     );

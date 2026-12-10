@@ -1655,6 +1655,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
       context: context,
       dark: true,
       anchorRect: anchorRect,
+      surfaceTint: _tint,
       preview: IosContextPreviewCard(
         dark: true,
         coverUrl: cover,
@@ -1663,6 +1664,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           profile.source.label,
           if (profile.songCount > 0) '${profile.songCount} 首歌曲',
         ].join(' · '),
+        surfaceTint: _tint,
       ),
       actions: <IosContextAction>[
         IosContextAction(
@@ -2372,6 +2374,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
       context: context,
       dark: true,
       anchorRect: anchorRect,
+      surfaceTint: _tint,
       preview: IosContextPreviewCard(
         dark: true,
         coverUrl: song.cover.isNotEmpty
@@ -2381,6 +2384,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                   : widget.row.cover),
         title: song.name,
         subtitle: song.subtitleCompact.isEmpty ? null : song.subtitleCompact,
+        surfaceTint: _tint,
       ),
       actions: <IosContextAction>[
         IosContextAction(
