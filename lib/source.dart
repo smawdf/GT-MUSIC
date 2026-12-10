@@ -1129,6 +1129,17 @@ class SourceRouter {
     });
   }
 
+  /// 清掉所有链路的冷却（回前台/手动重试用），但保留 ok/fail/lastMs/权重：
+  /// 冷却说的是「这一分钟别碰」，恢复播放时应该立刻放行；学到的长期可用性
+  /// 仍然是排序依据，不能被一次 resume 抹掉。
+  void clearCooldowns() {
+    for (final st in _stats.values) {
+      st
+        ..cooldownUntil = null
+        ..cooldownReason = null;
+    }
+  }
+
   void _recordOk(SourceSpec s, int ms) {
     _stats[s.id]!
       ..ok += 1

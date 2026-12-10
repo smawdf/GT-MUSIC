@@ -1171,6 +1171,13 @@ class _ShellState extends State<Shell>
     if (!mounted) return;
     // 配色、音源脚本和开关只随结构变化同步，播放进度不需要重复复制脚本表。
     _state.structuralChanges.addListener(_onState);
+    // 监听只在下一次 notify 时才触发；冷启动必须先同步一次，否则脚本表 /
+    // 脚本优先 / 主题开关在 init 甚至用户点 Play 之前都还是旧值（空表）。
+    _onState();
+    // 预热已启用脚本的沙箱：冷启动第一次换源不必等 sandbox 冷初始化超时。
+    if (_state.lxScripts.any((s) => s.enabled)) {
+      unawaited(_lxHub.warmUpEnabled());
+    }
     await _player.init();
     if (!mounted) return;
     await _player.restoreMode();
@@ -2013,10 +2020,23 @@ class _ShellState extends State<Shell>
       _sheetFrom = null;
       return;
     }
-    _sheetFrom =
-        capsule.localToGlobal(Offset.zero, ancestor: root) & capsule.size;
+    if (capsule.size.isEmpty || root.size.isEmpty) {
+      _sheetFrom = null;
+      return;
+    }
+    final rect = capsule.localToGlobal(Offset.zero, ancestor: root) &
+        capsule.size;
+    // 胶囊被挪到屏幕外（Offstage 塌陷 / 键盘顶起）时不要拿瞎猜的矩形当
+    // 起点，否则播放页会从屏幕下方之外长出来。让过渡层干净地回落硬切。
+    if (rect.isEmpty || rect.top >= root.size.height - 1) {
+      _sheetFrom = null;
+      return;
+    }
+    _sheetFrom = rect;
     final artwork = _miniArtworkKey.currentContext?.findRenderObject();
-    if (artwork is RenderBox && artwork.hasSize) {
+    if (artwork is RenderBox &&
+        artwork.hasSize &&
+        !artwork.size.isEmpty) {
       _sheetArtworkFrom =
           artwork.localToGlobal(Offset.zero, ancestor: root) & artwork.size;
     }
@@ -2164,7 +2184,15 @@ class _ShellState extends State<Shell>
   void _onMiniDragStart(DragStartDetails d) {
     if (Motion.reduced(context)) return;
     final bookId = _resumeId;
-    if (bookId.isEmpty || _state.book(bookId) == null) return;
+    // 冷启动断点书还没被取回内存库：走续播链路先取表，别把上滑吞掉。
+    if (bookId.isNotEmpty && _state.book(bookId) == null) {
+      _resumeCurrent();
+      return;
+    }
+    if (bookId.isEmpty) return;
+    // 与 _onNowPlayingDragStart 同口径：形变途中量起点，避免 dock 还在动时
+    // 胶囊矩形半路变化。
+    if (_dockMorph.isAnimating) _dockMorph.value = _dockCompact ? 1 : 0;
     _playAnimGen++;
     _closingPlay = false;
     _draggingPlay = true;
@@ -2173,6 +2201,12 @@ class _ShellState extends State<Shell>
     _playDragLastDy = 0;
     _playEnter.stop();
     if (!_has(_Layer.nowPlaying)) {
+      _captureSheetOrigin();
+      _playEnter.value = 0;
+      setState(() => _pushEntry(_Layer.nowPlaying));
+    } else if (_topLayer != _Layer.nowPlaying) {
+      // nowPlaying 被浏览层压在下面（迷你条可见）：上滑应把它提到栈顶。
+      // 不能落进 else 只 setState —— 那会让 _playEnter 还停在 1 时乱跟手。
       _captureSheetOrigin();
       _playEnter.value = 0;
       setState(() => _pushEntry(_Layer.nowPlaying));
@@ -2236,6 +2270,29 @@ class _ShellState extends State<Shell>
     _playSettleInteractive = true;
     setState(() {});
     _animatePlaySheetTo(target: shouldOpen ? 1 : 0, velocity: vNorm, gen: gen);
+  }
+
+  /// 拖拽被系统手势/导航打断（没有 end 速度）时，按「 originated 的那一端」
+  /// 归位，而不是用 _finishPlayDrag 的投影预测 —— 后者在半路取消时会误判方向。
+  void _cancelPlayDrag() {
+    if (!_draggingPlay) return;
+    _draggingPlay = false;
+    _syncSheetAnimating();
+    final gen = ++_playAnimGen;
+    if (!_playDragStartedOpen && _playEnter.value <= 0.01) {
+      _playEnter.value = 0;
+      _closingPlay = false;
+      _playSettleInteractive = false;
+      _dropTopOf(_Layer.nowPlaying);
+      return;
+    }
+    _playSettleInteractive = true;
+    setState(() {});
+    _animatePlaySheetTo(
+      target: _playDragStartedOpen ? 1.0 : 0.0,
+      velocity: 0,
+      gen: gen,
+    );
   }
 
   /// 真正把一条记录从栈里摘掉的那一步。数据跟着记录走（payload），
@@ -3360,12 +3417,13 @@ class _ShellState extends State<Shell>
                   !_playEnter.isAnimating &&
                   _edgeSwipeProgress.value <= 0 &&
                   p >= 1.0;
-              // 收尾只用 Offstage 切换，绝不在 GlassBackdropGroup 外面套
-              // 半透明 Opacity（0 < alpha < 1）：那会压出离屏 OpacityLayer
-              // （saveLayer），子树的 BackdropFilter/GlassContainer 就采不到
-              // 底下页面，nav 与迷你条会集体失去液态玻璃。落位前一直绘制，
-              // 由播放页自身的淡入淡出接管观感。
-              return Offstage(offstage: settled, child: child!);
+              // 收尾只用 Opacity 在 0.0 / 1.0 两端切换，RenderOpacity 在
+              // 两端都短路（零 saveLayer、settled 时跳过绘制），既不会像
+              // 半透明 Opacity（0 < alpha < 1）那样压出离屏 OpacityLayer
+              // 让 BackdropFilter/GlassContainer 采不到背景，也不会像
+              // Offstage 那样把 RenderBox 尺寸压成 0 —— 那会把 _capsuleKey
+              // / _miniArtworkKey 挪到屏幕外，破坏下滑/关闭时的起点测量。
+              return Opacity(opacity: settled ? 0.0 : 1.0, child: child!);
             },
           ),
         ),
@@ -3712,7 +3770,7 @@ class _ShellState extends State<Shell>
                     onSheetDragEnd: (d) => _finishPlayDrag(
                       velocityY: d.velocity.pixelsPerSecond.dy,
                     ),
-                    onSheetDragCancel: () => _finishPlayDrag(),
+                    onSheetDragCancel: _cancelPlayDrag,
                   )
                 : PlayView(
                     state: _state,
@@ -3735,7 +3793,7 @@ class _ShellState extends State<Shell>
                     onSheetDragEnd: (d) => _finishPlayDrag(
                       velocityY: d.velocity.pixelsPerSecond.dy,
                     ),
-                    onSheetDragCancel: () => _finishPlayDrag(),
+                    onSheetDragCancel: _cancelPlayDrag,
                   ),
           ),
         );
@@ -4102,7 +4160,7 @@ class _ShellState extends State<Shell>
         onVerticalDragUpdate: _onPlayDragUpdate,
         onVerticalDragEnd: (d) =>
             _finishPlayDrag(velocityY: d.velocity.pixelsPerSecond.dy),
-        onVerticalDragCancel: () => _finishPlayDrag(),
+        onVerticalDragCancel: _cancelPlayDrag,
         // 比导航栏矮一档（50 vs 60）：同一行里它该是次级控件，不是第二根底栏。
         // 封面 32 = 50 × 0.64，与 44 条上 28 的比例同口径（0.636），上下各留 9dp；
         // 左内距由 `miniCoverInset` 按左端半圆反解（≈11.4dp），四角都在弧内。

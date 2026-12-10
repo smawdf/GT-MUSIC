@@ -1361,9 +1361,12 @@ class MiniPlayerCapsule extends StatelessWidget {
                     valueListenable: sp,
                     child: innerRow,
                     builder: (context, p, child) {
-                      if (p <= 0.001) return child!;
+                      // 恒定的 Opacity 包装：0/1 两端 RenderOpacity 短路零
+                      // saveLayer，中途也不需要切换 widget 类型 / 卸载 innerRow。
                       return Opacity(
-                        opacity: playerMiniContentAlpha(p),
+                        opacity: p <= 0.001
+                            ? 1.0
+                            : playerMiniContentAlpha(p).clamp(0.0, 1.0),
                         child: child,
                       );
                     },
@@ -1375,16 +1378,19 @@ class MiniPlayerCapsule extends StatelessWidget {
     if (sp == null) return strip;
     // 玻璃壳外绝不能套半透明 Opacity（0 < alpha < 1）：那会压出离屏
     // OpacityLayer（saveLayer），BackdropFilter/GlassContainer 采不到背景，
-    // 液态玻璃会在收起最后几帧消失。p >= 0.16 时播放页已盖住这里，直接 0
-    // 透明藏掉（零 saveLayer、零绘制，但保留布局供 artworkKey 测量）；
-    // p < 0.16 时被收缩中的卡片盖着，原样满不透明绘制，玻璃一路不断。
+    // 液态玻璃会在收起最后几帧消失。用一个恒定的 Opacity 包装，p >= 0.16
+    // 时 alpha 归零（RenderOpacity 在 0.0 短路，零 saveLayer、零绘制，但保留
+    // 布局供 artworkKey 测量），其余时候保持满不透明；无论哪一档都不切换
+    // widget 类型，_MiniStrip / GestureDetector 不会在拖拽中途被卸载掉。
     return ValueListenableBuilder<double>(
       valueListenable: sp,
       child: strip,
       builder: (context, p, child) {
         final alpha = playerMiniShellAlpha(p);
-        if (alpha <= 0.001) return Opacity(opacity: 0.0, child: child);
-        return child!;
+        return Opacity(
+          opacity: alpha <= 0.001 ? 0.0 : 1.0,
+          child: child,
+        );
       },
     );
   }

@@ -1131,20 +1131,56 @@ final class LxSourceHub {
     required Map<String, Object?> info,
     Duration? timeout,
   }) async {
+    // 长暂停/回后台后，缓存的 QuickJS 沙箱可能已经死了。记下这次调用开始时
+    // 有没有缓存：只有「复用旧沙箱」失败才允许自愈重试，新沙箱一上来就报脚本
+    // 错误时照原样抛出，绝不把真正的脚本 bug 吞掉。
+    final hadCached = _sandboxes.containsKey(script.id);
     final sandbox = await _sandboxFor(script);
-    final got = await sandbox.musicUrl(
-      source: lxSource,
-      quality: tier.id,
-      info: info,
-      timeout: timeout ?? attemptTimeout,
-    );
+    final effectiveTimeout = timeout ?? attemptTimeout;
+    late final ({String url, String type}) got;
+    try {
+      got = await sandbox.musicUrl(
+        source: lxSource,
+        quality: tier.id,
+        info: info,
+        timeout: effectiveTimeout,
+      );
+    } on LxScriptError catch (error) {
+      // 修复目标：closed 是明确失效；cached 沙箱上的 timeout 很可能是进程被
+      // 回收后残留的死上下文。只重试一次，用新沙箱重问。本版本的 LxErrorKind
+      // 没有独立的 runtime 成员；script 是「脚本自己抛错了」，必须照原样抛出，
+      // 否则会掩盖真正的脚本 bug。
+      final stale = error.kind == LxErrorKind.closed ||
+          (hadCached && error.kind == LxErrorKind.timeout);
+      if (!stale) rethrow;
+      _drop(script.id);
+      final fresh = await _sandboxFor(script);
+      got = await fresh.musicUrl(
+        source: lxSource,
+        quality: tier.id,
+        info: info,
+        timeout: effectiveTimeout,
+      );
+      _known[script.id] = fresh.capabilities;
+      return got;
+    }
     _known[script.id] = sandbox.capabilities;
     return got;
   }
 
   Future<LxSandbox> _sandboxFor(LxScript script) async {
     final cached = _sandboxes[script.id];
-    if (cached != null) return cached;
+    if (cached != null) {
+      try {
+        final box = await cached;
+        if (!box.isClosed) return box;
+      } catch (_) {}
+      // 缓存里是一只已关闭（或初始化失败）的盒子：只清掉自己看到的那一轮，
+      // 免得并发替换的新沙箱被连坐；随后新建，而不是把死盒子交回播放链路。
+      if (identical(_sandboxes[script.id], cached)) {
+        _drop(script.id);
+      }
+    }
     final task = LxSandbox.create(
       script: script,
       fetch: fetch,

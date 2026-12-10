@@ -593,9 +593,28 @@ final class SmartHit {
   final bool switchedPlatform;
   final bool switchedScript;
 
-  /// true = 直接吃到了之前「母带不符」时暂存的低档直链，没再发请求。
+  /// true = 复用了已有结果、没重新发出解析请求：既包括本轮「母带不符」时
+  /// 暂存的低档直链复用，也包括命中 12 分钟 [SmartResultCache] 的结果。
+  /// 播放器据此在复用直链 403/预览时失效缓存并做一次新鲜重试。
   final bool reusedCache;
   final int attempts;
+
+  /// 把本次结果标记为「缓存复用」，其余字段原样保留。
+  SmartHit asCacheHit() => SmartHit(
+    url: url,
+    platform: platform,
+    rid: rid,
+    requestedTier: requestedTier,
+    actualTier: actualTier,
+    script: script,
+    originPlatform: originPlatform,
+    originScriptId: originScriptId,
+    qualityDowngraded: qualityDowngraded,
+    switchedPlatform: switchedPlatform,
+    switchedScript: switchedScript,
+    reusedCache: true,
+    attempts: attempts,
+  );
 
   /// 按配置生成顶部轻提示（顺序：音质 → 换源）。
   List<String> notifications(SmartFailoverConfig config) {
@@ -826,7 +845,9 @@ final class SmartMusicResolver {
     // ① 缓存命中：0ms 秒回。
     if (enableResultCache) {
       final cached = sharedResultCache.get(_resultKey(request));
-      if (cached != null) return cached;
+      if (cached != null) {
+        return cached.reusedCache ? cached : cached.asCacheHit();
+      }
     }
 
     // ② Single-flight：相同 key 的解析已在飞行中，合并等待。

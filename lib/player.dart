@@ -232,11 +232,39 @@ class PlayerService {
   /// 本轮远程直连成功后挂起的旁路缓存任务，等起播后由 [_schedulePreload] 落盘。
   ({String bookId, Episode ep, Resolved resolved})? _pendingSidecar;
 
+  /// 当前这首远程直链的装载时刻。Kuwo/QQ/Netease 给的签名 URL 只有约
+  /// 18–20 分钟寿命；长时间暂停/后台再点播放时，旧 URL 已经失效，必须重新
+  /// resolve，而不能原样塞回 ExoPlayer 然后报「没有可用的音源」。
+  DateTime? _loadedRemoteAt;
+
+  /// 远程直链的可复用时长。刻意留在各家签名 TTL 之下，留出网络抖动余量。
+  @visibleForTesting
+  Duration remoteUrlReuseTtl = const Duration(minutes: 14);
+
+  /// 当前远程直链是否已经老到「大概率过期」。本地/缓存曲目永远不算。
+  bool get _remoteUrlLikelyExpired =>
+      _playingCachedFile == null &&
+      _loadedRemoteAt != null &&
+      !LocalTrack.isLocalRid(_currentRid) &&
+      DateTime.now().difference(_loadedRemoteAt!) >= remoteUrlReuseTtl;
+
+  /// 冷启动/状态恢复时 state 里已经有脚本，但 hub 还空着（或还没同步到当前
+  /// 那条脚本）会直接导致智能换源查不到脚本、误报「没有可用的音源」。补一次
+  /// 幂等同步；已经一致时 [LxSourceHub.setScripts] 不会重建沙箱。
+  void _syncLxHubIfNeeded() {
+    final hub = lxHub;
+    if (hub == null || state.lxScripts.isEmpty) return;
+    if (hub.scripts.isEmpty) {
+      hub.setScripts(state.lxScripts);
+    }
+  }
+
   /// 当前这首走不走智能换源：得真有已启用的 LX 脚本才算。
   ///
   /// 没有脚本时（测试 / 老设备）保持原来的 [SourceRouter] 调度不变，
   /// 既有播放行为零变化。
   bool smartEligible(String rid) {
+    _syncLxHubIfNeeded();
     final hub = lxHub;
     if (hub == null) return false;
     final platform = MusicPlatform.fromRid(rid);
@@ -269,11 +297,17 @@ class PlayerService {
     required String scriptId,
     required String scriptName,
   }) async {
+    _syncLxHubIfNeeded();
     final hub = lxHub;
     if (hub == null) {
       return const SmartLinkOutcome.failed('没有可用的脚本容器');
     }
-    final script = hub.scriptById(scriptId);
+    var script = hub.scriptById(scriptId);
+    if (script == null && state.lxScripts.any((s) => s.id == scriptId)) {
+      // hub 已经装了别的脚本、但这轮候选用的那条还没同步进来；补一次再找。
+      hub.setScripts(state.lxScripts);
+      script = hub.scriptById(scriptId);
+    }
     if (script == null || !script.enabled) {
       return SmartLinkOutcome.failed('音源《$scriptName》已停用');
     }
@@ -608,6 +642,9 @@ class PlayerService {
   /// 连续两个窗口（默认 ~18s）都不动就换源/重建，绝不无限续杯。
   int _bufferingStallTicks = 0;
 
+  /// ready 态下位置停滞的连续看门狗窗口数（后台专用，避免 Doze 抖动误判）。
+  int _readyStallTicks = 0;
+
   /// 当前真正装载在 [_player] 底层里的曲目身份（`$bookId:${ep.rid}`）。
   /// just_audio 的 `stop()` 不会清空 `audioSource`，切歌失败时底层仍留着上一首；
   /// 任何沿用旧通道起播/重播的入口必须核对这一项，绝不能在 B 的封面下把 A 播出来。
@@ -774,6 +811,11 @@ class PlayerService {
   /// 认成外部暂停，还是当成 play() 落空再补一次。
   bool _pausePending = false;
 
+  /// 起播窗口里是否真的见过 `playing=true`。只有见过之后再掉到 false 才算
+  /// 外部暂停；`_playPlayer()` 还在 await 音频焦点时冒出的那一帧 playing=false
+  /// 只是噪声，绝不能把它当成用户在通知栏按了暂停。
+  bool _sawPlayingSinceStart = false;
+
   /// 用户在通知卡片 / 线控上按过暂停，而**某一轮**装载还没结算：值是那一轮的 `_gen`。
   ///
   /// [_stSub] 在 `isLoading` 期间整体跳过（换集瞬间会来一串假状态），装载那
@@ -821,10 +863,13 @@ class PlayerService {
   }
 
   void _setError(String message) {
+    _loadedRemoteAt = null;
     _stallTimer?.cancel();
     _startFallback?.cancel();
     _pausePending = false;
+    _sawPlayingSinceStart = false;
     _bufferingStallTicks = 0;
+    _readyStallTicks = 0;
     // 当前曲目没真正装进底层：把残留的旧轨按停，绝不让下面的封面 B 播旧 A。
     if (!_hasLoadedCurrentTrack) {
       _loadedTrackKey = null;
@@ -1172,10 +1217,17 @@ class PlayerService {
       }
       return false;
     }
-    if (!_hasLoadedCurrentTrack || lastError != null) {
+    if (!_hasLoadedCurrentTrack ||
+        lastError != null ||
+        _remoteUrlLikelyExpired) {
       if (state.resumePosition == Duration.zero &&
           state.position > Duration.zero) {
         state.resumePosition = state.position;
+      }
+      if (_remoteUrlLikelyExpired) {
+        final staleRid = _currentRid;
+        smartResolver.invalidateHit(staleRid);
+        sources.invalidate(staleRid);
       }
       lastError = null;
       _shouldPlayAfterLoad = true;
@@ -1491,6 +1543,7 @@ class PlayerService {
           }
           state.markPlaying(true);
           _pausePending = false;
+          _sawPlayingSinceStart = true;
           if (_prefetchPending) _runPrefetch();
           // 通知卡片 / 耳机键也能把暂停按回去：那条链路不经过 [play]，
           // 看门狗要在这里补挂，否则「在放但通道僵死」又没人管了。
@@ -1503,8 +1556,10 @@ class PlayerService {
         } else if (_startFallback?.isActive == true) {
           // 起播那一小段 just_audio 会先吐一帧 playing=false（play() 还没落到
           // 平台层），此刻按暂停处理会把界面闪一下。挂起来，交给起播兜底那枚
-          // 定时器在 600ms 后判：平台还在放就当噪声丢掉，真停了就认账。
-          _pausePending = true;
+          // 定时器在 600ms/2500ms 后判：平台还在放就当噪声丢掉，真停了就认账。
+          // 只有先见过 playing=true 才算「真停」；起播前那一帧 playing=false
+          // （_playPlayer 还在 await AudioSession.setActive(true)）必须放过。
+          if (_sawPlayingSinceStart) _pausePending = true;
         } else if (state.playing) {
           // 通知卡片 / 线控 / 蓝牙键的暂停只停在平台层，不经过 [pause]：
           // 这里必须按「用户暂停」收尾，否则界面还亮着播放键，起播看门狗
@@ -1530,6 +1585,8 @@ class PlayerService {
             _isPreview(ep, played)) {
           _currentSourceId = null;
           _failoverFrom = badSource;
+          // 提示音链路的缓存 URL 已证伪：失效掉，换源重载必须新鲜解析。
+          smartResolver.invalidateHit(ep.rid);
           if (badSource != null) {
             sources.markAudioFailed(
               badSource,
@@ -1568,9 +1625,11 @@ class PlayerService {
     _shouldPlayAfterLoad = false;
     state.markPlaying(false);
     _pausePending = false;
+    _sawPlayingSinceStart = false;
     _externalPauseGen = null;
     _startFallback?.cancel();
     _stallTimer?.cancel();
+    _readyStallTicks = 0;
     // 交接中途被外部暂停：complete(false) 之外一定要把 isLoading 拉回来，
     // 否则播放页永远转圈。
     _cancelHandoff(
@@ -1793,6 +1852,17 @@ class PlayerService {
     _currentSourceId = null;
     isLoading = true;
     state.notifyStateChanged();
+    // 重载绝不能复用刚才卡死/报错的那条 12 分钟智能缓存或 18 分钟路由直链缓存。
+    final staleRid = currentQualityRid;
+    if (staleRid != null && staleRid.isNotEmpty) {
+      smartResolver.invalidateHit(staleRid);
+      sources.invalidate(staleRid);
+    }
+    final epRid = state.episode(state.bookId, state.epIndex)?.rid;
+    if (epRid != null && epRid.isNotEmpty && epRid != staleRid) {
+      smartResolver.invalidateHit(epRid);
+      sources.invalidate(epRid);
+    }
     debugPrint('[自愈] $reason → 换源重载，续听 $keep');
     state.logEvent('换源重载（第 $_glitchRetries 次）$reason');
     await load(autoplay: true);
@@ -1826,7 +1896,10 @@ class PlayerService {
           return;
         }
         _bufferingStallTicks++;
-        if (_bufferingStallTicks < 2) {
+        // 前台维持原来的 2 窗口（现有前台测试行为不变）；后台多容忍一个
+        // 窗口，避免 Doze/慢网把还在慢慢挪动的链路误杀。
+        final maxBufferingTicks = appInForeground.value ? 2 : 3;
+        if (_bufferingStallTicks < maxBufferingTicks) {
           _armStallWatch();
           return;
         }
@@ -1841,8 +1914,24 @@ class PlayerService {
       _bufferingStallTicks = 0;
       final moved = _player.position - _stallAnchor;
       if (moved > const Duration(milliseconds: 800)) {
+        _readyStallTicks = 0;
         _armStallWatch();
         return;
+      }
+      if (!appInForeground.value) {
+        // ready 态下后台偶发一帧停滞是 Doze 抖动，先放过一次。
+        _readyStallTicks++;
+        if (_readyStallTicks < 2) {
+          _armStallWatch();
+          return;
+        }
+        _readyStallTicks = 0;
+        // 后台优先换源重载：它保留 AudioPlayer 实例，不会像 _recoverStall
+        // 那样 dispose() 把 AudioService 前台服务一起干掉（锁也跟着释放）。
+        if (_glitchRetries < _maxGlitchRetries) {
+          unawaited(_reloadAfterGlitch('后台播放停滞'));
+          return;
+        }
       }
       unawaited(_recoverStall());
     });
@@ -1902,6 +1991,7 @@ class PlayerService {
     _stSub = null;
     _errSub = null;
     _loadedTrackKey = null;
+    _loadedRemoteAt = null;
     try {
       await _player.dispose().timeout(limit);
     } catch (_) {
@@ -1923,6 +2013,9 @@ class PlayerService {
   /// 单飞：失败也只尝试一次，后续脚本导入可按显式重试再唤醒。
   void _warmUpLxSandboxesOnce() {
     if (_lxWarmUpStarted || lxHub == null) return;
+    // 冷启动时 state/script hub 的装配顺序不保证：脚本还没同步进来就预热只会
+    // 白跑一次，之后再也不会重试。此时不要落下 _lxWarmUpStarted，等下一轮 load。
+    if (lxHub!.scripts.isEmpty) return;
     _lxWarmUpStarted = true;
     unawaited(lxHub!.warmUpEnabled());
   }
@@ -2184,6 +2277,15 @@ class PlayerService {
     // 让下面的换源重载重新解析，而不是把同一份死地址再喂回去。
     final badRid =
         currentQualityRid ?? state.episode(state.bookId, state.epIndex)?.rid;
+    // 中途断流说明这条直链（可能是 12 分钟节流缓存命中）已经失效，
+    // 立刻把智能解析缓存打掉，后面的换源重载才会真正重新解析。
+    if (badRid != null && badRid.isNotEmpty) {
+      smartResolver.invalidateHit(badRid);
+    }
+    final epRid = state.episode(state.bookId, state.epIndex)?.rid;
+    if (epRid != null && epRid.isNotEmpty && epRid != badRid) {
+      smartResolver.invalidateHit(epRid);
+    }
     final badSource = _currentSourceId;
     if (badRid != null && badSource != null) {
       sources.markAudioFailed(badSource, badRid, msg);
@@ -2238,6 +2340,15 @@ class PlayerService {
         (appInForeground.value
             ? const Duration(seconds: 12)
             : const Duration(seconds: 28));
+    // 远程在线直链的签名会过期，本地/缓存文件不算。用 URI scheme 判断而不是
+    // 调用点传参，覆盖智能换源 / router / 预取等所有远程入口。
+    final uri = switch (source) {
+      UriAudioSource() => source.uri,
+      _ => null,
+    };
+    final scheme = uri?.scheme.toLowerCase();
+    _loadedRemoteAt =
+        scheme == 'http' || scheme == 'https' ? DateTime.now() : null;
     final task = initialPosition == null
         ? _player.setAudioSource(source)
         : _player.setAudioSource(source, initialPosition: initialPosition);
@@ -2391,7 +2502,12 @@ class PlayerService {
     final g = gen ?? _gen;
     _startFallback?.cancel();
     _pausePending = false;
-    _startFallback = Timer(const Duration(milliseconds: 600), () {
+    _sawPlayingSinceStart = false;
+    // 前台 600ms 不变；后台音频焦点 / IPC 慢，给 2500ms 再判决。
+    final fallbackDelay = appInForeground.value
+        ? const Duration(milliseconds: 600)
+        : const Duration(milliseconds: 2500);
+    _startFallback = Timer(fallbackDelay, () {
       if (!_isCurrentLoad(g) ||
           !_shouldPlayAfterLoad ||
           isLoading ||
@@ -2414,6 +2530,7 @@ class PlayerService {
   }
 
   Future<void> _loadInternal(int gen, {bool autoplay = true}) async {
+    _syncLxHubIfNeeded();
     unawaited(_flushListeningStats());
     // 移动网络省流：切歌前按节流窗口重探一次网络类型，确保 qualityOf 用的是
     // 当前链路；超时绝不阻塞装载。同步 qualityOf 语义完全不变。
@@ -2446,8 +2563,11 @@ class PlayerService {
       }
     }
     _bufferingStallTicks = 0;
+    _readyStallTicks = 0;
     lastError = null;
     isLoading = true;
+    // 新一轮装载：起播窗口从头计，上一轮遗留的 playing=false 帧不账算进来。
+    _sawPlayingSinceStart = false;
     // 起播前冻住歌词时钟：autoplay 会乐观地把 state.playing 点亮好让播放按钮
     // 立刻响应，但 lyrics 必须等真实音频就绪才走。_effectivePlaying =
     // _playing && !_buffering，这里先钉 buffering，等真正起播 / 暂停 / 出错再复位。
@@ -2462,6 +2582,8 @@ class PlayerService {
     _autoNextEp = null;
     _currentSourceId = null;
     _playingCachedFile = null;
+    // 直链年龄从新一轮装载开始算；真正装进远程音源时再盖时间戳。
+    _loadedRemoteAt = null;
     AudioCache.protectFile(null);
     currentQuality = null;
     currentQualityRid = null;
@@ -2493,7 +2615,18 @@ class PlayerService {
                     : state.position));
     _loadResumeHint = savedResume;
     // 被踢掉的链路本轮不再试；两个一次性字段用完即清。
-    final triedSourceIds = <String>{?_failoverFrom};
+    //
+    // 但 `includeMusicBuiltin: false` 时，一首歌可能只有 `lx-*` 这一条链路。
+    // 此时把 _failoverFrom 也加进排除集，sources.resolve 会直接抛
+    // 「没有可用的音源」；留它一条活路，靠 forceRefresh 拿一份新鲜直链。
+    final from = _failoverFrom;
+    final hasOtherSource = from != null &&
+        sources.specs.any(
+          (s) => s.id != from && (s.accepts?.call(ep.rid) ?? true),
+        );
+    final triedSourceIds = <String>{
+      if (from != null && hasOtherSource) from,
+    };
     _failoverFrom = null;
     _failoverResume = Duration.zero;
     final notifyBook = state.book(bookId);
@@ -2660,7 +2793,24 @@ class PlayerService {
 
         bool isBad(SmartHit candidate, Duration? duration) =>
             duration == null || _isPreview(ep, duration);
-        loadedDuration = await setSource(hit);
+        try {
+          loadedDuration = await setSource(hit);
+        } on Object {
+          if (!_isCurrentLoad(gen)) return;
+          smartResolver.invalidateHit(ep.rid);
+          // 复用缓存的 URL 403/404/超时：不重试一次新鲜解析就永远拿不到
+          // 可用直链 —— 旧代码直接跳到外层 catch，缓存还留着死地址。
+          if (!hit.reusedCache) rethrow;
+          final fresh = await resolver.resolve(smartRequest);
+          if (!_isCurrentLoad(gen)) return;
+          hit = fresh;
+          try {
+            loadedDuration = await setSource(fresh);
+          } on Object {
+            smartResolver.invalidateHit(ep.rid);
+            rethrow;
+          }
+        }
         if (!_isCurrentLoad(gen)) return;
         if (isBad(hit, loadedDuration)) {
           final reused = hit.reusedCache;
@@ -3092,6 +3242,7 @@ class PlayerService {
   Future<void> play() async {
     _failedWhileIntendingPlay = false;
     _bufferingStallTicks = 0;
+    _readyStallTicks = 0;
     crossfade.cancel();
     _preparedCrossfadeSource = null;
     _crossfadePrepPending = false;
@@ -3104,11 +3255,18 @@ class PlayerService {
     _externalPauseGen = null;
     _pausedBeforeInterruption = false;
     _resumeAfterInterruption = false;
-    if (!_hasLoadedCurrentTrack || lastError != null) {
+    if (!_hasLoadedCurrentTrack ||
+        lastError != null ||
+        _remoteUrlLikelyExpired) {
       state.logEvent('点播放（重新装载）');
       if (state.resumePosition == Duration.zero &&
           state.position > Duration.zero) {
         state.resumePosition = state.position;
+      }
+      if (_remoteUrlLikelyExpired) {
+        final staleRid = _currentRid;
+        smartResolver.invalidateHit(staleRid);
+        sources.invalidate(staleRid);
       }
       await load(autoplay: true);
       return;
@@ -3172,8 +3330,10 @@ class PlayerService {
     state.markPlaying(false);
     _externalPauseGen = null;
     _bufferingStallTicks = 0;
+    _readyStallTicks = 0;
     _startFallback?.cancel();
     _pausePending = false;
+    _sawPlayingSinceStart = false;
     _stallTimer?.cancel();
     _cancelFade();
     _appliedVolume = effectiveVolume;
@@ -3213,14 +3373,24 @@ class PlayerService {
   /// 重试当前回目（清理错误、重新走音源调度与加载）。
   Future<void> retry() {
     _failedWhileIntendingPlay = false;
+    // 手动重试必须绕过上一轮留下的冷却和死缓存。
+    sources.clearCooldowns();
+    lxHub?.resetCooldowns();
+    final rid = _currentRid;
+    if (rid.isNotEmpty) {
+      smartResolver.invalidateHit(rid);
+      sources.invalidate(rid);
+    }
     return _reloadCurrent(autoplay: true, reason: '点重试');
   }
 
   /// 回前台时补一次自愈：只认「后台装载失败 + 用户本来就想放 + 现在没有主动
   /// 暂停」。用户按过暂停会把 [_failedWhileIntendingPlay] 清掉，这里绝不误播。
   Future<void> onAppResumed() async {
-    // 回前台先解冻被失败冷却的脚本，让自愈能立刻重试。
+    // 回前台先解冻被失败冷却的脚本/链路，让自愈能立刻重试；只清冷却时间窗，
+    // 已学到的权重和延迟统计保留，调度排序不会因此失忆。
     lxHub?.resetCooldowns();
+    sources.clearCooldowns();
     if (_disposed ||
         isLoading ||
         !_failedWhileIntendingPlay ||
@@ -4050,11 +4220,15 @@ class PlayerService {
         artUri: artUri,
       );
     }
+    // 用 pause() 而非 stop()：stop() 会把状态打成 ProcessingState.idle，
+    // AudioService 见 idle 就 stopSelf() 关掉前台服务并释放 WakeLock/WifiLock，
+    // 后台交叉淡入淡出交接收尾时声音会随之整个死掉。副轨由 crossfade.cancel()
+    // 负责停止，deck.stopCount >= 1 的测试断言不受影响。
     try {
-      await _player.stop();
+      await _pauseStaleTrack();
     } catch (_) {}
     if (!_isCurrentLoad(gen)) return;
-    // 进度必须在 await CoverCache / stop() 之后、cancel() 之前现取，
+    // 进度必须在 await CoverCache / 暂停旧轨之后、cancel() 之前现取，
     // 否则副轨在这段时间又走了几秒，交接后会听到「跳回去重播」。
     final handoffPosition = crossfade.preparedDeckPosition;
     _shouldPlayAfterLoad = true;

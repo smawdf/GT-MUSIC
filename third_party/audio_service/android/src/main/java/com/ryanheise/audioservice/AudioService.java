@@ -857,13 +857,21 @@ public class AudioService extends MediaBrowserServiceCompat {
     }
 
     private void enterPlayingState() {
-        ContextCompat.startForegroundService(this, new Intent(AudioService.this, AudioService.class));
+        // [GT Listen 本地补丁] 先激活 MediaSession 并拿到 WakeLock/WifiLock，
+        // 再尝试拉前台服务。Android 12+ 从后台启动 FGS 会抛
+        // ForegroundServiceStartNotAllowedException / IllegalStateException，
+        // 绝不能让它中断 setState、漏掉媒体会话激活和锁的获取。
         if (!mediaSession.isActive())
             mediaSession.setActive(true);
 
         acquireWakeLock();
         mediaSession.setSessionActivity(contentIntent);
-        internalStartForeground();
+        try {
+            ContextCompat.startForegroundService(this, new Intent(AudioService.this, AudioService.class));
+            internalStartForeground();
+        } catch (Exception e) {
+            android.util.Log.w("GTAudioService", "enterPlayingState foreground failed: " + e.getMessage());
+        }
     }
 
     private void exitPlayingState() {
