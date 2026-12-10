@@ -1,6 +1,6 @@
 /// 设置 →「账号」。
 ///
-/// 四家平台各一行：登录态、登录 / 退出。推荐内容不放这里 —— 它属于首页
+/// 三家音乐平台各一行：登录态、登录 / 退出。推荐内容不放这里 —— 它属于首页
 /// （「每日推荐」一栏），账号页只管登录与登录态。
 /// 不推 Navigator 路由，理由和设置页其它二级板块一致（单壳 + 底部玻璃簇），
 /// 所以这一页是一个纯 Column，由设置页塞进同一个 CustomScrollView —— 因此
@@ -16,7 +16,6 @@ import 'package:flutter/services.dart';
 import 'ios/app_icons.dart';
 import '../account/account_platform.dart';
 import '../account/account_store.dart';
-import '../account/bili_auth.dart';
 import '../account/kugou_qr_page.dart';
 import '../account/login_page.dart';
 import '../account/my_music.dart';
@@ -163,6 +162,8 @@ class AccountPageState extends State<AccountPage> {
   Future<void> _login(AccountPlatform p) async {
     if (_busy != null) return;
     HapticFeedback.selectionClick();
+    // 失效重登：行尾按钮 / 整行点进来都算 stale，登录前先清 WebView cookie。
+    final stale = _book.isLoggedIn(p) && _book.expiredOf(p);
     setState(() {
       _busy = p.id;
       _busyIsLogin = true;
@@ -173,12 +174,11 @@ class AccountPageState extends State<AccountPage> {
       // 与网页通道回到这里的形状一致，下面的落盘逻辑不分叉。
       final cookie = p.qrLogin
           ? await openKugouLogin(context)
-          : await openAccountLogin(context, p);
+          : await openAccountLogin(context, p, clearCookies: stale);
       if (cookie == null || !mounted) return;
       // 落盘前即递增代次：防止后台 _verifySessions 竞态把刚写入的新 cookie 错标失效。
       _bookEpoch++;
       final book = await const AccountStore().put(p, cookie);
-      if (p == AccountPlatform.bili) BiliAuth.cookie = cookie;
       // 换账号 / 重新登录：把缓存里那张「我喜欢」清掉，别让库页显示上一个
       // 账号的红心歌（缓存键里带 cookie，这里是双保险，也顺手放掉旧条目）。
       clearMyMusicCache();
@@ -216,7 +216,7 @@ class AccountPageState extends State<AccountPage> {
       HapticFeedback.mediumImpact();
       _bookEpoch++;
       final book = await const AccountStore().remove(p);
-      if (p == AccountPlatform.bili) BiliAuth.cookie = null;
+      if (!p.qrLogin) unawaited(clearAccountWebViewCookies());
       clearMyMusicCache();
       if (!mounted) return;
       setState(() {
@@ -245,7 +245,6 @@ class AccountPageState extends State<AccountPage> {
       AccountPlatform.netease => AppIcons.platformNetease,
       AccountPlatform.qq => AppIcons.platformQq,
       AccountPlatform.kugou => AppIcons.platformKugou,
-      AccountPlatform.bili => AppIcons.platformBili,
     };
 
     /// 分组小标题：与设置页同一套 16/8 内距，这里左内距归零（外层已经缩进）。
@@ -404,15 +403,6 @@ class AccountPageState extends State<AccountPage> {
           IosPlainList(
             children: <Widget>[
               for (final p in AccountPlatform.forDomain(AccountDomain.music))
-                platformRow(p),
-            ],
-          ),
-          // 「视频与有声」：B 站登录不只给听书用，视频与有声合集在同一档；
-          // 只写「听书」会让「用 B 站账号登进来听歌 / 看视频」的人以为登错地方。
-          sectionLabel('视频与有声', top: MeiloSkin.gapCard + MeiloSkin.gapTight),
-          IosPlainList(
-            children: <Widget>[
-              for (final p in AccountPlatform.forDomain(AccountDomain.book))
                 platformRow(p),
             ],
           ),

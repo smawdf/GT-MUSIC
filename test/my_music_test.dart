@@ -215,18 +215,6 @@ void main() {
       expect(r.error, isNull);
     });
 
-    test('B站这类还没接的平台给一行「还没有同步」', () async {
-      final f = fake();
-      final r = await fetchMyMusic(
-        platform: AccountPlatform.bili,
-        cookie: 'x=1',
-        get: f.getter,
-      );
-      expect(r.isLoggedIn, isFalse);
-      expect(r.error, isNotNull);
-      expect(f.calls, isEmpty);
-    });
-
     test('酷狗 cookie 缺 token/userid 时当未登录（不再报「没有同步」）', () async {
       final r = await fetchMyMusic(
         platform: AccountPlatform.kugou,

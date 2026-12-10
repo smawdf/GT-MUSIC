@@ -1,4 +1,4 @@
-/// 账号平台登记表 —— 四个能登录、能拿「当前账号推荐」的平台。
+/// 账号平台登记表 —— 三个能登录、能拿「当前账号推荐」的音乐平台。
 ///
 /// 为什么是「登录 + cookie」而不是逆向各家的登录签名：
 ///
@@ -84,21 +84,6 @@ enum AccountPlatform {
     loginHint: '用酷狗 App 扫码登录',
     webLoginBlocked: true,
     qrLogin: true,
-  ),
-
-  /// B 站（哔哩哔哩）：视频与有声合集这边用它的分 P 合集 + 大会员音轨。
-  /// 登录后 CookieManager 里会写 SESSDATA —— 带上它 playurl 才会回
-  /// Hi-Res/杜比音轨（见 bili.dart 的 pickAudioUrl(preferHiRes:)）。
-  bili(
-    id: 'bili',
-    name: '哔哩哔哩',
-    short: 'B站',
-    loginUrl: 'https://passport.bilibili.com/login',
-    loginHost: 'bilibili.com',
-    cookieKeys: <String>['SESSDATA'],
-    kind: AccountDomain.book,
-    loginHint: '扫码 / 账号密码登录',
-    desktopUa: true,
   );
 
   const AccountPlatform({

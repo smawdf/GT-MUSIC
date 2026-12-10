@@ -86,11 +86,10 @@ void main() {
   });
 
   group('其它平台', () {
-    test('QQ / 酷狗 / B站 都标成「没有核验能力」且不发请求', () async {
+    test('QQ / 酷狗都标成「没有核验能力」且不发请求', () async {
       for (final p in <AccountPlatform>[
         AccountPlatform.qq,
         AccountPlatform.kugou,
-        AccountPlatform.bili,
       ]) {
         final f = fake('{"code":200,"account":{"id":1}}');
         final r = await checkAccountSession(p, 'a=b', get: f.get);

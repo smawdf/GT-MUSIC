@@ -320,13 +320,12 @@ void main() {
       expect(AccountPlatform.kugou.isLoggedIn('token=tk_123'), isFalse);
     });
 
-    test('QQ / B站要桌面 UA，网易云要移动 UA', () {
+    test('QQ 要桌面 UA，网易云要移动 UA', () {
       // 实探：QQ 音乐的移动站整页只有「下载APP」，登录页只在桌面路由；
       // 网易云的登录页反而在移动站（y.music.163.com/m/login，移动 UA 直接
       // 出「手机号登录」）。所以 UA 不能一刀切。
       expect(AccountPlatform.qq.desktopUa, isTrue);
       expect(AccountPlatform.netease.desktopUa, isFalse);
-      expect(AccountPlatform.bili.desktopUa, isTrue);
     });
 
     test('QQ 登录走 QQ 互联授权（graph.qq.com），不再自拼 ptlogin 参数', () {

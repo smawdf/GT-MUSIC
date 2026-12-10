@@ -196,9 +196,24 @@ class AccountStore {
   /// session 重新写回磁盘（用户退了登录，重启又「已登录」）。
   static Future<void>? _tail;
 
-  /// 测试用：清掉串行队列，避免用例之间互相等待。
+  /// 原始密文 → 解码结果的缓存。raw key 一变（SharedPreferences.setMockInitialValues
+  /// 或用户重登）就自动失效，冷启动后同一份 sealed 只读一次 Keystore / 解密一次。
+  static String? _cachedRaw;
+  static AccountBook? _cachedBook;
+
+  /// 并发 load() 合并：5 个调用者同时进来只有一个真的去 _open(sealed)。
+  static String? _inflightRaw;
+  static Future<String?>? _inflightOpen;
+
+  /// 测试用：清掉串行队列与缓存，避免用例之间互相等待 / 串数据。
   @visibleForTesting
-  static void resetForTest() => _tail = null;
+  static void resetForTest() {
+    _tail = null;
+    _cachedRaw = null;
+    _cachedBook = null;
+    _inflightRaw = null;
+    _inflightOpen = null;
+  }
 
   /// 在串行队列里跑一段读-改-写。[load] 本身不排队（纯读），但负责落盘的
   /// 几个方法必须整段占有队列，直到写盘结束。
@@ -222,33 +237,80 @@ class AccountStore {
     return result;
   }
 
-  Future<AccountBook> load() async {
+  /// 内部状态：解不开密文时给 AccountBook.empty，并带 decryptFailed=true，
+  /// 让 markExpired / touch / clearExpired 不把空本子写回磁盘。
+  Future<({AccountBook book, bool decryptFailed})> _loadStatus() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final sealed = prefs.getString(sealedKey);
       if (sealed != null && sealed.isNotEmpty) {
-        final json = await _open(sealed);
-        // 密文解不开（换签名重装 / 清了 Keystore）：当没有登录态，别崩。
-        if (json == null) return AccountBook.empty;
-        return AccountBook.parse(json);
+        if (sealed == _cachedRaw && _cachedBook != null) {
+          return (book: _cachedBook!, decryptFailed: false);
+        }
+        // 并发合并：同一个 sealed 同时只开一次。
+        final inflight = _inflightOpen;
+        if (inflight != null && sealed == _inflightRaw) {
+          final json = await inflight;
+          if (json == null) return (book: AccountBook.empty, decryptFailed: true);
+          final parsed = AccountBook.parse(json);
+          _cachedRaw = sealed;
+          _cachedBook = parsed;
+          return (book: parsed, decryptFailed: false);
+        }
+        _inflightRaw = sealed;
+        final Future<String?> open = _open(sealed);
+        _inflightOpen = open;
+        String? json;
+        try {
+          json = await open;
+        } finally {
+          if (identical(_inflightOpen, open)) {
+            _inflightOpen = null;
+            _inflightRaw = null;
+          }
+        }
+        // 密文解不开（换签名重装 / 清了 Keystore）：当没有登录态，但绝不 wipe 磁盘。
+        if (json == null) return (book: AccountBook.empty, decryptFailed: true);
+        final parsed = AccountBook.parse(json);
+        _cachedRaw = sealed;
+        _cachedBook = parsed;
+        return (book: parsed, decryptFailed: false);
       }
       final legacy = prefs.getString(prefsKey);
       if (legacy != null && legacy.isNotEmpty) {
         final book = AccountBook.parse(legacy);
-        await _write(prefs, jsonEncode(book.toJson()));
-        await prefs.remove(prefsKey);
-        return book;
+        final ok = await _write(prefs, jsonEncode(book.toJson()), book);
+        // 只有真的写成功才删旧键，否则下次启动还能重试迁移。
+        if (ok) await prefs.remove(prefsKey);
+        return (book: book, decryptFailed: false);
       }
-      return AccountBook.empty;
+      return (book: AccountBook.empty, decryptFailed: false);
     } catch (_) {
-      return AccountBook.empty;
+      return (book: AccountBook.empty, decryptFailed: false);
     }
   }
 
-  Future<AccountBook> save(AccountBook book) async {
+  /// _serialized 内部专用：绝不 await _tail，避免自锁。
+  Future<({AccountBook book, bool decryptFailed})> _loadUnlocked() =>
+      _loadStatus();
+
+  /// 公开读：先等前序写排空，保证 put() 之后立刻 load() 能看到新 session。
+  Future<AccountBook> load() async {
+    final pending = _tail;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+    return (await _loadUnlocked()).book;
+  }
+
+  Future<AccountBook> save(AccountBook book) => _serialized(() => _saveUnlocked(book));
+
+  Future<AccountBook> _saveUnlocked(AccountBook book) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await _write(prefs, jsonEncode(book.toJson()));
+      await _write(prefs, jsonEncode(book.toJson()), book);
     } catch (_) {
       // 落盘失败不拦流程：本次会话里内存态仍然生效。
     }
@@ -256,10 +318,30 @@ class AccountStore {
   }
 
   /// 写成密文；Keystore 不可用时退回 plain: 明文。
-  Future<void> _write(SharedPreferences prefs, String json) async {
+  ///
+  /// 返回是否真的写成功 —— 迁移旧 v1 时只有成功才删旧键。
+  Future<bool> _write(
+    SharedPreferences prefs,
+    String json,
+    AccountBook book,
+  ) async {
     final String? sealed = await _box.encrypt(json);
     // 拿不到 Keystore 才落到明文分支；能加密就一定是密文。
-    await prefs.setString(sealedKey, sealed ?? '$plainPrefix$json');
+    final String payload = sealed ?? '$plainPrefix$json';
+    var ok = await prefs.setString(sealedKey, payload);
+    if (!ok) ok = await prefs.setString(sealedKey, payload);
+    String writtenPayload = payload;
+    if (!ok && sealed != null) {
+      // 密文写不进去（prefs 容量/权限）时退回明文，宁可明文也别丢登录态。
+      writtenPayload = '$plainPrefix$json';
+      ok = await prefs.setString(sealedKey, writtenPayload);
+    }
+    if (ok) {
+      // 缓存键用「实际落盘的值」：下次 load 命中后零次解密 IPC。
+      _cachedRaw = writtenPayload;
+      _cachedBook = book;
+    }
+    return ok;
   }
 
   /// 读出明文 JSON；解不开返回 null。
@@ -280,11 +362,13 @@ class AccountStore {
     String? nickname,
   }) =>
       _serialized(() async {
-        final book = await load();
+        final loaded = await _loadUnlocked();
+        // 解不开密文时当空本子：用户仍然能重新登录并覆盖掉坏密文。
+        final book = loaded.book;
         final old = book[platform]?.cookie;
         final merged = mergeCookie(old, fresh);
         final int now = DateTime.now().millisecondsSinceEpoch;
-        return save(
+        return _saveUnlocked(
           book.withSession(
             AccountSession(
               platform: platform.id,
@@ -305,11 +389,14 @@ class AccountStore {
   /// 才是可操作的提示。重新登录成功时 put() 会写成新的（expiredAt=0）。
   Future<AccountBook> markExpired(AccountPlatform platform) =>
       _serialized(() async {
-        final book = await load();
+        final loaded = await _loadUnlocked();
+        // 临时解不开（Keystore 争用）时绝不能拿空本子覆盖磁盘。
+        if (loaded.decryptFailed) return loaded.book;
+        final book = loaded.book;
         final old = book[platform];
         // 后台体检在飞的这会儿用户可能已经退出：别把不存在的 session 写回来。
         if (old == null) return book;
-        return save(
+        return _saveUnlocked(
           book.withSession(
             AccountSession(
               platform: old.platform,
@@ -329,10 +416,12 @@ class AccountStore {
   /// 用户看到的会是一条早就修好了的旧警告。
   Future<AccountBook> clearExpired(AccountPlatform platform) =>
       _serialized(() async {
-        final book = await load();
+        final loaded = await _loadUnlocked();
+        if (loaded.decryptFailed) return loaded.book;
+        final book = loaded.book;
         final old = book[platform];
         if (old == null || !old.expired) return book;
-        return save(
+        return _saveUnlocked(
           book.withSession(
             AccountSession(
               platform: old.platform,
@@ -351,11 +440,13 @@ class AccountStore {
   /// 显示「几天前确认过」，续期靠它限频。
   Future<AccountBook> touch(AccountPlatform platform) =>
       _serialized(() async {
-        final book = await load();
+        final loaded = await _loadUnlocked();
+        if (loaded.decryptFailed) return loaded.book;
+        final book = loaded.book;
         final old = book[platform];
         // 体检在飞时用户退出了：别复活这个 session。
         if (old == null) return book;
-        return save(
+        return _saveUnlocked(
           book.withSession(
             AccountSession(
               platform: old.platform,
@@ -372,36 +463,47 @@ class AccountStore {
   ///
   /// 断网 / 站方没给新值 → 原样返回，不动本地。只有真拿到新 cookie 才落盘，
   /// 免得把一次超时写成「刚刚确认过」。
+  ///
+  /// 网络请求**不占串行锁**：6 秒里用户完全可以登录另一个平台。拿续期结果
+  /// 回来后再进锁重读一次磁盘，合并进那一刻的最新账本（而不是过期的快照）。
   Future<AccountBook> renew(
     AccountPlatform platform, {
     SetCookieGetter get = httpSetCookies,
-  }) =>
-      _serialized(() async {
-        final book = await load();
-        final old = book[platform];
-        if (old == null || !old.active) return book;
-        final RenewalResult r = await renewCookie(platform, old.cookie, get: get);
-        if (!r.changed) return book;
-        // 续期请求在飞时用户可能已经退出：重读一次盘，确认 session 还在。
-        // 串行队列不覆盖这段网络等待之外的用户操作之外的写，这里是最后防线。
-        final current = await load();
-        if (current[platform] == null) return current;
-        return save(
-          book.withSession(
-            AccountSession(
-              platform: old.platform,
-              cookie: r.cookie,
-              nickname: old.nickname,
-              savedAt: old.savedAt,
-              checkedAt: DateTime.now().millisecondsSinceEpoch,
-            ),
+  }) async {
+    // Step 1：读当前 session（load 会等前序写排空，不持有锁）。
+    final initial = await load();
+    final old = initial[platform];
+    if (old == null || !old.active) return initial;
+
+    // Step 2：网络等待在锁外。
+    final RenewalResult r = await renewCookie(platform, old.cookie, get: get);
+    if (!r.changed) return initial;
+
+    // Step 3：拿最新账本合并，别把网络期间登录的其它平台回滚掉。
+    return _serialized(() async {
+      final loaded = await _loadUnlocked();
+      if (loaded.decryptFailed) return loaded.book;
+      final current = loaded.book;
+      final latest = current[platform];
+      if (latest == null || !latest.active) return current;
+      return _saveUnlocked(
+        current.withSession(
+          AccountSession(
+            platform: latest.platform,
+            cookie: mergeCookie(latest.cookie, r.cookie),
+            nickname: latest.nickname,
+            savedAt: latest.savedAt,
+            checkedAt: DateTime.now().millisecondsSinceEpoch,
           ),
-        );
-      });
+        ),
+      );
+    });
+  }
 
   Future<AccountBook> remove(AccountPlatform platform) =>
       _serialized(() async {
-        final book = await load();
-        return save(book.without(platform));
+        final loaded = await _loadUnlocked();
+        if (loaded.decryptFailed) return loaded.book;
+        return _saveUnlocked(loaded.book.without(platform));
       });
 }

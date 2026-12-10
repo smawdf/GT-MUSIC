@@ -32,11 +32,11 @@ void main() {
       const <String>[];
 
   group('平台登记表', () {
-    test('音乐三个、听书一个，顺序按声明顺序', () {
+    test('音乐三个平台，顺序按声明顺序；听书域已无平台', () {
       final music = AccountPlatform.forDomain(AccountDomain.music);
       final book = AccountPlatform.forDomain(AccountDomain.book);
       expect(music.map((p) => p.id).toList(), ['netease', 'qq', 'kugou']);
-      expect(book.map((p) => p.id).toList(), ['bili']);
+      expect(book, isEmpty);
     });
 
     test('每个平台都有登录提示语', () {
@@ -47,7 +47,7 @@ void main() {
   });
 
   group('账号页', () {
-    testWidgets('未登录：四行都在，行尾是「登录」', (tester) async {
+    testWidgets('未登录：三行音乐平台都在，行尾是「登录」', (tester) async {
       await tester.pumpWidget(
         host(AccountPage(get: fakeGet, setCookies: noCookies)),
       );
@@ -56,11 +56,12 @@ void main() {
       expect(find.text('网易云音乐'), findsOneWidget);
       expect(find.text('QQ 音乐'), findsOneWidget);
       expect(find.text('酷狗音乐'), findsOneWidget);
-      expect(find.text('哔哩哔哩'), findsOneWidget);
-      // 网易云 / QQ / B站行尾是「登录」；酷狗是「扫码登录」——
+      expect(find.text('哔哩哔哩'), findsNothing);
+      expect(find.text('视频与有声'), findsNothing);
+      // 网易云 / QQ 行尾是「登录」；酷狗是「扫码登录」——
       // 它的网页登录被站方 WAF 挡死（webLoginBlocked），但登录接口是活的，
       // 所以行能点，走 lib/account/kugou_qr_page.dart 的二维码通道。
-      expect(find.text('登录'), findsNWidgets(3));
+      expect(find.text('登录'), findsNWidgets(2));
       expect(find.text('扫码登录'), findsOneWidget);
       expect(find.text('不可用'), findsNothing);
       // 推荐已移出账号页（归首页「每日推荐」），这里任何登录态都不再摆
@@ -90,19 +91,19 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('已登录'), findsOneWidget);
-      // 剩下两个网页登录（QQ / B站）+ 酷狗的「扫码登录」。
-      expect(find.text('登录'), findsNWidgets(2));
+      // 剩下一个网页登录（QQ）+ 酷狗的「扫码登录」。
+      expect(find.text('登录'), findsOneWidget);
 
       // 整行点不动（登录态没有详情页可进），退出是行尾一个明写的动作。
       await tester.tap(find.text('退出'));
       await tester.pumpAndSettle();
       expect(find.text('退出网易云？'), findsOneWidget);
-      expect(find.text('登录'), findsNWidgets(2));
+      expect(find.text('登录'), findsOneWidget);
 
       await tester.tap(find.text('退出登录'));
       await tester.pumpAndSettle();
 
-      expect(find.text('登录'), findsNWidgets(3));
+      expect(find.text('登录'), findsNWidgets(2));
       // 退出时会弹一条 toast，2.1 秒后自己收；把那段定时器推掉，
       // 否则测试结束时会报 timersPending。
       await tester.pump(const Duration(milliseconds: 2400));

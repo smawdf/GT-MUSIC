@@ -514,15 +514,41 @@ class MainActivity : AudioServiceActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SECRET_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "encrypt" -> try {
-                        result.success(SecretBox.encrypt(call.argument<String>("plain") ?: ""))
-                    } catch (e: Exception) {
-                        result.error("encrypt_failed", e.message, null)
+                    "encrypt" -> {
+                        val plain = call.argument<String>("plain") ?: ""
+                        try {
+                            backgroundExecutor.execute {
+                                try {
+                                    val blob = SecretBox.encrypt(plain)
+                                    runOnUiThread { result.success(blob) }
+                                } catch (e: Exception) {
+                                    runOnUiThread {
+                                        result.error("encrypt_failed", e.message, null)
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            // onDestroy 里线程池已 shutdown：如实回报失败，别让通道抛异常。
+                            result.error("encrypt_failed", e.message, null)
+                        }
                     }
-                    "decrypt" -> try {
-                        result.success(SecretBox.decrypt(call.argument<String>("blob") ?: ""))
-                    } catch (e: Exception) {
-                        result.error("decrypt_failed", e.message, null)
+                    "decrypt" -> {
+                        val blob = call.argument<String>("blob") ?: ""
+                        try {
+                            backgroundExecutor.execute {
+                                try {
+                                    val plain = SecretBox.decrypt(blob)
+                                    runOnUiThread { result.success(plain) }
+                                } catch (e: Exception) {
+                                    runOnUiThread {
+                                        result.error("decrypt_failed", e.message, null)
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            // 线程池已 shutdown：直接回报，不走 UI 回调。
+                            result.error("decrypt_failed", e.message, null)
+                        }
                     }
                     else -> result.notImplemented()
                 }

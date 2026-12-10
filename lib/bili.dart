@@ -5,7 +5,6 @@ import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 
-import 'account/bili_auth.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────────
 /// 哔哩哔哩音源：把「视频的音轨」当成一回书来播。
@@ -333,15 +332,12 @@ class BiliEndpoints {
       ..set(HttpHeaders.userAgentHeader, desktopUa)
       ..set(HttpHeaders.refererHeader, referer)
       ..set(HttpHeaders.acceptHeader, 'application/json, text/plain, */*');
-    // buvid3/4 是匿名设备标记；登录后把 SESSDATA 那段一起带上，
-    // playurl 才会给大会员的 Hi-Res/杜比音轨。
+    // buvid3/4 是匿名设备标记：匿名播放/搜索照样能用，B 站登录已下线。
     final parts = <String>[];
     final b3 = _buvid3;
     if (b3 != null && b3.isNotEmpty) parts.add('buvid3=$b3');
     final b4 = _buvid4;
     if (b4 != null && b4.isNotEmpty) parts.add('buvid4=$b4');
-    final login = BiliAuth.cookie?.trim() ?? '';
-    if (login.isNotEmpty) parts.add(login);
     if (parts.isNotEmpty) {
       req.headers.set(HttpHeaders.cookieHeader, parts.join('; '));
     }
@@ -392,9 +388,9 @@ class BiliEndpoints {
     final data = map['data'];
     final url = pickAudioUrl(
       data is Map<String, dynamic> ? data : const {},
-      // 登录（大会员）时优先 Hi-Res/杜比；未登录维持普通 192K，免得白等。
-      // 显式传入 allowHiRes（蜂窝省流关、整本下载走 Wi-Fi）可覆盖；默认不变。
-      preferHiRes: allowHiRes ?? BiliAuth.loggedIn,
+      // 匿名默认不追求 Hi-Res/杜比（免得白等）；显式传入 allowHiRes
+      // （蜂窝省流关、整本下载走 Wi-Fi）才开。
+      preferHiRes: allowHiRes ?? false,
     );
     if (url == null) {
       throw const BiliException('这一回没有可用音轨');

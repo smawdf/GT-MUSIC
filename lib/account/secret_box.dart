@@ -23,29 +23,40 @@ class SecretBox {
     'com.yg.gt_listen/secretbox',
   );
 
-  /// 加在通道调用上的上限：Keystore 一次加解密是毫秒级，2 秒还没回来
-  /// 只能说明通道那头没人应答。
-  static const Duration _kTimeout = Duration(seconds: 2);
+  /// 加在通道调用上的上限：Keystore 一次加解密是毫秒级，4 秒还没回来
+  /// 只能说明通道那头没人应答（启动/首次解锁时 Keystore 偶发争用会偏慢）。
+  static const Duration _kTimeout = Duration(seconds: 4);
+
+  /// Keystore 争用时的重试间隔。只有瞬时失败（超时 / 通道返回 null）
+  /// 才等这么久再试一次；MissingPluginException 是「根本没有实现」，
+  /// 直接返回 null，别让单元测试白等 120ms。
+  static const Duration _kRetryDelay = Duration(milliseconds: 120);
+
+  /// 瞬时失败（超时或通道返回 null，但没有 MissingPluginException）重试一次。
+  Future<String?> _invoke(String method, String value) async {
+    for (int attempt = 0; attempt < 2; attempt++) {
+      try {
+        final String? result = await _channel
+            .invokeMethod<String>(method, <String, Object?>{_argOf(method): value})
+            .timeout(_kTimeout, onTimeout: () => null);
+        if (result != null) return result;
+        // 平台端显式返回了 null（瞬时故障）：等一下再试一次。
+        if (attempt == 0) await Future<void>.delayed(_kRetryDelay);
+      } on MissingPluginException {
+        // 单测里没有 MethodChannel handler：别等 120ms，直接退回明文。
+        return null;
+      } catch (_) {
+        if (attempt == 0) await Future<void>.delayed(_kRetryDelay);
+      }
+    }
+    return null;
+  }
+
+  String _argOf(String method) => method == 'encrypt' ? 'plain' : 'blob';
 
   /// 加密。返回 null = 这台机器上拿不到 Keystore（测试环境/异常），调用方退回明文。
-  Future<String?> encrypt(String plain) async {
-    try {
-      return await _channel
-          .invokeMethod<String>('encrypt', <String, Object?>{'plain': plain})
-          .timeout(_kTimeout, onTimeout: () => null);
-    } catch (_) {
-      return null;
-    }
-  }
+  Future<String?> encrypt(String plain) => _invoke('encrypt', plain);
 
   /// 解密。返回 null = 解不开（换了密钥/密文坏了），调用方当没有登录态。
-  Future<String?> decrypt(String blob) async {
-    try {
-      return await _channel
-          .invokeMethod<String>('decrypt', <String, Object?>{'blob': blob})
-          .timeout(_kTimeout, onTimeout: () => null);
-    } catch (_) {
-      return null;
-    }
-  }
+  Future<String?> decrypt(String blob) => _invoke('decrypt', blob);
 }

@@ -31,7 +31,6 @@ import 'core/text_scale.dart';
 import 'account/account_actions.dart';
 import 'account/account_platform.dart';
 import 'account/account_store.dart';
-import 'account/bili_auth.dart';
 import 'bili_catalog.dart';
 import 'core/theme_controller.dart';
 import 'core/theme_preset.dart';
@@ -1154,13 +1153,11 @@ class _ShellState extends State<Shell>
     // 所以它和播放器初始化仍留在后面按序执行。
     await Future.wait<void>(<Future<void>>[
       _state.load(),
-      // B 站登录态给 bili.dart 的网络层用（SESSDATA → 大会员音轨）。
+      // 预热账号落盘的 raw-keyed 缓存：启动后首次读登录态零 Keystore IPC。
       // 登录态是可选增强，失败不该拦住整个启动。
       () async {
         try {
-          final ab = await const AccountStore().load();
-          if (!mounted) return;
-          BiliAuth.cookie = ab.cookieOf(AccountPlatform.bili);
+          await const AccountStore().load();
         } catch (_) {}
       }(),
       // 随包的社区音源脚本只在首次启动播一次；必须排在 loadSettings 之前 ——

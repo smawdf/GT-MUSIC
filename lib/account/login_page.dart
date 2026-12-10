@@ -36,22 +36,44 @@ import 'account_platform.dart';
 /// [CupertinoPageRoute] + `fullscreenDialog: true`：iOS 的原生模态形态 ——
 /// 自下而上弹起、左上角是「取消」。网页登录本来就是一屏独立任务，
 /// 用 Material 的整页推入会让它看起来像站点里的下一层内容。
-Future<String?> openAccountLogin(BuildContext context, AccountPlatform p) {
+Future<String?> openAccountLogin(
+  BuildContext context,
+  AccountPlatform p, {
+  bool clearCookies = false,
+}) {
   return Navigator.of(context).push<String>(
     CupertinoPageRoute<String>(
       fullscreenDialog: true,
-      builder: (_) => AccountLoginPage(platform: p),
+      builder: (_) => AccountLoginPage(platform: p, clearCookies: clearCookies),
     ),
   );
+}
+
+/// 清空 WebView CookieJar。退出登录 / 过期重登前调用，避免旧 cookie
+/// 在新一轮登录后被立刻读回来。没有 WebView 平台实现时静默跳过。
+Future<void> clearAccountWebViewCookies() async {
+  if (WebViewPlatform.instance == null) return;
+  try {
+    await WebViewCookieManager().clearCookies();
+  } catch (_) {
+    // CookieManager 清失败不该拦住退出/重登流程。
+  }
 }
 
 /// 页面报错回传的 console 前缀，见 [AccountLoginPageState._watchPageError]。
 const String _kPageErrorTag = '[ptlogin] ';
 
 class AccountLoginPage extends StatefulWidget {
-  const AccountLoginPage({super.key, required this.platform});
+  const AccountLoginPage({
+    super.key,
+    required this.platform,
+    this.clearCookies = false,
+  });
 
   final AccountPlatform platform;
+
+  /// true = 打开页面前先清空 WebView cookie（过期重登时避免旧 cookie 被读回）。
+  final bool clearCookies;
 
   @override
   State<AccountLoginPage> createState() => AccountLoginPageState();
@@ -80,6 +102,32 @@ class AccountLoginPageState extends State<AccountLoginPage> {
   @override
   void initState() {
     super.initState();
+    _buildController();
+    if (widget.clearCookies && WebViewPlatform.instance != null) {
+      // 过期重登：先同步把 _web 建好（避免首帧 build 读 late _web 抛错），
+      // 再异步清空旧 cookie 后再 loadRequest，防止立刻读回旧失效凭证。
+      unawaited(_clearAndLoad());
+    } else {
+      _loadLoginUrl();
+    }
+  }
+
+  Future<void> _clearAndLoad() async {
+    try {
+      await _jar.clearCookies();
+    } catch (_) {
+      // 清失败就照常加载，不拦登录。
+    }
+    if (!mounted) return;
+    _loadLoginUrl();
+  }
+
+  void _loadLoginUrl() {
+    unawaited(_web.loadRequest(Uri.parse(widget.platform.loginUrl)));
+    _diag('open ${widget.platform.id}: ${widget.platform.loginUrl}');
+  }
+
+  void _buildController() {
     // 排查登录页问题用：打开 WebView 的 DevTools 调试口（adb forward 到
     // webview_devtools_remote_<pid> 后走 CDP 就能看到页面报错和网络请求）。
     // 只在 debug 构建或显式 --dart-define=WEBVIEW_DEBUG=true 时开，正式包不留口子。
@@ -153,9 +201,7 @@ class AccountLoginPageState extends State<AccountLoginPage> {
             }
           },
         ),
-      )
-      ..loadRequest(Uri.parse(widget.platform.loginUrl));
-    _diag('open ${widget.platform.id}: ${widget.platform.loginUrl}');
+      );
   }
 
   /// 把页面里的报错文案捞到顶栏。
