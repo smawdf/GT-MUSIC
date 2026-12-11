@@ -6,6 +6,7 @@
 library;
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart' show Colors;
 
 import '../../core/meilo_skin.dart';
 import '../../core/meilo_type.dart';
@@ -14,7 +15,7 @@ import '../../core/skin_controller.dart';
 import 'app_icons.dart';
 import 'kit.dart';
 
-class IosSearchField extends StatelessWidget {
+class IosSearchField extends StatefulWidget {
   const IosSearchField({
     super.key,
     required this.controller,
@@ -52,13 +53,67 @@ class IosSearchField extends StatelessWidget {
   final bool showCancel;
 
   @override
+  State<IosSearchField> createState() => _IosSearchFieldState();
+}
+
+class _IosSearchFieldState extends State<IosSearchField> {
+  /// 调用方没给 focusNode 时用这一份；有给时它始终保持 disposed，不进焦点树。
+  FocusNode? _fallback;
+
+  FocusNode get _effectiveFocus =>
+      widget.focusNode ?? (_fallback ??= FocusNode());
+
+  @override
+  void initState() {
+    super.initState();
+    _effectiveFocus.addListener(_onFocusChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant IosSearchField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      // 真正切走的只有调用方的旧节点：内部 fallback 会原样复用，不能摘监听器。
+      if (oldWidget.focusNode != null) {
+        oldWidget.focusNode!.removeListener(_onFocusChanged);
+      }
+      // 调用方换成自己的节点后，内部那份不再需要：先确保它没监听器再关，
+      // 免得 dispose 时的 unfocus 通知打到已摘掉的回调上。
+      if (oldWidget.focusNode == null && widget.focusNode != null) {
+        _fallback?.removeListener(_onFocusChanged);
+        _fallback?.dispose();
+        _fallback = null;
+      }
+      // 若新的有效节点不是复用的 fallback（即调用方刚传入了节点），挂上监听器。
+      if (widget.focusNode != null) {
+        widget.focusNode!.addListener(_onFocusChanged);
+      }
+    }
+  }
+
+  void _onFocusChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    (_fallback ?? widget.focusNode)?.removeListener(_onFocusChanged);
+    // 只关自己建的那份；调用方传进来的节点归它自己（搜索页的 _focusNode
+    // 会一直活到页面 dispose，这里提前关掉会让宿主后续 focus 失效）。
+    _fallback?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final isDark = dark ?? iosIsDark(context);
+    final isDark = widget.dark ?? iosIsDark(context);
     final tracking = iosTracking(context);
-    final muted = iconColor ?? MeiloSkin.faint(isDark);
-    final base = textStyle ?? MeiloType.body(tracking);
+    final muted = widget.iconColor ?? MeiloSkin.faint(isDark);
+    final base = widget.textStyle ?? MeiloType.body(tracking);
     final reduced = Motion.reduced(context);
-    final cancelVisible = showCancel && onCancel != null;
+    final cancelVisible = widget.showCancel && widget.onCancel != null;
+    final focus = _effectiveFocus;
+    final focused = focus.hasFocus;
     // 光标与「取消」跟着品牌强调色走：浅/深模式以及用户在外观页选的皮肤色
     // 都要和 Apple Music 那套一致，不能一个走墨色一个走绯红。
     final brandAccent = MeiloSkin.musicBrandAccent(
@@ -70,57 +125,89 @@ class IosSearchField extends StatelessWidget {
     // 占位样式，字号/字重/字距就整份丢掉，占位文字会和输入文字不是同一套排版；
     // 反过来没传时又要保证淡色统一走 MeiloSkin.faint（深/浅模式同一个口径）。
     // 所以在「调用方给的整体样式」上只替换颜色，没给就退回本控件的基准样式。
-    final placeholderTextStyle = (placeholderStyle ?? base).copyWith(
-      color: placeholderStyle?.color ?? MeiloSkin.faint(isDark),
+    final placeholderTextStyle = (widget.placeholderStyle ?? base).copyWith(
+      color: widget.placeholderStyle?.color ?? MeiloSkin.faint(isDark),
     );
+
+    // 发丝描边：聚焦时借品牌色浮起来，静止时只留一层几乎看不见的玻璃边。
+    final borderColor = focused
+        ? brandAccent.withValues(alpha: isDark ? 0.55 : 0.45)
+        : (isDark
+            ? Colors.white.withValues(alpha: 0.11)
+            : Colors.black.withValues(alpha: 0.06));
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
         Expanded(
-          child: Container(
-            height: height,
+          child: AnimatedContainer(
+            height: widget.height,
+            duration: reduced ? Duration.zero : Motion.fast,
+            curve: Curves.easeOut,
             decoration: BoxDecoration(
-              color: MeiloSkin.segmentTrack(isDark),
-              borderRadius: BorderRadius.circular(height / 2),
+              // 液态玻璃：半透明表面 + 聚焦时一丝抬升，底下的取色画布能透上来。
+              color: focused
+                  ? (isDark
+                      ? Colors.white.withValues(alpha: 0.12)
+                      : Colors.white.withValues(alpha: 0.72))
+                  : MeiloSkin.segmentTrack(isDark),
+              borderRadius: BorderRadius.circular(widget.height / 2),
+              border: Border.all(color: borderColor, width: 0.5),
+              boxShadow: focused
+                  ? <BoxShadow>[
+                      BoxShadow(
+                        color: brandAccent.withValues(
+                          alpha: isDark ? 0.18 : 0.12,
+                        ),
+                        blurRadius: 12,
+                        offset: const Offset(0, 2),
+                      ),
+                    ]
+                  : const <BoxShadow>[],
             ),
             child: Row(
               children: [
                 const SizedBox(width: 14),
-                Icon(AppIcons.searchCupertino, size: 18, color: muted),
+                AnimatedContainer(
+                  // 放大镜从静止的淡色平滑染向品牌强调色，和胶囊同一条曲线。
+                  duration: reduced ? Duration.zero : Motion.fast,
+                  curve: Curves.easeOut,
+                  color: focused ? brandAccent : muted,
+                  child: const Icon(AppIcons.searchCupertino, size: 18),
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: CupertinoTextField(
-                    controller: controller,
-                    focusNode: focusNode,
-                    autofocus: autofocus,
+                    controller: widget.controller,
+                    focusNode: focus,
+                    autofocus: widget.autofocus,
                     padding: EdgeInsets.zero,
                     decoration: null,
                     cursorColor: brandAccent,
                     style: base.copyWith(color: MeiloSkin.text(isDark)),
-                    placeholder: placeholder,
+                    placeholder: widget.placeholder,
                     placeholderStyle: placeholderTextStyle,
                     textInputAction: TextInputAction.search,
-                    onSubmitted: onSubmitted,
+                    onSubmitted: widget.onSubmitted,
                   ),
                 ),
                 // 有字才出现的清空键，和 iOS 搜索框同一套节奏。
                 ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: controller,
+                  valueListenable: widget.controller,
                   builder: (context, value, _) {
                     if (value.text.isEmpty) return const SizedBox(width: 14);
                     return Semantics(
-                      label: clearSemanticLabel,
+                      label: widget.clearSemanticLabel,
                       button: true,
                       // P2-13：清除键的热区原来只有 17dp 字形那一小块（上下都点不到），
                       // 现在把点按层撑到整行高（= 胶囊的 height，44），视觉尺寸不变。
                       // 注意 Center 放在 GestureDetector **里面**：反过来的话
                       // Center 会先把子级收成字形大小，命中区又缩回去了。
                       child: SizedBox(
-                        height: height,
+                        height: widget.height,
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
-                          onTap: controller.clear,
+                          onTap: widget.controller.clear,
                           child: Center(
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
@@ -161,9 +248,9 @@ class IosSearchField extends StatelessWidget {
                     child: GestureDetector(
                       key: const ValueKey('search-cancel-btn'),
                       behavior: HitTestBehavior.opaque,
-                      onTap: onCancel,
+                      onTap: widget.onCancel,
                       child: SizedBox(
-                        height: height,
+                        height: widget.height,
                         child: Center(
                           child: Padding(
                             padding: const EdgeInsets.only(left: 12),

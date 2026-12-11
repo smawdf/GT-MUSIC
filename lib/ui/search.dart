@@ -95,6 +95,12 @@ class _SearchViewState extends State<SearchView> {
 
   void _mirrorProgress() => _progress.value = _collapse.value;
 
+  /// 聚焦状态变化驱动「取消」滑入/滑出；IosSearchField 本身也监听同一个节点
+  /// 来渲染胶囊的聚焦态，两处都只在这一处 setState。
+  void _onFocusChanged() {
+    if (mounted) setState(() {});
+  }
+
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode();
   String _keyword = '';
@@ -223,6 +229,7 @@ class _SearchViewState extends State<SearchView> {
     super.initState();
     _collapse.bind(_scroll);
     _collapse.addListener(_mirrorProgress);
+    _focusNode.addListener(_onFocusChanged);
     // 带关键词进来（点「名家」气泡）：首帧就该有结果，不用等用户再敲一次。
     final seed = widget.initialQuery?.trim() ?? '';
     if (seed.isNotEmpty) {
@@ -284,6 +291,7 @@ class _SearchViewState extends State<SearchView> {
       _books.dispose();
     }
     _controller.dispose();
+    _focusNode.removeListener(_onFocusChanged);
     _focusNode.dispose();
     _collapse.removeListener(_mirrorProgress);
     _collapse.dispose();
@@ -612,17 +620,31 @@ class _SearchViewState extends State<SearchView> {
   }
 
   Widget _closeButton(bool dark) {
-    return Semantics(
-      label: '关闭搜索',
-      button: true,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onClose,
-        child: Padding(
-          padding: const EdgeInsets.all(11),
-          // 沿用 Material 的圆头 ✕：字形和 Cupertino xmark 一样是细线叉，
-          // 但既有测试用 AppIcons.close 认关闭按钮，换图标等于动别人的断言。
-          child: Icon(AppIcons.close, size: 20, color: MeiloSkin.faint(dark)),
+    // 与 MusicSearchView 一致：38×38 液态玻璃圆钮，外套 44×44 命中区。
+    // 沿用 Material 的圆头 ✕：既有测试用 AppIcons.close 认关闭按钮。
+    return SizedBox(
+      width: 44,
+      height: 44,
+      child: Center(
+        child: Semantics(
+          label: '关闭搜索',
+          button: true,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onClose,
+            child: IosGlassPillButton(
+              dark: dark,
+              width: 38,
+              height: 38,
+              haptic: false,
+              onTap: widget.onClose,
+              child: Icon(
+                AppIcons.close,
+                size: 19,
+                color: MeiloSkin.text(dark),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -660,6 +682,15 @@ class _SearchViewState extends State<SearchView> {
             iconColor: MeiloSkin.faint(dark),
             clearSemanticLabel: '清空搜索',
             dark: dark,
+            // 有字或聚焦才展开「取消」，和 Apple Music 搜索页同一节奏。
+            showCancel: _controller.text.isNotEmpty || _focusNode.hasFocus,
+            onCancel: () {
+              if (_controller.text.isNotEmpty) {
+                _search('');
+              } else {
+                _focusNode.unfocus();
+              }
+            },
           ),
         ),
       ],

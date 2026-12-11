@@ -5,6 +5,7 @@
 /// showToast 之后结尾 pump(const Duration(seconds: 3))。
 library;
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/hot_words.dart';
@@ -14,7 +15,9 @@ import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/ios/kit.dart';
 import 'package:gt_listen/ui/ios/search_field.dart';
 import 'package:gt_listen/ui/ios/swipe_track_row.dart';
+import 'package:gt_listen/models.dart' show CoverPalette;
 import 'package:gt_listen/ui/music_search_view.dart';
+import 'package:gt_listen/ui/search.dart';
 import 'package:gt_listen/ui/toast.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -201,6 +204,206 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump();
   }
+
+  testWidgets('全宽范围切换：滑块从 centerLeft 滑向 centerRight，在线模式 IosSegmented 唯一', (tester) async {
+    await pumpView(
+      tester,
+      rowSearcher: (kind, kw, sources) async => const <MusicSearchRow>[],
+    );
+    // 前置守卫：在线默认态才检查分段唯一性（音乐库模式本就没有类型分段）。
+    expect(find.byType(IosSegmented), findsOneWidget);
+    // 前置守卫：无词空态才摆历史搜索（点词搜索后这一面换成结果，历史会隐藏）。
+    expect(find.text('历史搜索'), findsNothing);
+
+    final scope = find.byKey(const ValueKey('music-search-scope'));
+    expect(scope, findsOneWidget);
+    expect(
+      tester.widget<AnimatedAlign>(find.descendant(
+        of: scope,
+        matching: find.byType(AnimatedAlign),
+      )).alignment,
+      Alignment.centerLeft,
+    );
+    expect(find.text('全网'), findsOneWidget);
+    expect(find.text('音乐库'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('search-scope-library')));
+    await tester.pump();
+    expect(
+      tester.widget<AnimatedAlign>(find.descendant(
+        of: scope,
+        matching: find.byType(AnimatedAlign),
+      )).alignment,
+      Alignment.centerRight,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('最近搜索：IosGroupedCard + 时钟图标，点词/单删/清空都可用', (tester) async {
+    await pumpView(
+      tester,
+      prefs: <String, Object>{
+        'search.history.v1': <String>['稻香', '晴天', '夜曲'],
+      },
+      rowSearcher: (kind, kw, sources) async => const <MusicSearchRow>[],
+    );
+    await tester.pump();
+
+    expect(find.text('历史搜索'), findsOneWidget);
+    expect(find.text('清空'), findsOneWidget);
+    final delete = find.byKey(const ValueKey('search-history-del-晴天'));
+    expect(delete, findsOneWidget);
+    final card = find.ancestor(
+      of: delete,
+      matching: find.byType(IosGroupedCard),
+    );
+    expect(card, findsOneWidget);
+    expect(
+      find.descendant(
+        of: card,
+        matching: find.byIcon(CupertinoIcons.clock),
+      ),
+      findsNWidgets(3),
+    );
+    // AppIcons.close 是自定义画的路径，按 key 找到删除键即证明行内删除入口在。
+    expect(
+      tester.widget<GestureDetector>(delete).onTap,
+      isNotNull,
+      reason: '前置守卫：删除键确有点击回调，后续断言点击生效',
+    );
+    await tester.tap(delete);
+    await tester.pump();
+    await tester.pump();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getStringList('search.history.v1'), <String>['稻香', '夜曲']);
+
+    // 清空整段历史。
+    await tester.tap(find.text('清空'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('历史搜索'), findsNothing);
+    expect(
+      (await SharedPreferences.getInstance()).getStringList('search.history.v1'),
+      isEmpty,
+    );
+
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('最近搜索：点历史词填回搜索框并触发搜索', (tester) async {
+    await pumpView(
+      tester,
+      prefs: <String, Object>{
+        'search.history.v1': <String>['稻香'],
+      },
+      rowSearcher: (kind, kw, sources) async => const <MusicSearchRow>[],
+    );
+    await tester.pump();
+    // 前置守卫：历史词在空态可见。
+    expect(find.text('稻香'), findsOneWidget);
+    await tester.tap(find.text('稻香'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+      tester.widget<CupertinoTextField>(find.byType(CupertinoTextField))
+          .controller!
+          .text,
+      '稻香',
+    );
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('Top Result hero：最佳结果 + 播放键在 390x844 无 overflow', (tester) async {
+    await pumpView(
+      tester,
+      rowSearcher: (kind, kw, sources) async => <MusicSearchRow>[
+        songRow('晴天'),
+        songRow('夜曲'),
+      ],
+    );
+    await type(tester, '晴天');
+    // 前置守卫：只有 ≥2 首命中时才出现 hero（pickTopSearchResult 契约）。
+    final hero = find.byKey(const ValueKey('search-top-result'));
+    expect(hero, findsOneWidget);
+    expect(
+      find.descendant(of: hero, matching: find.text('最佳结果')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: hero,
+        matching: find.byKey(const ValueKey('search-top-result-play')),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('IosSearchField：不传 focusNode 时内部 fallback 聚焦并可销毁', (tester) async {
+    final controller = TextEditingController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: IosSearchField(controller: controller, autofocus: true),
+        ),
+      ),
+    );
+    await tester.pump();
+    final field = tester.widget<CupertinoTextField>(
+      find.byType(CupertinoTextField),
+    );
+    final fallback = field.focusNode;
+    expect(fallback, isNotNull);
+    expect(fallback!.hasFocus, isTrue);
+    // 卸载后内部节点必须被关掉，不能泄漏到下一个测试。
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SizedBox())));
+    await tester.pump();
+    expect(fallback.hasFocus, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SearchView：输入后显示取消，点击清空文本', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        theme: const GlassThemeData(
+          light: GlassThemeVariant.minimal,
+          dark: GlassThemeVariant.minimal,
+        ),
+        child: MaterialApp(
+          home: SearchView(
+            state: AppState(),
+            palette: CoverPalette.fallback,
+            onOpenBook: (id) async {},
+            onClose: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    // 前置守卫：全新搜索默认 autofocus，焦点态本就会亮出取消键；这里只验
+    // 「输入后取消键仍在 / 点它清词」这条既有契约。
+    await tester.enterText(find.byType(CupertinoTextField), '晴天');
+    await tester.pump();
+    expect(find.byKey(const ValueKey('search-cancel-btn')), findsOneWidget);
+    expect(find.text('取消'), findsOneWidget);
+    // 取消键从屏外滑入，等一帧动画走完再点，否则中心点在 390dp 之外。
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const ValueKey('search-cancel-btn')));
+    await tester.pump();
+    expect(
+      tester.widget<CupertinoTextField>(find.byType(CupertinoTextField))
+          .controller!
+          .text,
+      isEmpty,
+    );
+    await tester.pump(const Duration(seconds: 3));
+  });
 
   testWidgets('最近搜索：单条删除只抹一条并落盘，清空仍在', (tester) async {
     await pumpView(

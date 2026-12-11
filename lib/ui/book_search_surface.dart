@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
+import 'package:flutter/cupertino.dart'
+    show CupertinoActivityIndicator, CupertinoIcons;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemChannels;
 
@@ -376,6 +377,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
   /// 空态：热搜 + 历史 + 演播者种子。热搜是真的（酷我听书接口），历史是
   /// 用户自己搜过的；两样都取不到时才只剩种子。
   Widget _idle(bool dark, double tracking) {
+    // Apple Music 的空态种子词：带一枚细小搜索字形 + 发丝玻璃边的胶囊。
     Widget chips(List<String> words) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
       child: Wrap(
@@ -408,35 +410,82 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
           Padding(
             padding: const EdgeInsets.fromLTRB(
               IosKit.rowInset,
-              0,
+              2,
               IosKit.rowInset,
-              8,
+              10,
             ),
             child: Row(
               children: <Widget>[
                 Expanded(
                   child: Text(
                     '历史搜索',
-                    style: MeiloType.footnote(
-                      tracking,
-                    ).copyWith(color: MeiloSkin.sub(dark), letterSpacing: 0.4),
+                    // Apple Music Title-3：20 / w700 / 收紧字距，页面上真正的
+                    // 一块标题，不再是 footnote 的小灰字。
+                    style: MeiloType.title3(tracking).copyWith(
+                      color: MeiloSkin.text(dark),
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.35,
+                    ),
                   ),
                 ),
                 Pressable(
                   onTap: _clearHistory,
-                  builder: (context, pressed) => Text(
-                    '清空',
-                    style: MeiloType.footnote(tracking).copyWith(
-                      color: pressed
-                          ? MeiloSkin.text(dark)
-                          : MeiloSkin.faint(dark),
+                  builder: (context, pressed) => Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      '清空',
+                      style: MeiloType.subheadline(tracking).copyWith(
+                        color: pressed
+                            ? MeiloSkin.text(dark)
+                            : MeiloSkin.musicBrandAccent(context),
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
                 ),
               ],
             ),
           ),
-          chips(_history),
+          // 干净的历史行：28×28 淡色时计圆片 + 15/w500 词 + 尾部细箭头。
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+            child: IosGroupedCard(
+              dark: dark,
+              children: <Widget>[
+                for (final q in _history)
+                  IosListRow(
+                    leading: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: MeiloSkin.segmentTrack(dark),
+                      ),
+                      child: Center(
+                        child: Icon(
+                          CupertinoIcons.clock,
+                          size: 16,
+                          color: MeiloSkin.faint(dark),
+                        ),
+                      ),
+                    ),
+                    title: q,
+                    // IosListRow 的正文就是 15sp；这里只定 w500 与文字色。
+                    titleColor: MeiloSkin.text(dark),
+                    titleWeight: FontWeight.w500,
+                    trailing: Icon(
+                      AppIcons.chevronRight,
+                      size: 16,
+                      color: MeiloSkin.faint(dark),
+                    ),
+                    onTap: () => widget.onPickKeyword(q),
+                  ),
+              ],
+            ),
+          ),
           const SizedBox(height: 18),
         ],
         const IosSectionHeader('试试这些'),

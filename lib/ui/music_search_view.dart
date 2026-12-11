@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart'
-    show CupertinoActivityIndicator, CupertinoSliverRefreshControl;
+    show CupertinoActivityIndicator, CupertinoIcons, CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -1238,8 +1238,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
         IosKit.rowInset,
         12,
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: IosGroupedCard(
+        dark: dark,
         children: <Widget>[
           for (final word in _suggestions)
             IosListRow(
@@ -1249,6 +1249,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
                 size: 17,
                 color: MeiloSkin.faint(dark),
               ),
+              // Plain Text keeps the existing find.text(word) contract intact;
+              // the grouped glass card supplies the Apple Music treatment.
               title: word,
               trailing: Icon(
                 AppIcons.arrowForward,
@@ -1268,33 +1270,38 @@ class MusicSearchViewState extends State<MusicSearchView> {
   /// 找类型分段，加第二个会让 findsOneWidget 冲突。这里自己画两枚小胶囊并给
   /// 稳定的 ValueKey，测试与无障碍都有唯一锚点。
   Widget _scopeSwitch(bool dark, double tracking) {
-    // 深色模式下默认强调色是纯白，选中胶囊若还写死白字就成了白底白字。
-    // 文字色按强调色亮度反算（MeiloAccent.content），浅色绯红配白、深色纯白配黑。
+    final reduced = Motion.reduced(context);
+    final librarySelected = _scope == _SearchScope.library;
     final brandAccent = MeiloSkin.musicBrandAccent(
       context,
       override: SkinScope.maybeOf(context)?.accent,
     );
     final onAccent = MeiloAccent.content(brandAccent);
-    Widget pill(String label, _SearchScope scope, Key key) {
+    Widget label(String text, _SearchScope scope, Key key) {
       final selected = _scope == scope;
-      return Pressable(
-        key: key,
-        onTap: () => _pickScope(scope),
-        builder: (context, pressed) => AnimatedContainer(
-          duration: Motion.fast,
-          curve: Curves.easeOut,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-          decoration: BoxDecoration(
-            color: selected
-                ? brandAccent.withValues(alpha: pressed ? 0.88 : 1)
-                : MeiloSkin.segmentTrack(dark),
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Text(
-            label,
-            style: MeiloType.footnote(tracking).copyWith(
-              color: selected ? onAccent : MeiloSkin.text(dark),
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+      // 选中态文字压在品牌强调色滑块上：浅色绯红配白、深色纯白配黑，
+      // 文字色始终按强调色亮度反算（MeiloAccent.content），确保高对比度。
+      final labelColor = selected ? onAccent : MeiloSkin.sub(dark);
+      final labelStyle = MeiloType.footnote(tracking).copyWith(
+        fontSize: 13.5,
+        color: labelColor,
+        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+      );
+      return Expanded(
+        child: Pressable(
+          key: key,
+          onTap: () => _pickScope(scope),
+          builder: (context, pressed) => Center(
+            child: AnimatedDefaultTextStyle(
+              duration: reduced ? Duration.zero : const Duration(milliseconds: 240),
+              curve: Curves.easeOutCubic,
+              style: labelStyle,
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: labelStyle,
+              ),
             ),
           ),
         ),
@@ -1303,22 +1310,59 @@ class MusicSearchViewState extends State<MusicSearchView> {
 
     return Semantics(
       label: '搜索范围',
-      child: Row(
+      child: AnimatedContainer(
         key: const ValueKey('music-search-scope'),
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          pill(
-            '全网',
-            _SearchScope.online,
-            const ValueKey('search-scope-online'),
-          ),
-          const SizedBox(width: 8),
-          pill(
-            '音乐库',
-            _SearchScope.library,
-            const ValueKey('search-scope-library'),
-          ),
-        ],
+        duration: reduced ? Duration.zero : const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+        height: 36,
+        decoration: BoxDecoration(
+          color: MeiloSkin.segmentTrack(dark),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: MeiloSkin.hairline(dark), width: 0.5),
+        ),
+        padding: const EdgeInsets.all(3),
+        child: Stack(
+          children: <Widget>[
+            AnimatedAlign(
+              duration: reduced ? Duration.zero : const Duration(milliseconds: 240),
+              curve: Curves.easeOutCubic,
+              alignment: librarySelected ? Alignment.centerRight : Alignment.centerLeft,
+              child: FractionallySizedBox(
+                widthFactor: 0.5,
+                heightFactor: 1,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: brandAccent,
+                    borderRadius: BorderRadius.circular(15),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: dark
+                            ? const Color(0x4D000000)
+                            : brandAccent.withValues(alpha: 0.24),
+                        blurRadius: dark ? 6 : 8,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Row(
+              children: <Widget>[
+                label(
+                  '全网',
+                  _SearchScope.online,
+                  const ValueKey('search-scope-online'),
+                ),
+                label(
+                  '音乐库',
+                  _SearchScope.library,
+                  const ValueKey('search-scope-library'),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1338,15 +1382,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
     // 七个药丸排两行，不横向滚：这是一组固定的选项（不像栏目那样会变长），
     // 摆得下就全摆出来 —— 藏一半在右边要滑，等于把「咪咕只能检索」也一起藏了。
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        IosKit.rowInset,
-        0,
-        IosKit.rowInset,
-        12,
-      ),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
       child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
+        spacing: 6,
+        runSpacing: 6,
         children: <Widget>[
           for (final chip in chips) _pickChip(chip, dark, tracking),
         ],
@@ -1366,7 +1405,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
       label: _pickLabel(chip),
       selected: on,
       selectedColor: brandAccent,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
       labelStyle: MeiloType.footnote(tracking).copyWith(
         color: on ? onAccent : MeiloSkin.text(dark),
         fontWeight: on ? FontWeight.w600 : FontWeight.w500,
@@ -1607,6 +1646,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
   List<Widget> _librarySlivers(bool dark, double tracking) {
     final kw = _keyword;
     final results = _libraryResults;
+    final brandAccent = MeiloSkin.musicBrandAccent(
+      context,
+      override: SkinScope.maybeOf(context)?.accent,
+    );
 
     if (kw.isEmpty) {
       final total = results.totalCount;
@@ -1639,6 +1682,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
                 key: const ValueKey('search-switch-online-btn'),
                 label: '切到全网搜索',
                 dark: dark,
+                selected: true,
+                selectedColor: brandAccent,
                 onTap: () {
                   _controller.text = kw;
                   _pickScope(_SearchScope.online);
@@ -1648,7 +1693,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
                   vertical: 8,
                 ),
                 labelStyle: MeiloType.footnote(tracking).copyWith(
-                  color: MeiloSkin.text(dark),
+                  color: MeiloAccent.content(brandAccent),
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -2298,131 +2343,185 @@ class MusicSearchViewState extends State<MusicSearchView> {
     );
     final onAccent = MeiloAccent.content(brandAccent);
     final isActive = isActiveMusicTrack(widget.state, song: song);
-    return Builder(
-      builder: (rowContext) => IosListRow(
-        key: const ValueKey('search-top-result'),
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: brandAccent.withValues(alpha: dark ? 0.08 : 0.045),
+      ),
+      child: Builder(
+        builder: (rowContext) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: IosListRow(
+            key: const ValueKey('search-top-result'),
         leading: SizedBox(
-          width: 60,
-          height: 60,
-          child: Stack(
-            children: <Widget>[
-              Positioned.fill(
-                child: PlayingCoverOverlay(
-                  isActive: isActive,
-                  playing: widget.state.playing,
-                  borderRadius: MeiloSkin.radiusRowCover,
-                  child: CoverArt(
-                    url: cover,
-                    size: 60,
-                    radius: MeiloSkin.radiusRowCover,
-                    showBorder: true,
-                  ),
+          width: 64,
+          height: 64,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: const Color(0x3D000000),
+                  blurRadius: 8,
+                  offset: const Offset(0, 3),
                 ),
-              ),
-              Positioned(
-                right: 0,
-                bottom: 0,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 3,
-                    vertical: 1,
-                  ),
-                  decoration: const BoxDecoration(
-                    color: Color(0x99000000),
-                    borderRadius: BorderRadius.only(
-                      topLeft: Radius.circular(6),
-                      bottomRight: Radius.circular(MeiloSkin.radiusRowCover),
-                    ),
-                  ),
-                  child: Text(
-                    row.source.label.replaceAll('音乐', ''),
-                    style: const TextStyle(
-                      fontSize: 8.5,
-                      height: 1.15,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xE6FFFFFF),
+              ],
+            ),
+            child: Stack(
+              children: <Widget>[
+                Positioned.fill(
+                  child: PlayingCoverOverlay(
+                    isActive: isActive,
+                    playing: widget.state.playing,
+                    borderRadius: 10,
+                    child: CoverArt(
+                      url: cover,
+                      size: 64,
+                      radius: 10,
+                      showBorder: true,
                     ),
                   ),
                 ),
-              ),
-            ],
+                Positioned(
+                  right: 0,
+                  bottom: 0,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 3,
+                      vertical: 1,
+                    ),
+                    decoration: const BoxDecoration(
+                      color: Color(0x99000000),
+                      borderRadius: BorderRadius.only(
+                        topLeft: Radius.circular(6),
+                        bottomRight: Radius.circular(10),
+                      ),
+                    ),
+                    child: Text(
+                      row.source.label.replaceAll('音乐', ''),
+                      style: const TextStyle(
+                        fontSize: 8.5,
+                        height: 1.15,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xE6FFFFFF),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
         title: row.title,
         titleMaxLines: 1,
-        titleWeight: FontWeight.w600,
-        subtitleWidget: Row(
+        titleWeight: FontWeight.w700,
+        subtitleWidget: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            // 「歌曲 · 」是固定前缀，不参与争空间：套 Flexible 会让它在窄屏上
-            // 被压成「歌…」或者把整段副标题挤成两行，只留歌手那一段可伸缩。
-            Text(
-              '歌曲 · ',
-              style: MeiloType.footnote(tracking)
-                  .copyWith(color: MeiloSkin.sub(dark)),
-            ),
-            Flexible(
-              child: Text(
-                artist,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: MeiloType.footnote(tracking)
-                    .copyWith(color: MeiloSkin.sub(dark)),
-              ),
-            ),
-            // 保留完整副标题文本，供「歌手 · 专辑」的既有行契约检索；专辑不进
-            // 可见文案（可见的那段仍是「歌曲 · 歌手 · 平台」）。
-            if (fullSubtitle != artist)
-              Opacity(
-                opacity: 0,
-                child: SizedBox(
-                  width: 0,
-                  height: 0,
-                  child: OverflowBox(
-                    maxWidth: double.infinity,
-                    child: Text(fullSubtitle),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: brandAccent.withValues(alpha: dark ? 0.16 : 0.10),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    '最佳结果',
+                    style: MeiloType.caption1(tracking).copyWith(
+                      color: brandAccent,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
-              ),
-            Text(
-              ' · ${row.source.label}',
-              style: MeiloType.footnote(tracking)
-                  .copyWith(color: MeiloSkin.sub(dark)),
+                if (row.quality.isNotEmpty) ...<Widget>[
+                  const SizedBox(width: 6),
+                  _qualityTag(row.quality, dark, tracking),
+                ],
+                if (row.meta.isNotEmpty) ...<Widget>[
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      row.meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: MeiloType.caption1(tracking)
+                          .copyWith(color: MeiloSkin.faint(dark)),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 3),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                // 「歌曲 · 」是固定前缀，不参与争空间：套 Flexible 会让它在窄屏上
+                // 被压成「歌…」或者把整段副标题挤成两行，只留歌手那一段可伸缩。
+                Text(
+                  '歌曲 · ',
+                  style: MeiloType.footnote(tracking)
+                      .copyWith(color: MeiloSkin.sub(dark)),
+                ),
+                Flexible(
+                  child: Text(
+                    artist,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: MeiloType.footnote(tracking)
+                        .copyWith(color: MeiloSkin.sub(dark)),
+                  ),
+                ),
+                // 保留完整副标题文本，供「歌手 · 专辑」的既有行契约检索；专辑不进
+                // 可见文案（可见的那段仍是「歌曲 · 歌手 · 平台」）。
+                if (fullSubtitle != artist)
+                  Opacity(
+                    opacity: 0,
+                    child: SizedBox(
+                      width: 0,
+                      height: 0,
+                      child: OverflowBox(
+                        maxWidth: double.infinity,
+                        child: Text(fullSubtitle),
+                      ),
+                    ),
+                  ),
+                Flexible(
+                  fit: FlexFit.loose,
+                  child: Text(
+                    ' · ${row.source.label}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: MeiloType.footnote(tracking)
+                        .copyWith(color: MeiloSkin.sub(dark)),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
-        trailing: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: <Widget>[
-            if (row.quality.isNotEmpty)
-              _qualityTag(row.quality, dark, tracking),
-            const SizedBox(height: 2),
-            Text(
-              row.meta,
-              style: MeiloType.caption1(tracking)
-                  .copyWith(color: MeiloSkin.faint(dark)),
-            ),
-            const SizedBox(height: 4),
-            Pressable(
-              key: const ValueKey('search-top-result-play'),
-              onTap: () => _play(row),
-              builder: (context, pressed) => AnimatedScale(
-                scale: pressed ? 0.92 : 1.0,
-                duration: Motion.fast,
-                curve: Curves.easeOut,
-                child: Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: brandAccent,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(AppIcons.play, size: 19, color: onAccent),
-                ),
+        trailing: Pressable(
+          key: const ValueKey('search-top-result-play'),
+          onTap: () => _play(row),
+          builder: (context, pressed) => AnimatedScale(
+            scale: pressed ? 0.92 : 1.0,
+            duration: Motion.fast,
+            curve: Curves.easeOut,
+            child: Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: brandAccent,
+                shape: BoxShape.circle,
               ),
+              child: Icon(AppIcons.play, size: 19, color: onAccent),
             ),
-          ],
+          ),
         ),
         enabled: !_busy,
         onTap: () => _play(row),
@@ -2431,6 +2530,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
         onLongPress: song == null
             ? null
             : () => _showSongContextMenu(rowContext, row),
+      ),
+      ),
       ),
     );
   }
@@ -2730,6 +2831,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
   /// 宁可先摆一排歌手名让用户有东西点，也不摆一个空标题。
   List<Widget> _idleSlivers(bool dark, double tracking) {
     final board = _hotForSurface();
+    final brandAccent = MeiloSkin.musicBrandAccent(
+      context,
+      override: SkinScope.maybeOf(context)?.accent,
+    );
     return <Widget>[
       SliverToBoxAdapter(child: IosSectionHeader(board.$1)),
       SliverToBoxAdapter(
@@ -2740,19 +2845,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
             runSpacing: 8,
             children: <Widget>[
               for (final q in board.$2)
-                SurfaceChip(
-                  label: q,
-                  dark: dark,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 7,
-                  ),
-                  labelStyle: MeiloType.footnote(tracking).copyWith(
-                    color: MeiloSkin.text(dark),
-                    fontWeight: FontWeight.w500,
-                  ),
-                  onTap: () => _pickQuery(q),
-                ),
+                _hotWordPill(q, board.$2.indexOf(q), dark, tracking),
             ],
           ),
         ),
@@ -2772,9 +2865,11 @@ class MusicSearchViewState extends State<MusicSearchView> {
                 Expanded(
                   child: Text(
                     '历史搜索',
-                    style: MeiloType.footnote(
-                      tracking,
-                    ).copyWith(color: MeiloSkin.sub(dark), letterSpacing: 0.4),
+                    style: MeiloType.title3(tracking).copyWith(
+                      color: MeiloSkin.text(dark),
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.35,
+                    ),
                   ),
                 ),
                 Pressable(
@@ -2783,10 +2878,9 @@ class MusicSearchViewState extends State<MusicSearchView> {
                     padding: const EdgeInsets.only(left: 12),
                     child: Text(
                       '清空',
-                      style: MeiloType.footnote(tracking).copyWith(
-                        color: pressed
-                            ? MeiloSkin.text(dark)
-                            : MeiloSkin.faint(dark),
+                      style: MeiloType.subheadline(tracking).copyWith(
+                        color: brandAccent,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ),
@@ -2798,11 +2892,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
+            child: IosGroupedCard(
+              dark: dark,
               children: <Widget>[
-                for (final q in _history) _historyChip(q, dark, tracking),
+                for (final q in _history) _historyRow(q, dark, tracking),
               ],
             ),
           ),
@@ -2815,8 +2908,11 @@ class MusicSearchViewState extends State<MusicSearchView> {
             padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
             child: Text(
               '浏览分类',
-              style: MeiloType.footnote(tracking)
-                  .copyWith(color: MeiloSkin.sub(dark), letterSpacing: 0.4),
+              style: MeiloType.title3(tracking).copyWith(
+                color: MeiloSkin.text(dark),
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.35,
+              ),
             ),
           ),
         ),
@@ -2839,47 +2935,105 @@ class MusicSearchViewState extends State<MusicSearchView> {
     ];
   }
 
-  /// 一枚可搜、可单独删除的最近搜索芯片。删除只动这一条，整块「清空」照旧。
-  Widget _historyChip(String word, bool dark, double tracking) {
-    final maxChipWidth = (MediaQuery.sizeOf(context).width -
-            IosKit.rowInset * 2 -
-            48)
-        .clamp(120.0, 280.0);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Flexible(
-          child: SurfaceChip(
-            label: word,
-            dark: dark,
-            maxWidth: maxChipWidth,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-            labelStyle: MeiloType.footnote(
-              tracking,
-            ).copyWith(color: MeiloSkin.text(dark), fontWeight: FontWeight.w500),
-            onTap: () => _pickQuery(word),
+  /// 一枚 Apple Music 风格的编辑型「热门搜索」药丸：玻璃底、发丝边，前三名
+  /// 带一枚品牌色小点，其余用轻量放大镜；按下时给 0.97 的触觉缩放。
+  Widget _hotWordPill(String word, int rank, bool dark, double tracking) {
+    final brandAccent = MeiloSkin.musicBrandAccent(
+      context,
+      override: SkinScope.maybeOf(context)?.accent,
+    );
+    return Pressable(
+      onTap: () => _pickQuery(word),
+      builder: (context, pressed) => AnimatedScale(
+        scale: pressed ? 0.97 : 1.0,
+        duration: Motion.press,
+        curve: Curves.easeOut,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+          decoration: BoxDecoration(
+            color: MeiloSkin.segmentTrack(dark),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: MeiloSkin.hairline(dark), width: 0.5),
           ),
-        ),
-        Semantics(
-          label: '删除搜索历史 $word',
-          button: true,
-          child: GestureDetector(
-            key: ValueKey('search-history-del-$word'),
-            behavior: HitTestBehavior.opaque,
-            onTap: () => _deleteHistory(word),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-              child: Center(
-                child: Icon(
-                  AppIcons.close,
-                  size: 13,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (rank < 3)
+                Container(
+                  width: 5,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: brandAccent,
+                    shape: BoxShape.circle,
+                  ),
+                )
+              else
+                Icon(
+                  CupertinoIcons.search,
+                  size: 12,
                   color: MeiloSkin.faint(dark),
                 ),
+              const SizedBox(width: 5),
+              Text(
+                word,
+                style: MeiloType.footnote(tracking).copyWith(
+                  color: MeiloSkin.text(dark),
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 一行可搜、可单独删除的最近搜索。删除只动这一条，整块「清空」照旧。
+  Widget _historyRow(String word, bool dark, double tracking) {
+    return IosListRow(
+      leading: Container(
+        width: 28,
+        height: 28,
+        decoration: BoxDecoration(
+          color: MeiloSkin.segmentTrack(dark),
+          shape: BoxShape.circle,
+        ),
+        child: Icon(
+          CupertinoIcons.clock,
+          size: 15,
+          color: MeiloSkin.sub(dark),
+        ),
+      ),
+      subtitleWidget: Text(
+        word,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: MeiloType.subheadline(tracking).copyWith(
+          color: MeiloSkin.text(dark),
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      trailing: Semantics(
+        label: '删除搜索历史 $word',
+        button: true,
+        child: GestureDetector(
+          key: ValueKey('search-history-del-$word'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _deleteHistory(word),
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Center(
+              child: Icon(
+                AppIcons.close,
+                size: 14,
+                color: MeiloSkin.faint(dark),
               ),
             ),
           ),
         ),
-      ],
+      ),
+      onTap: () => _pickQuery(word),
     );
   }
 

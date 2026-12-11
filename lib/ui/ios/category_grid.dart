@@ -278,19 +278,22 @@ class _CategoryCard extends StatelessWidget {
             curve: curve,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(14),
+              // Apple Music Browse 卡：三段对角渐变，中间一段是两头的混合，
+              // 色彩过渡比两段线性更绵密，不会出现突兀的接缝。
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: [tile.start, tile.end],
+                colors: <Color>[
+                  tile.start,
+                  Color.lerp(tile.start, tile.end, 0.52)!,
+                  tile.end,
+                ],
               ),
-              // 按下时阴影收短、变浅，再补一道发丝高光当作顶部镜面边缘，
-              // 渐变色块才有 Apple Music 那种"薄片叠起来"的层次。
-              border: active
-                  ? Border.all(
-                      color: Colors.white.withValues(alpha: 0.16),
-                      width: 0.5,
-                    )
-                  : null,
+              // 按下时阴影收短、变浅，再补一道 0.5px 镜面发丝边当作玻璃边缘。
+              border: Border.all(
+                color: Colors.white.withValues(alpha: active ? 0.28 : 0.16),
+                width: 0.5,
+              ),
               boxShadow: [
                 BoxShadow(
                   color: tile.start.withValues(alpha: active ? 0.10 : 0.22),
@@ -303,19 +306,68 @@ class _CategoryCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(14),
               child: Stack(
                 children: [
+                  // 右上角的大气高光球：白色 24% 化到透明，给色块一层
+                  // Apple Music 那种"光从玻璃后面透出来"的纵深。
+                  const Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: RadialGradient(
+                          center: Alignment.topRight,
+                          radius: 0.9,
+                          colors: <Color>[
+                            Color(0x3DFFFFFF),
+                            Color(0x00FFFFFF),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  // 英雄图标后面的一圈同心半透明装饰环，旋转图标就有了落脚点。
                   Positioned(
-                    right: -6,
-                    top: -10,
+                    right: -14,
+                    top: -18,
+                    child: Container(
+                      width: 116,
+                      height: 116,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.10),
+                          width: 1,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 2,
+                    top: 2,
                     child: Transform.rotate(
-                      angle: -8 * math.pi / 180,
+                      angle: -10 * math.pi / 180,
                       child: AnimatedScale(
                         scale: active ? 1.06 : 1.0,
                         duration: duration,
                         curve: curve,
                         child: Icon(
                           tile.icon,
-                          size: 64,
-                          color: Colors.white.withValues(alpha: 0.22),
+                          size: 66,
+                          color: Colors.white.withValues(alpha: 0.26),
+                        ),
+                      ),
+                    ),
+                  ),
+                  // 底部压暗蒙版：从底缘向上到 55% 由黑 22% 化到透明，
+                  // 保证任何渐变对上的白字都有足够对比度。
+                  const Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.bottomCenter,
+                          end: Alignment(0, -0.1),
+                          colors: <Color>[
+                            Color(0x38000000),
+                            Color(0x00000000),
+                          ],
+                          stops: <double>[0, 0.55],
                         ),
                       ),
                     ),
@@ -330,7 +382,16 @@ class _CategoryCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: MeiloType.headline(tracking).copyWith(
                         color: Colors.white,
+                        fontSize: 17,
                         fontWeight: FontWeight.w700,
+                        letterSpacing: -0.3,
+                        shadows: const <Shadow>[
+                          Shadow(
+                            color: Color(0x33000000),
+                            blurRadius: 4,
+                            offset: Offset(0, 1),
+                          ),
+                        ],
                       ),
                     ),
                   ),
