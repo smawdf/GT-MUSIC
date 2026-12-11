@@ -198,6 +198,15 @@ void main() {
     await tester.pump();
   }
 
+  /// iOS 26 Browse 态：初始打开不弹键盘，范围切换条 / 历史 / 热门都不在树上。
+  /// 要断言这些控件，必须先聚焦玻璃搜索胶囊进入 Focused 态。
+  Future<void> focus(WidgetTester tester) async {
+    await tester.tap(find.byType(CupertinoTextField));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+  }
+
   Future<void> type(WidgetTester tester, String text) async {
     await tester.enterText(find.byType(EditableText), text);
     await tester.pump();
@@ -205,15 +214,22 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('全宽范围切换：滑块从 centerLeft 滑向 centerRight，在线模式 IosSegmented 唯一', (tester) async {
+  testWidgets('Browse 态无键盘无筛选；聚焦后玻璃范围切换条滑块从 centerLeft 滑向 centerRight', (tester) async {
     await pumpView(
       tester,
       rowSearcher: (kind, kw, sources) async => const <MusicSearchRow>[],
     );
-    // 前置守卫：在线默认态才检查分段唯一性（音乐库模式本就没有类型分段）。
-    expect(find.byType(IosSegmented), findsOneWidget);
-    // 前置守卫：无词空态才摆历史搜索（点词搜索后这一面换成结果，历史会隐藏）。
+    // 前置守卫：iOS 26 Browse 落地态只有大标题 + 浏览分类 + 底部搜索 Dock，
+    // 没有范围切换条 / 类型药丸 / 历史 / 热词，也没有 IosSegmented。
+    expect(find.byKey(const ValueKey('search-large-title')), findsOneWidget);
+    expect(find.text('浏览分类'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-search-scope')), findsNothing);
     expect(find.text('历史搜索'), findsNothing);
+
+    await focus(tester);
+    // Focused 态才亮出单玻璃范围切换条（不再有 IosSegmented）。
+    expect(find.byType(IosSegmented), findsNothing);
+    expect(find.text('历史搜索'), findsNothing); // 无历史时热词面不含历史标题
 
     final scope = find.byKey(const ValueKey('music-search-scope'));
     expect(scope, findsOneWidget);
@@ -247,7 +263,7 @@ void main() {
       },
       rowSearcher: (kind, kw, sources) async => const <MusicSearchRow>[],
     );
-    await tester.pump();
+    await focus(tester);
 
     expect(find.text('历史搜索'), findsOneWidget);
     expect(find.text('清空'), findsOneWidget);
@@ -298,8 +314,8 @@ void main() {
       },
       rowSearcher: (kind, kw, sources) async => const <MusicSearchRow>[],
     );
-    await tester.pump();
-    // 前置守卫：历史词在空态可见。
+    await focus(tester);
+    // 前置守卫：历史词在聚焦空态可见。
     expect(find.text('稻香'), findsOneWidget);
     await tester.tap(find.text('稻香'));
     await tester.pump(const Duration(milliseconds: 400));
@@ -386,12 +402,17 @@ void main() {
       ),
     );
     await tester.pump();
-    // 前置守卫：全新搜索默认 autofocus，焦点态本就会亮出取消键；这里只验
-    // 「输入后取消键仍在 / 点它清词」这条既有契约。
+    // iOS 26：全新搜索 Browse 落地态不弹键盘；输入后有词即进入激活态，
+    // 底部右侧玻璃球从「关闭」换成 Semantics('取消搜索') 的 ✕ orb（无「取消」文字）。
     await tester.enterText(find.byType(CupertinoTextField), '晴天');
     await tester.pump();
     expect(find.byKey(const ValueKey('search-cancel-btn')), findsOneWidget);
-    expect(find.text('取消'), findsOneWidget);
+    expect(find.text('取消'), findsNothing);
+    expect(
+      find.bySemanticsLabel('取消搜索'),
+      findsWidgets,
+      reason: '取消是圆形玻璃球，靠语义标签暴露给无障碍/测试',
+    );
     // 取消键从屏外滑入，等一帧动画走完再点，否则中心点在 390dp 之外。
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.byKey(const ValueKey('search-cancel-btn')));
@@ -413,8 +434,7 @@ void main() {
       },
       rowSearcher: (kind, kw, sources) async => const <MusicSearchRow>[],
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
+    await focus(tester);
 
     expect(find.text('清空'), findsOneWidget);
     expect(find.byKey(const ValueKey('search-history-del-晴天')), findsOneWidget);
@@ -445,13 +465,14 @@ void main() {
     await type(tester, '晴天');
 
     expect(find.byKey(const ValueKey('search-top-result')), findsOneWidget);
-    // 被挑中的那首只在最佳结果卡里出现一次，下面的列表已经跳过它。
+    // iOS 26：最佳结果是独立 Elevated Hero 卡，被挑中的那首已从下面编号列表移除，
+    // 不再重复（列表里只有「夜曲」）。
     expect(
       find.descendant(
         of: find.byType(IosGroupedSliver),
         matching: find.text('晴天'),
       ),
-      findsOneWidget,
+      findsNothing,
     );
     expect(find.text('夜曲'), findsOneWidget);
     expect(find.text('歌曲（2）'), findsOneWidget);

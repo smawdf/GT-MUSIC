@@ -6,14 +6,18 @@
 library;
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart' show Colors;
+import 'package:flutter/material.dart' show BorderRadius, Colors, Curves;
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart'
+    show GlassQuality;
 
 import '../../core/meilo_skin.dart';
 import '../../core/meilo_type.dart';
 import '../../core/motion.dart';
+import '../../core/nav_glass_shell.dart';
 import '../../core/skin_controller.dart';
 import 'app_icons.dart';
 import 'kit.dart';
+import 'nav.dart' show IosGlassPillButton;
 
 class IosSearchField extends StatefulWidget {
   const IosSearchField({
@@ -31,6 +35,7 @@ class IosSearchField extends StatefulWidget {
     this.onSubmitted,
     this.onCancel,
     this.showCancel = false,
+    this.glass = false,
   });
 
   final TextEditingController controller;
@@ -51,6 +56,10 @@ class IosSearchField extends StatefulWidget {
   /// 搜索页聚焦/有字时挂在胶囊右侧的「取消」。为空时其它调用方零变化。
   final VoidCallback? onCancel;
   final bool showCancel;
+
+  /// iOS 26 液态玻璃浮层胶囊：交给 [navGlassShell] 出真折射/高光材质，
+  /// 而非原来的纯色 segmentTrack。默认 false，老调用方观感不变。
+  final bool glass;
 
   @override
   State<IosSearchField> createState() => _IosSearchFieldState();
@@ -140,92 +149,118 @@ class _IosSearchFieldState extends State<IosSearchField> {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
         Expanded(
-          child: AnimatedContainer(
+          // 搜索胶囊内容：放大镜 + 输入框 + 有字才出现的清空键。
+          // 玻璃分支交给 navGlassShell 画材质，这一行只负责布局，不叠自绘底色。
+          child: SizedBox(
             height: widget.height,
-            duration: reduced ? Duration.zero : Motion.fast,
-            curve: Curves.easeOut,
-            decoration: BoxDecoration(
-              // 液态玻璃：半透明表面 + 聚焦时一丝抬升，底下的取色画布能透上来。
-              color: focused
-                  ? (isDark
-                      ? Colors.white.withValues(alpha: 0.12)
-                      : Colors.white.withValues(alpha: 0.72))
-                  : MeiloSkin.segmentTrack(isDark),
-              borderRadius: BorderRadius.circular(widget.height / 2),
-              border: Border.all(color: borderColor, width: 0.5),
-              boxShadow: focused
-                  ? <BoxShadow>[
-                      BoxShadow(
-                        color: brandAccent.withValues(
-                          alpha: isDark ? 0.18 : 0.12,
-                        ),
-                        blurRadius: 12,
-                        offset: const Offset(0, 2),
+            child: Builder(
+              builder: (context) {
+                final skin = SkinScope.maybeOf(context);
+                final capsule = Row(
+                  children: <Widget>[
+                    const SizedBox(width: 14),
+                    AnimatedContainer(
+                      // 放大镜从静止的淡色平滑染向品牌强调色，和胶囊同一条曲线。
+                      duration: reduced ? Duration.zero : Motion.fast,
+                      curve: Curves.easeOut,
+                      color: focused ? brandAccent : muted,
+                      child: const Icon(AppIcons.searchCupertino, size: 18),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: CupertinoTextField(
+                        controller: widget.controller,
+                        focusNode: focus,
+                        autofocus: widget.autofocus,
+                        padding: EdgeInsets.zero,
+                        decoration: null,
+                        cursorColor: brandAccent,
+                        style: base.copyWith(color: MeiloSkin.text(isDark)),
+                        placeholder: widget.placeholder,
+                        placeholderStyle: placeholderTextStyle,
+                        textInputAction: TextInputAction.search,
+                        onSubmitted: widget.onSubmitted,
                       ),
-                    ]
-                  : const <BoxShadow>[],
-            ),
-            child: Row(
-              children: [
-                const SizedBox(width: 14),
-                AnimatedContainer(
-                  // 放大镜从静止的淡色平滑染向品牌强调色，和胶囊同一条曲线。
-                  duration: reduced ? Duration.zero : Motion.fast,
-                  curve: Curves.easeOut,
-                  color: focused ? brandAccent : muted,
-                  child: const Icon(AppIcons.searchCupertino, size: 18),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: CupertinoTextField(
-                    controller: widget.controller,
-                    focusNode: focus,
-                    autofocus: widget.autofocus,
-                    padding: EdgeInsets.zero,
-                    decoration: null,
-                    cursorColor: brandAccent,
-                    style: base.copyWith(color: MeiloSkin.text(isDark)),
-                    placeholder: widget.placeholder,
-                    placeholderStyle: placeholderTextStyle,
-                    textInputAction: TextInputAction.search,
-                    onSubmitted: widget.onSubmitted,
-                  ),
-                ),
-                // 有字才出现的清空键，和 iOS 搜索框同一套节奏。
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: widget.controller,
-                  builder: (context, value, _) {
-                    if (value.text.isEmpty) return const SizedBox(width: 14);
-                    return Semantics(
-                      label: widget.clearSemanticLabel,
-                      button: true,
-                      // P2-13：清除键的热区原来只有 17dp 字形那一小块（上下都点不到），
-                      // 现在把点按层撑到整行高（= 胶囊的 height，44），视觉尺寸不变。
-                      // 注意 Center 放在 GestureDetector **里面**：反过来的话
-                      // Center 会先把子级收成字形大小，命中区又缩回去了。
-                      child: SizedBox(
-                        height: widget.height,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: widget.controller.clear,
-                          child: Center(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
-                              child: Icon(
-                                AppIcons.clearCircled,
-                                size: 17,
-                                color: muted,
+                    ),
+                    // 有字才出现的清空键，和 iOS 搜索框同一套节奏。
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: widget.controller,
+                      builder: (context, value, _) {
+                        if (value.text.isEmpty) {
+                          return const SizedBox(width: 14);
+                        }
+                        return Semantics(
+                          label: widget.clearSemanticLabel,
+                          button: true,
+                          // P2-13：清除键的热区撑到整行高（= 胶囊 height），
+                          // Center 放在 GestureDetector 里面，命中区才是整行。
+                          child: SizedBox(
+                            height: widget.height,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: widget.controller.clear,
+                              child: Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                  child: Icon(
+                                    AppIcons.clearCircled,
+                                    size: 17,
+                                    color: muted,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ],
+                        );
+                      },
+                    ),
+                  ],
+                );
+
+                if (widget.glass) {
+                  // iOS 26 Liquid Glass：与底栏 / 迷你条同一枚 navGlassShell，
+                  // 光泽跟随皮肤折射/透明度；聚焦时按 0.35 点亮。standard
+                  // 档走轻量 shader，不抓整屏纹理，输入时逐帧重绘也稳。
+                  return navGlassShell(
+                    dark: isDark,
+                    refraction: skin?.glassRefraction,
+                    transparency: skin?.glassTransparency,
+                    radius: BorderRadius.circular(widget.height / 2),
+                    height: widget.height,
+                    quality: GlassQuality.standard,
+                    press: focused ? 0.35 : 0.0,
+                    child: capsule,
+                  );
+                }
+
+                return AnimatedContainer(
+                  duration: reduced ? Duration.zero : Motion.fast,
+                  curve: Curves.easeOut,
+                  decoration: BoxDecoration(
+                    color: focused
+                        ? (isDark
+                            ? Colors.white.withValues(alpha: 0.12)
+                            : Colors.white.withValues(alpha: 0.72))
+                        : MeiloSkin.segmentTrack(isDark),
+                    borderRadius: BorderRadius.circular(widget.height / 2),
+                    border: Border.all(color: borderColor, width: 0.5),
+                    boxShadow: focused
+                        ? <BoxShadow>[
+                            BoxShadow(
+                              color: brandAccent.withValues(
+                                alpha: isDark ? 0.18 : 0.12,
+                              ),
+                              blurRadius: 12,
+                              offset: const Offset(0, 2),
+                            ),
+                          ]
+                        : const <BoxShadow>[],
+                  ),
+                  child: capsule,
+                );
+              },
             ),
           ),
         ),
@@ -267,6 +302,135 @@ class _IosSearchFieldState extends State<IosSearchField> {
                     ),
                   )
                 : const SizedBox(width: 0),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// iOS 26 悬浮液态玻璃搜索 Dock。
+///
+/// 钉在页面底部、键盘上方；搜索胶囊走真 [navGlassShell]，右侧可挂一枚
+/// 同材质的圆形动作键（关闭 / 取消）。滚动视图请用 [dockHeight] + 16
+/// 预留底部净空，免得最后一行被玻璃盖住。
+class IosFloatingSearchDock extends StatelessWidget {
+  const IosFloatingSearchDock({
+    super.key,
+    required this.controller,
+    this.focusNode,
+    this.placeholder = '搜索',
+    this.autofocus = false,
+    this.textStyle,
+    this.placeholderStyle,
+    this.iconColor,
+    this.clearSemanticLabel = '清空搜索',
+    this.dark,
+    this.onSubmitted,
+    this.onActionTap,
+    this.actionSemanticLabel = '关闭搜索',
+    this.actionKey,
+    this.actionIcon,
+    this.hasActiveTrack = false,
+  });
+
+  final TextEditingController controller;
+  final FocusNode? focusNode;
+  final String placeholder;
+  final bool autofocus;
+  final TextStyle? textStyle;
+  final TextStyle? placeholderStyle;
+  final Color? iconColor;
+  final String clearSemanticLabel;
+  final bool? dark;
+  final ValueChanged<String>? onSubmitted;
+  final VoidCallback? onActionTap;
+  final String actionSemanticLabel;
+  final Key? actionKey;
+  final IconData? actionIcon;
+  final bool hasActiveTrack;
+
+  /// 滚动视图预留的净空基准：本 Dock 内容高 48，连同上下呼吸正好 68。
+  static const double dockHeight = 68;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = dark ?? iosIsDark(context);
+    final reduced = Motion.reduced(context);
+
+    // 键盘弹起时贴键盘上沿 +10；否则给迷你播放条（50dp）留出干净的一层玻璃缝。
+    final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
+    final double bottomPad = viewInsetsBottom > 0
+        ? viewInsetsBottom + 10
+        : (hasActiveTrack ? safeBottom + 68 : safeBottom + 12);
+
+    return Stack(
+      alignment: Alignment.bottomCenter,
+      children: <Widget>[
+        // 羽化 scrim：从透明渐变到页色，滚动内容在玻璃下自然溶解。
+        Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: <Color>[
+                    MeiloSkin.pageTop(isDark).withValues(alpha: 0),
+                    MeiloSkin.pageTop(isDark).withValues(alpha: 0.88),
+                  ],
+                  stops: const <double>[0, 1],
+                ),
+              ),
+            ),
+          ),
+        ),
+        AnimatedPadding(
+          duration: reduced ? Duration.zero : const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          padding: EdgeInsets.fromLTRB(
+            IosKit.rowInset,
+            10,
+            IosKit.rowInset,
+            bottomPad,
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: IosSearchField(
+                  controller: controller,
+                  focusNode: focusNode,
+                  placeholder: placeholder,
+                  height: 48,
+                  autofocus: autofocus,
+                  textStyle: textStyle,
+                  placeholderStyle: placeholderStyle,
+                  iconColor: iconColor,
+                  clearSemanticLabel: clearSemanticLabel,
+                  dark: isDark,
+                  onSubmitted: onSubmitted,
+                  glass: true,
+                  showCancel: false,
+                ),
+              ),
+              if (onActionTap != null) ...<Widget>[
+                const SizedBox(width: 10),
+                IosGlassPillButton(
+                  key: actionKey,
+                  width: 48,
+                  height: 48,
+                  semanticLabel: actionSemanticLabel,
+                  dark: isDark,
+                  onTap: onActionTap,
+                  child: Icon(
+                    actionIcon ?? AppIcons.close,
+                    size: 20,
+                    color: MeiloSkin.text(isDark),
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ],

@@ -10,6 +10,7 @@ library;
 
 import 'dart:convert';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/custom_playlist_store.dart';
@@ -282,6 +283,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
   }
 
+  /// iOS 26 Browse 态不弹键盘；范围切换条 / 类型药丸只在聚焦后出现。
+  Future<void> focus(WidgetTester tester) async {
+    await tester.tap(find.byType(CupertinoTextField));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+  }
+
   testWidgets('全网空态：展示浏览分类与 12 张曲风磁贴，点击摇滚直接发起搜索', (
     tester,
   ) async {
@@ -314,16 +323,22 @@ void main() {
     expect(asked, contains('摇滚'));
   });
 
-  testWidgets('作用域切换条默认全网，不与类型分段 IosSegmented 冲突', (
+  testWidgets('Browse 态无筛选控件；聚焦后玻璃范围切换条默认全网，类型药丸取代 IosSegmented', (
     tester,
   ) async {
     await pumpView(tester);
 
+    // iOS 26 Browse 落地态：顶部只有大标题 + 浏览分类，没有范围切换条。
+    expect(find.byKey(const ValueKey('music-search-scope')), findsNothing);
+    expect(find.byKey(const ValueKey('search-large-title')), findsOneWidget);
+
+    await focus(tester);
     expect(find.byKey(const ValueKey('music-search-scope')), findsOneWidget);
     expect(find.byKey(const ValueKey('search-scope-online')), findsOneWidget);
     expect(find.byKey(const ValueKey('search-scope-library')), findsOneWidget);
-    // 既有分段仍然只有一个（类型分段），作用域切换没有复用 IosSegmented。
-    expect(find.byType(IosSegmented), findsOneWidget);
+    // 类型分段已换成单行 search-kind-* 药丸，不再有 IosSegmented。
+    expect(find.byType(IosSegmented), findsNothing);
+    expect(find.byKey(const ValueKey('search-kind-song')), findsOneWidget);
   });
 
   // ── 3. 音乐库作用域 ────────────────────────────────────────────────────────
@@ -361,15 +376,16 @@ void main() {
       },
     );
 
-    // 切到音乐库：分段与平台药丸收起，placeholder 改写。
+    // 切到音乐库：先聚焦让范围切换条出现，类型药丸与来源 pill 收起。
+    await focus(tester);
     await tester.tap(find.byKey(const ValueKey('search-scope-library')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump();
 
-    expect(find.byType(IosSegmented), findsNothing);
+    expect(find.byKey(const ValueKey('search-kind-song')), findsNothing);
     expect(find.text('搜歌名、艺术家、专辑'), findsNothing);
-    expect(find.text('全部'), findsNothing);
+    expect(find.text('全部 ▾'), findsNothing);
     expect(find.text('在音乐库中搜索'), findsOneWidget);
     expect(find.text('搜索你的音乐库'), findsOneWidget);
 
@@ -382,8 +398,9 @@ void main() {
     expect(find.text('自建歌单'), findsOneWidget);
     expect(find.text('本地音乐'), findsOneWidget);
 
-    // 点收藏歌曲 → onOpenBook。
-    await tester.tap(find.text('晴天').last);
+    // 点收藏歌曲 → onOpenBook（用稳定 key，避免与歌单名 / 本地曲重名歧义）。
+    expect(find.byKey(const ValueKey('library-song-w1')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('library-song-w1')));
     await tester.pump();
     expect(opened, isNotEmpty);
   });
@@ -401,6 +418,7 @@ void main() {
       localTracks: sampleLocalTracks,
     );
 
+    await focus(tester);
     await tester.tap(find.byKey(const ValueKey('search-scope-library')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
@@ -415,8 +433,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump();
 
-    // 切回全网：类型分段恢复，关键词保留并真的问了一次在线检索。
-    expect(find.byType(IosSegmented), findsOneWidget);
+    // 切回全网：类型药丸恢复，关键词保留并真的问了一次在线检索。
+    expect(find.byKey(const ValueKey('search-kind-song')), findsOneWidget);
     expect(asked, contains('zzzznotfound'));
   });
 }

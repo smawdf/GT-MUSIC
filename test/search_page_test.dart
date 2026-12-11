@@ -49,13 +49,23 @@ void main() {
     final title = tester.widget<Text>(find.text('搜索'));
     expect(title.style?.fontSize, MeiloType.largeTitle(0).fontSize);
 
-    // 全页只有一个 CupertinoTextField（IosSearchField 内部那个）。
+    // 全页只有一个 CupertinoTextField（浮动 Dock 里 IosSearchField 内部那个），
+    // 且初始不自动弹键盘 —— 浏览落地态。
     expect(find.byType(IosSearchField), findsOneWidget);
     expect(find.byType(CupertinoTextField), findsOneWidget);
+    final field = tester.widget<CupertinoTextField>(find.byType(CupertinoTextField));
+    expect(field.autofocus, isFalse);
 
-    // 分类药丸仍在，行观感已换成 iOS 行（不再有旧纸面 FlatListRow）。
-    expect(find.byType(SurfaceChip), findsWidgets);
+    // 浏览态摆的是分类网格（其中含 SurfaceChip 分类格），不是横滑药丸条；
+    // 聚焦后的横滑分类药丸条单独在下方一测覆盖。
     expect(find.byType(FlatListRow), findsNothing);
     expect(IosKit.rowHeight, 52);
+  });
+
+  testWidgets('聚焦后摆横滑分类药丸（SurfaceChip）', (tester) async {
+    await pumpSearch(tester);
+    await tester.tap(find.byType(CupertinoTextField));
+    await tester.pumpAndSettle();
+    expect(find.byType(SurfaceChip), findsWidgets);
   });
 }

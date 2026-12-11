@@ -21,7 +21,6 @@ import 'package:gt_listen/music_book.dart';
 import 'package:gt_listen/music_lyrics.dart';
 import 'package:gt_listen/remote_catalog.dart';
 import 'package:gt_listen/state.dart';
-import 'package:gt_listen/ui/surface.dart';
 import 'package:gt_listen/ui/music_search_view.dart';
 import 'package:gt_listen/ui/mini_lyric.dart';
 import 'package:gt_listen/ui/lyrics_view.dart';
@@ -256,11 +255,14 @@ void main() {
       );
       await tester.pump();
 
-      // 第六格就是 B 站：点进去后走独立的 biliLoading，不再说「0 家源站」。
+      // 通过来源选择药丸切换到 B 站：走独立的 biliLoading，不再说「0 家源站」。
       await tester.enterText(find.byType(EditableText), '晴朗');
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.widgetWithText(SurfaceChip, 'B站').last);
+      await tester.tap(find.byKey(const ValueKey('search-source-picker')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.byKey(const ValueKey('search-source-option-B站')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
 

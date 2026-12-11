@@ -221,7 +221,9 @@ void main() {
       // 空态：一条结果行都没有（热词条不算结果）。
       expect(find.byType(FlatListRow), findsNothing);
 
-      // 题材胶囊仍在。
+      // 聚焦搜索框后露出快速题材药丸条。
+      await tester.tap(find.byType(CupertinoTextField));
+      await tester.pumpAndSettle();
       final chips = find.byType(SurfaceChip);
       expect(chips, findsWidgets);
       expect(find.text('全部'), findsOneWidget);
@@ -535,7 +537,7 @@ void main() {
       expect(find.text('白眉大侠'), findsNothing);
       expect(find.text('郭德纲单口相声全集'), findsNothing);
 
-      await tester.tap(find.byIcon(AppIcons.close));
+      await tester.tap(find.byIcon(AppIcons.close).first);
       await tester.pump();
       // 回到发现页要等 feed 重新落地（缓存命中也是一帧之后）。
       await tester.pump(const Duration(milliseconds: 100));

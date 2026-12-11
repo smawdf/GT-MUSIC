@@ -352,7 +352,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
                   .copyWith(color: MeiloSkin.faint(dark)),
             ),
           ),
-        IosSectionHeader('有声书（${_hits.length}）'),
+        _sectionHeader('有声书（${_hits.length}）', tracking, dark),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
           child: IosGroupedCard(
@@ -371,6 +371,21 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
           ),
         ),
       ],
+    );
+  }
+
+  /// Apple Music Title-3 分组标题：20 / w700 / -0.35 字距 / 正文墨色。
+  ///
+  /// 热门搜索、历史搜索、试试这些、有声书（N）全走这一处，空态与结果面
+  /// 不再出现「小灰 footnote」与「粗标题」混排。
+  Widget _sectionHeader(String text, double tracking, bool dark) {
+    return Text(
+      text,
+      style: MeiloType.title3(tracking).copyWith(
+        color: MeiloSkin.text(dark),
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.35,
+      ),
     );
   }
 
@@ -402,7 +417,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         if (_hot.isNotEmpty) ...[
-          const IosSectionHeader('热门搜索'),
+          _sectionHeader('热门搜索', tracking, dark),
           chips(_hot),
           const SizedBox(height: 18),
         ],
@@ -417,16 +432,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
             child: Row(
               children: <Widget>[
                 Expanded(
-                  child: Text(
-                    '历史搜索',
-                    // Apple Music Title-3：20 / w700 / 收紧字距，页面上真正的
-                    // 一块标题，不再是 footnote 的小灰字。
-                    style: MeiloType.title3(tracking).copyWith(
-                      color: MeiloSkin.text(dark),
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.35,
-                    ),
-                  ),
+                  child: _sectionHeader('历史搜索', tracking, dark),
                 ),
                 Pressable(
                   onTap: _clearHistory,
@@ -488,7 +494,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
           ),
           const SizedBox(height: 18),
         ],
-        const IosSectionHeader('试试这些'),
+        _sectionHeader('试试这些', tracking, dark),
         chips(_seedQueries),
       ],
     );

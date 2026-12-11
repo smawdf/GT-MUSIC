@@ -3,7 +3,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart'
-    show CupertinoActivityIndicator, CupertinoPageRoute;
+    show CupertinoActivityIndicator, CupertinoPageRoute, CupertinoTextField;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/app_mode.dart';
@@ -219,6 +219,9 @@ void main() {
         view.platformDispatcher.platformBrightnessTestValue = Brightness.light;
       });
       await pumpSearch(tester, ThemeMode.dark);
+      // iOS 26 三态：分类药丸聚焦后才出现。
+      await tester.tap(find.byType(CupertinoTextField));
+      await tester.pumpAndSettle();
 
       final chip = tester.widget<SurfaceChip>(
         find.widgetWithText(SurfaceChip, '全部'),

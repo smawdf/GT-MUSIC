@@ -254,15 +254,13 @@ class _SearchViewState extends State<SearchView> {
       });
       _scheduleRemote(kw);
     });
-    // 打开时轻柔聚焦；带关键词时把光标放到末尾，方便继续改词。
-    // 按分类浏览时不抢焦点 —— 键盘弹起来会遮掉半屏书单。
-    if (seedCategory.isEmpty) {
+    // 打开时不自动弹键盘：搜索框已浮在底部，落地先让用户看清
+    // 「按题材 / 按曲风」分类格与热词；带词进来时只把光标放到末尾，
+    // 用户轻点胶囊才聚焦。按分类浏览本来就不抢焦点。
+    if (seed.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _focusNode.requestFocus();
-        if (seed.isNotEmpty) {
-          _controller.selection = TextSelection.collapsed(offset: seed.length);
-        }
+        _controller.selection = TextSelection.collapsed(offset: seed.length);
       });
     }
     // 带词 / 带分类进来要真的搜一次。
@@ -576,41 +574,86 @@ class _SearchViewState extends State<SearchView> {
           // pageDecoration 铺满（纯色 / 渐变 / 封面取色三种模式同源），
           // Scaffold 自己透明 —— 否则首页封面、设置页行文字会从缝里透上来。
           backgroundColor: Colors.transparent,
+          resizeToAvoidBottomInset: false,
           body: SafeArea(
           bottom: false,
-          // 顶栏、搜索框、分类药丸全进滚动流：手指上推时只留 62dp 工具栏，
-          // 内容区因此多出一整屏呼吸空间（Apple Music 搜索页就是这个骨架）。
-          child: CustomScrollView(
-            controller: _scroll,
-            physics: const BouncingScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(),
-            ),
-            slivers: [
-              SliverPersistentHeader(
-                pinned: true,
-                delegate: IosTopBarDelegate(
-                  progress: _progress,
-                  // 折叠后才需要名字：写死「搜索」会和下面 34sp 大标题撞成两个同名标题。
-                  title: _keyword.isEmpty ? null : _keyword,
+          // 顶栏与大标题进滚动流；搜索框钉在底部悬浮玻璃 Dock 上，
+          // 内容滚到它下面去（真玻璃要有东西可折射），末尾留白保证不遮挡。
+          child: Stack(
+            children: <Widget>[
+              CustomScrollView(
+                controller: _scroll,
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
+                slivers: [
+                  SliverPersistentHeader(
+                    pinned: true,
+                    delegate: IosTopBarDelegate(
+                      progress: _progress,
+                      // 折叠后才需要名字：写死「搜索」会和下面 34sp 大标题撞成两个同名标题。
+                      title: _keyword.isEmpty ? null : _keyword,
+                      dark: dark,
+                      actions: [_closeButton(dark)],
+                      // 顶栏底衬取画布最顶端的颜色：渐变风格下不会比背景差一档。
+                      backgroundColor: MeiloSkin.pageTop(dark),
+                    ),
+                  ),
+                  SliverToBoxAdapter(child: _searchHeader(dark, tracking)),
+                  // 空态第一屏让分类格「按题材 / 按曲风」干净呈现；
+                  // 聚焦或有内容时再露出横滑热词药丸，方便快速改词。
+                  if (isShowingResults || _focusNode.hasFocus)
+                    SliverToBoxAdapter(
+                      child: _categoryStrip(dark, tracking, quickQueries),
+                    ),
+                  if (isShowingResults)
+                    ..._resultSlivers(
+                      dark,
+                      tracking,
+                      hasKeyword: hasKeyword,
+                      selectedCategory: selectedCategory,
+                    )
+                  else
+                    ..._preStateSlivers(dark, tracking),
+                ],
+              ),
+              // iOS 26 悬浮玻璃搜索栏：键盘弹起贴键盘，平时浮在迷你条上方。
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: IosFloatingSearchDock(
+                  controller: _controller,
+                  focusNode: _focusNode,
+                  placeholder: '搜索书名、演播者或拼音',
+                  autofocus: false,
+                  textStyle: MeiloType.body(tracking),
+                  placeholderStyle: MeiloType.subheadline(tracking),
+                  iconColor: MeiloSkin.faint(dark),
+                  clearSemanticLabel: '清空搜索',
                   dark: dark,
-                  actions: [_closeButton(dark)],
-                  // 顶栏底衬取画布最顶端的颜色：渐变风格下不会比背景差一档。
-                  backgroundColor: MeiloSkin.pageTop(dark),
+                  hasActiveTrack: widget.state.hasActiveTrack,
+                  onSubmitted: (kw) {
+                    _search(kw.trim());
+                    _focusNode.unfocus();
+                  },
+                  actionKey: (_controller.text.isNotEmpty || _focusNode.hasFocus)
+                      ? const ValueKey('search-cancel-btn')
+                      : const ValueKey('search-close-btn'),
+                  actionSemanticLabel:
+                      (_controller.text.isNotEmpty || _focusNode.hasFocus)
+                          ? '取消搜索'
+                          : '关闭搜索',
+                  onActionTap: () {
+                    if (_controller.text.isNotEmpty || _focusNode.hasFocus) {
+                      _search('');
+                      _focusNode.unfocus();
+                    } else {
+                      widget.onClose();
+                    }
+                  },
                 ),
               ),
-              SliverToBoxAdapter(child: _searchHeader(dark, tracking)),
-              SliverToBoxAdapter(
-                child: _categoryStrip(dark, tracking, quickQueries),
-              ),
-              if (isShowingResults)
-                ..._resultSlivers(
-                  dark,
-                  tracking,
-                  hasKeyword: hasKeyword,
-                  selectedCategory: selectedCategory,
-                )
-              else
-                ..._preStateSlivers(dark, tracking),
             ],
           ),
         ),
@@ -651,49 +694,15 @@ class _SearchViewState extends State<SearchView> {
   }
 
   Widget _searchHeader(bool dark, double tracking) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ValueListenableBuilder<double>(
-          valueListenable: _progress,
-          builder: (context, p, child) => Opacity(
-            key: const ValueKey<String>('book-search-large-title'),
-            opacity: (1.0 - p * 1.45).clamp(0.0, 1.0),
-            child: IgnorePointer(ignoring: p > 0.45, child: child),
-          ),
-          child: const IosLargeTitle('搜索'),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            IosKit.rowInset,
-            0,
-            IosKit.rowInset,
-            12,
-          ),
-          child: IosSearchField(
-            controller: _controller,
-            focusNode: _focusNode,
-            placeholder: '搜索书名、演播者或拼音',
-            // 按分类进来（点发现页题材胶囊）不自动弹键盘：键盘一占就是半屏，
-            // 刚打开的类目列表只剩两三行可看。
-            autofocus: (widget.initialCategory ?? '').trim().isEmpty,
-            textStyle: MeiloType.body(tracking),
-            placeholderStyle: MeiloType.subheadline(tracking),
-            iconColor: MeiloSkin.faint(dark),
-            clearSemanticLabel: '清空搜索',
-            dark: dark,
-            // 有字或聚焦才展开「取消」，和 Apple Music 搜索页同一节奏。
-            showCancel: _controller.text.isNotEmpty || _focusNode.hasFocus,
-            onCancel: () {
-              if (_controller.text.isNotEmpty) {
-                _search('');
-              } else {
-                _focusNode.unfocus();
-              }
-            },
-          ),
-        ),
-      ],
+    // 顶部只剩随滚动淡出的大标题；搜索框已移到屏幕底部悬浮玻璃 Dock。
+    return ValueListenableBuilder<double>(
+      valueListenable: _progress,
+      builder: (context, p, child) => Opacity(
+        key: const ValueKey<String>('book-search-large-title'),
+        opacity: (1.0 - p * 1.45).clamp(0.0, 1.0),
+        child: IgnorePointer(ignoring: p > 0.45, child: child),
+      ),
+      child: const IosLargeTitle('搜索'),
     );
   }
 
@@ -741,10 +750,13 @@ class _SearchViewState extends State<SearchView> {
   /// 与全站同一套口径（[calculateBottomInset]：实测栏高 + 呼吸缝），不再手写
   /// 120 这种常量 —— 手写的在别人机型上不是差一截，就是小屏上多出一片空。
   double get _bottomInset => calculateBottomInset(
-    context,
-    hasActiveTrack: widget.state.hasActiveTrack,
-    measured: widget.state.bottomClusterHeight,
-  );
+        context,
+        hasActiveTrack: widget.state.hasActiveTrack,
+        measured: widget.state.bottomClusterHeight,
+      ) +
+      // 悬浮搜索 Dock 比常驻底栏更高，滚动内容额外让出这段净空。
+      IosFloatingSearchDock.dockHeight +
+      16;
 
   List<Widget> _preStateSlivers(bool dark, double tracking) {
     // 空态的三个入口（试试这些 / 按题材）都得跟着模式走：音乐模式下还给听书的

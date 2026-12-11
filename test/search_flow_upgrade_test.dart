@@ -98,6 +98,14 @@ Future<void> settle(WidgetTester tester) async {
   await tester.pump();
 }
 
+/// iOS 26 Browse 态不弹键盘，范围切换条 / 类型药丸要聚焦后才出现。
+Future<void> focus(WidgetTester tester) async {
+  await tester.tap(find.byType(CupertinoTextField));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+  await tester.pump();
+}
+
 Widget host({
   required AppState state,
   required Widget child,
@@ -214,6 +222,7 @@ void main() {
       localTracks: const <LocalTrack>[],
     );
 
+    await focus(tester);
     await tester.tap(find.byKey(const ValueKey('search-scope-library')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 150));
@@ -351,6 +360,7 @@ void main() {
         startIndex = index;
       },
     );
+    await focus(tester);
     await tester.tap(find.byKey(const ValueKey('search-scope-library')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
@@ -381,7 +391,7 @@ void main() {
 
   // ── 4. Autofocus ──────────────────────────────────────────────────────────
 
-  testWidgets('带词 / 听书面进来 autofocus=false，全新搜索 autofocus=true', (
+  testWidgets('Browse 落地态 autofocus=false：全新搜索 / 带词 / 听书面都不弹键盘', (
     tester,
   ) async {
     await pumpView(
@@ -405,18 +415,18 @@ void main() {
       rowSearcher: (kind, kw, sources) async => const <MusicSearchRow>[],
     );
     field = tester.widget<IosSearchField>(find.byType(IosSearchField));
-    expect(field.autofocus, isTrue, reason: '从底部入口进来应自动聚焦');
+    expect(field.autofocus, isFalse, reason: 'iOS 26 Browse 态永不自动弹键盘');
   });
 
   // ── 5. 深色模式对比度 ─────────────────────────────────────────────────────
 
-  testWidgets('深色模式选中 scope pill 文字与底色不撞色', (tester) async {
+  testWidgets('深色模式选中 scope 玻璃滑块文字与底色不撞色', (tester) async {
     await pumpView(
       tester,
       dark: true,
       rowSearcher: (kind, kw, sources) async => const <MusicSearchRow>[],
     );
-    await tester.pump();
+    await focus(tester);
 
     final onlinePill = tester.widget<Text>(
       find.descendant(
@@ -426,30 +436,44 @@ void main() {
     );
     final textColor = onlinePill.style?.color;
     expect(textColor, isNotNull);
-    // 深色模式品牌强调色是白色，选中文字必须反算成黑色
+    // 深色模式玻璃拇指是 Color(0x2EFFFFFF) / 品牌白，选中文字走
+    // MeiloAccent.content 反算（高对比度），绝不能也是白色。
     expect(textColor, isNot(Colors.white));
   });
 
-  testWidgets('深色模式平台 chip「全部」文字与底色不撞色', (tester) async {
+  testWidgets('深色模式来源药丸「全部 ▾」与类型 pill 文字与底色不撞色', (tester) async {
     await pumpView(
       tester,
       dark: true,
       rowSearcher: (kind, kw, sources) async => const <MusicSearchRow>[],
     );
-    await tester.pump();
+    await focus(tester);
 
-    // 「全部」chip 是 SurfaceChip，文字色走 AnimatedDefaultTextStyle。
-    // 找到它祖先的 DefaultTextStyle（动画完成后的值）。
-    final allText = find.text('全部');
-    expect(allText, findsOneWidget);
-    final defaultStyle = tester.widget<DefaultTextStyle>(
-      find.ancestor(
-        of: allText,
-        matching: find.byType(DefaultTextStyle),
-      ).last,
+    // iOS 26：来源筛选已是紧凑玻璃药丸 search-source-picker（`全部 ▾`），
+    // 未选中时中性玻璃底 Color(0x2EFFFFFF)，文字走 MeiloSkin.text(dark)。
+    // 深色主题下正文就是白色 —— 它压在半透明深色玻璃上才是高对比度（旧
+    // SurfaceChip 是实心浅底才需要反黑）；这里只验文字有明确可读颜色，
+    // 不再是 SurfaceChip('全部') 的 AnimatedDefaultTextStyle 缺省色。
+    final sourcePill = find.byKey(const ValueKey('search-source-picker'));
+    expect(sourcePill, findsOneWidget);
+    final sourceText = tester.widget<Text>(
+      find.descendant(of: sourcePill, matching: find.text('全部 ▾')),
     );
-    expect(defaultStyle.style.color, isNotNull);
-    expect(defaultStyle.style.color, isNot(Colors.white));
+    expect(sourceText.style?.color, isNotNull);
+    expect(sourceText.style!.color!.a, 1.0, reason: '文字必须完全不透明才可读');
+
+    // 类型 pill 未选中态同样是玻璃底 + MeiloSkin.text(dark)，文字色走
+    // AnimatedDefaultTextStyle（Text 本身不带 style）。
+    final songPill = find.byKey(const ValueKey('search-kind-song'));
+    expect(songPill, findsOneWidget);
+    final songStyle = tester.widget<AnimatedDefaultTextStyle>(
+      find.descendant(
+        of: songPill,
+        matching: find.byType(AnimatedDefaultTextStyle),
+      ),
+    );
+    expect(songStyle.style.color, isNotNull);
+    expect(songStyle.style.color!.a, 1.0, reason: '文字必须完全不透明才可读');
   });
 
   // ── 6. Cupertino 刷新 / 加载 ──────────────────────────────────────────────
