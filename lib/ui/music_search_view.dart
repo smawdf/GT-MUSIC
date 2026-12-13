@@ -4,10 +4,10 @@ import 'package:flutter/cupertino.dart'
     show
         CupertinoActivityIndicator,
         CupertinoIcons,
-        CupertinoSliverRefreshControl,
-        showCupertinoModalPopup;
+        CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/meilo_accent.dart';
@@ -39,6 +39,7 @@ import 'ios/category_grid.dart';
 import 'ios/kit.dart';
 import 'ios/nav.dart';
 import 'ios/search_field.dart';
+import 'ios/sheet.dart' show IosSheetGrip, IosSheetPlate, showIosModalSheet;
 import 'ios/swipe_track_row.dart' show AppleSwipeTrackRow;
 import 'surface.dart';
 import 'toast.dart' show showToast;
@@ -127,6 +128,7 @@ class MusicSearchView extends StatefulWidget {
     this.localMusicStore,
     this.onOpenCustomPlaylist,
     this.onPlayLocalTracks,
+    this.transitionAnimation,
   });
 
   final AppState state;
@@ -214,6 +216,9 @@ class MusicSearchView extends StatefulWidget {
   /// 点本地曲目：宿主收编、排队列并起播（走 local: 前缀那条播放链）。
   final Future<void> Function(List<LocalTrack> tracks, int startIndex)?
   onPlayLocalTracks;
+
+  /// 宿主传入的搜索层进出场时钟；null 时 Dock 走原样渲染（完全向后兼容）。
+  final Animation<double>? transitionAnimation;
 
   @override
   State<MusicSearchView> createState() => MusicSearchViewState();
@@ -1140,6 +1145,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
                   clearSemanticLabel: '清空搜索',
                   dark: dark,
                   hasActiveTrack: widget.state.hasActiveTrack,
+                  transitionAnimation: widget.transitionAnimation,
                   actionKey: _searchActive
                       ? const ValueKey('search-cancel-btn')
                       : const ValueKey('search-close-btn'),
@@ -1203,40 +1209,75 @@ class MusicSearchViewState extends State<MusicSearchView> {
           duration: Motion.fast,
         ),
         // 悬浮搜索栏占据底部，顶部不再摆搜索框；这是激活/结果态的精简筛选区。
-        if (!_isBrowseState) ...<Widget>[
-          // 1) iOS 26 玻璃范围切换器：全网 | 音乐库（仅音乐面）。
-          if (_surface == _Surface.music)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                IosKit.rowInset,
-                0,
-                IosKit.rowInset,
-                12,
+        // 纯 GPU 的淡入微落（transform + opacity）配合上方 AnimatedCrossFade，
+        // 避免 AnimatedSize 首帧把横向药丸条裁成 0 宽/0 高导致无法立即点选。
+        // 内部所有 ValueKey（search-kind-* / search-scope-* 等）原样保留。
+        TweenAnimationBuilder<double>(
+          key: ValueKey<String>(
+            _isBrowseState
+                ? 'search-filter-anim-hidden'
+                : 'search-filter-anim-visible',
+          ),
+          tween: Tween<double>(begin: 0, end: 1),
+          duration: Motion.of(context, const Duration(milliseconds: 220)),
+          curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+          builder: (context, t, child) {
+            final content = child ?? const SizedBox.shrink();
+            if (Motion.reduced(context) || _isBrowseState || t >= 0.999) {
+              return content;
+            }
+            return Opacity(
+              opacity: t.clamp(0.0, 1.0),
+              child: Transform.translate(
+                offset: Offset(0, -6 * (1 - t)),
+                child: content,
               ),
-              child: _scopeSwitch(dark, tracking),
-            ),
-          // 2) 全网作用域（含听书面）：单行轻量类型药丸条，随时可在歌曲/歌单/专辑/
-          //    艺术家/听书之间一键切换；音乐面有词时右侧并一枚紧凑来源药丸。
-          if (_scope == _SearchScope.online)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: <Widget>[
-                  Expanded(child: _typePillStrip(dark, tracking)),
-                  if (_surface == _Surface.music && _keyword.isNotEmpty) ...<Widget>[
-                    const SizedBox(width: 8),
-                    Padding(
-                      padding: const EdgeInsets.only(right: IosKit.rowInset),
-                      child: _sourcePickerPill(dark, tracking),
-                    ),
+            );
+          },
+          child: _isBrowseState
+              ? const SizedBox.shrink(key: ValueKey('search-filter-hidden'))
+              : Column(
+                  key: const ValueKey('search-filter-visible'),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    // 1) iOS 26 玻璃范围切换器：全网 | 音乐库（仅音乐面）。
+                    if (_surface == _Surface.music)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          IosKit.rowInset,
+                          0,
+                          IosKit.rowInset,
+                          12,
+                        ),
+                        child: _scopeSwitch(dark, tracking),
+                      ),
+                    // 2) 全网作用域（含听书面）：单行轻量类型药丸条，随时可在歌曲/歌单/专辑/
+                    //    艺术家/听书之间一键切换；音乐面有词时右侧并一枚紧凑来源药丸。
+                    if (_scope == _SearchScope.online)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: <Widget>[
+                            Expanded(child: _typePillStrip(dark, tracking)),
+                            if (_surface == _Surface.music &&
+                                _keyword.isNotEmpty) ...<Widget>[
+                              const SizedBox(width: 8),
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  right: IosKit.rowInset,
+                                ),
+                                child: _sourcePickerPill(dark, tracking),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    // 输入中的即时联想：防抖等待 / 首屏加载期间贴在头部下面，点一条直接搜。
+                    if (_showSuggestions) _suggestionBar(dark, tracking),
                   ],
-                ],
-              ),
-            ),
-          // 输入中的即时联想：防抖等待 / 首屏加载期间贴在头部下面，点一条直接搜。
-          if (_showSuggestions) _suggestionBar(dark, tracking),
-        ],
+                ),
+        ),
         // 浏览态、聚焦空词态、结果态共用的高度节奏：给第一块内容留呼吸缝。
         SizedBox(height: _isBrowseState ? 0 : 4),
       ],
@@ -1323,63 +1364,47 @@ class MusicSearchViewState extends State<MusicSearchView> {
   }
 
   /// 右对齐的紧凑 iOS 玻璃来源选择药丸：`${label} ▾`。
-  /// 选中具体平台 / B站时用品牌色淡染强调，全部则保持中性玻璃。
+  /// 选中具体平台 / B站时用品牌色文字强调，全部则保持中性；材质统一走
+  /// [navGlassShell]（真折射 / SkinScope 调参 / 高对比度兜底）。
   Widget _sourcePickerPill(bool dark, double tracking) {
     final brandAccent = MeiloSkin.musicBrandAccent(
       context,
       override: SkinScope.maybeOf(context)?.accent,
     );
     final filtered = _src != null;
-    return Pressable(
+    return IosGlassPillButton(
       key: const ValueKey('search-source-picker'),
+      dark: dark,
+      height: 32,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      quality: GlassQuality.standard,
+      semanticLabel: '$_currentSourceLabel ▾',
       onTap: () => _showSourcePicker(dark, tracking),
-      builder: (context, pressed) => AnimatedContainer(
-        duration: Motion.fast,
-        curve: Curves.easeOut,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: filtered
-              ? brandAccent.withValues(alpha: dark ? 0.18 : 0.12)
-              : (dark
-                  ? const Color(0x2EFFFFFF)
-                  : Colors.white.withValues(alpha: 0.72)),
-          borderRadius: BorderRadius.circular(17),
-          border: Border.all(
-            color: filtered
-                ? brandAccent.withValues(alpha: 0.45)
-                : (dark
-                    ? Colors.white.withValues(alpha: 0.14)
-                    : Colors.black.withValues(alpha: 0.06)),
-            width: 0.5,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(
-              '$_currentSourceLabel ▾',
-              style: MeiloType.footnote(tracking).copyWith(
-                color: filtered ? brandAccent : MeiloSkin.text(dark),
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
+      child: Text(
+        '$_currentSourceLabel ▾',
+        style: MeiloType.footnote(tracking).copyWith(
+          color: filtered ? brandAccent : MeiloSkin.text(dark),
+          fontWeight: FontWeight.w600,
         ),
       ),
     );
   }
 
   /// iOS 玻璃模态面板：选来源 → 关闭 → 重查（或在空词态更新热词）。
+  /// 统一走 [showIosModalSheet] + [IosSheetPlate]（毛玻璃 / 不透明纸面两条路
+  /// 自动按 highContrast / reducedMotion 切换），选项键与点击行为保持不变。
   Future<void> _showSourcePicker(bool dark, double tracking) async {
     HapticFeedback.selectionClick();
-    await showCupertinoModalPopup<void>(
+    await showIosModalSheet<void>(
       context: context,
-      builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      builder: (sheetContext) => IosSheetPlate(
+        dark: iosIsDark(sheetContext),
+        child: SafeArea(
+          top: false,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
+              IosSheetGrip(dark: iosIsDark(sheetContext)),
               IosGroupedCard(
                 dark: iosIsDark(sheetContext),
                 children: <Widget>[
@@ -2437,28 +2462,46 @@ class MusicSearchViewState extends State<MusicSearchView> {
   /// 结果上方那一行状态：还在查 / 查失败但表里还有别的结果。
   Widget _statusRow(bool dark, double tracking) {
     final text = _loading ? _loadingLabel : (_error ?? '');
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        IosKit.rowInset,
-        12,
-        IosKit.rowInset,
-        0,
-      ),
-      child: Row(
-        children: <Widget>[
-          if (_loading) ...<Widget>[
-            const CupertinoActivityIndicator(radius: 7),
-            const SizedBox(width: 8),
-          ],
-          Expanded(
-            child: Text(
-              text,
-              style: MeiloType.caption1(tracking).copyWith(
-                color: _loading ? MeiloSkin.faint(dark) : MeiloSkin.sub(dark),
+    // 状态行在 loading/error 之间切换时柔和淡入上浮；key 只区分语义态，
+    // 不碰任何既有 ValueKey 或滚动控制器。
+    return AnimatedSwitcher(
+      duration: Motion.of(context, Motion.base),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeOutCubic,
+      transitionBuilder: (child, animation) {
+        if (Motion.reduced(context)) return FadeTransition(opacity: animation, child: child);
+        return SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(0, 0.04),
+            end: Offset.zero,
+          ).animate(animation),
+          child: FadeTransition(opacity: animation, child: child),
+        );
+      },
+      child: Padding(
+        key: ValueKey<String>('search-status-${_loading ? 'loading' : 'error'}'),
+        padding: const EdgeInsets.fromLTRB(
+          IosKit.rowInset,
+          12,
+          IosKit.rowInset,
+          0,
+        ),
+        child: Row(
+          children: <Widget>[
+            if (_loading) ...<Widget>[
+              const CupertinoActivityIndicator(radius: 7),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: Text(
+                text,
+                style: MeiloType.caption1(tracking).copyWith(
+                  color: _loading ? MeiloSkin.faint(dark) : MeiloSkin.sub(dark),
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

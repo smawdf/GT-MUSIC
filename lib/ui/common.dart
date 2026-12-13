@@ -1475,28 +1475,35 @@ class _MiniStripState extends State<_MiniStrip> {
           curve: Curves.easeOutCubic,
           child: SizedBox(
             height: h,
-            child: ClipRRect(
-              borderRadius: radius,
-              // 与底栏同一块壳（navGlassShell）：同一层投影、同一档容器色、
-              // 同一条边缘高光。m21498 用户把两条摆在一起比过 —— 早先这里的容器色
-              // 单开了一档低 α、还多铺了一层 σ12 兜底模糊，看着就是另一种材质。
-              child: ValueListenableBuilder<double>(
-                valueListenable: widget.compact,
-                builder: (context, value, shellChild) => navGlassShell(
-                  dark: widget.dark,
-                  settings: widget.settings,
-                  radius: radius,
-                  height: h,
-                  // 形变途中只降档（premium → standard 的轻量玻璃），**不再换平涂面**：
-                  // 平涂那一层是一块 srcOver 渐变，和真玻璃互换时会在起/落那一帧
-                  // 闪一下白（用户 2026-11-17 比对参考机时点出来的）。standard 仍是
-                  // 玻璃（Impeller 下是不抓纹理的 fragment shader），过渡里看不出接缝。
-                  quality: navGlassQuality(value),
-                  flat: false,
+            // 与底栏同一块壳（navGlassShell）：同一层投影、同一档容器色、
+            // 同一条边缘高光。m21498 用户把两条摆在一起比过 —— 早先这里的容器色
+            // 单开了一档低 α、还多铺了一层 σ12 兜底模糊，看着就是另一种材质。
+            //
+            // 不能在壳外面再包 ClipRRect：那会把 kNavGlassLight / kNavGlassDark
+            // 自带的外投影裁掉。圆角只裁壳的**内容**，投影像 MeiloDock /
+            // IosFloatingSearchDock 那样完整露出来。
+            child: ValueListenableBuilder<double>(
+              valueListenable: widget.compact,
+              builder: (context, value, shellChild) => navGlassShell(
+                dark: widget.dark,
+                settings: widget.settings,
+                radius: radius,
+                height: h,
+                // 形变途中只降档（premium → standard 的轻量玻璃），**不再换平涂面**：
+                // 平涂那一层是一块 srcOver 渐变，和真玻璃互换时会在起/落那一帧
+                // 闪一下白（用户 2026-11-17 比对参考机时点出来的）。standard 仍是
+                // 玻璃（Impeller 下是不抓纹理的 fragment shader），过渡里看不出接缝。
+                quality: navGlassQuality(value),
+                flat: false,
+                // 按下时与 MeiloDock / IosGlassPillButton 同款 navGlassPress
+                // 光学增厚提亮。
+                press: _pressed ? 1.0 : 0.0,
+                child: ClipRRect(
+                  borderRadius: radius,
                   child: shellChild!,
                 ),
-                child: widget.child,
               ),
+              child: widget.child,
             ),
           ),
         );

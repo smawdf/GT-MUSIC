@@ -370,6 +370,7 @@ class IosGlassPillButton extends StatelessWidget {
     this.height = 38,
     this.padding = const EdgeInsets.symmetric(horizontal: 12),
     this.haptic = true,
+    this.quality = GlassQuality.premium,
   });
 
   final Widget child;
@@ -380,6 +381,7 @@ class IosGlassPillButton extends StatelessWidget {
   final double height;
   final EdgeInsetsGeometry padding;
   final bool haptic;
+  final GlassQuality quality;
 
   @override
   Widget build(BuildContext context) {
@@ -404,9 +406,9 @@ class IosGlassPillButton extends StatelessWidget {
           radius: radius,
           width: width,
           height: height,
-          // 38dp 顶栏小按钮不值得走 premium 的全屏背景纹理重抓路径：
-          // standard 走轻量 shader，滚动每帧 5-10 倍加速，材质差异肉眼不可见。
-          quality: GlassQuality.standard,
+          // 默认 premium：顶栏按钮与底部 Dock / 迷你条 / 搜索浮层共用同一枚
+          // navGlassShell，静止态走一致的 iOS 26 透镜折射与高光描边。
+          quality: quality,
           press: pressed ? 1.0 : 0.0,
           child: Padding(
             padding: width != null ? EdgeInsets.zero : padding,

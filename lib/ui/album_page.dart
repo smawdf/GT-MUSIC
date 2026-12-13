@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../album_detail.dart';
 import 'add_to_playlist_sheet.dart';
@@ -28,6 +28,7 @@ import 'detail_scroll_header.dart';
 import 'ios/app_icons.dart';
 import 'ios/context_menu.dart';
 import 'ios/kit.dart';
+import 'ios/nav.dart';
 import 'ios/swipe_track_row.dart';
 import 'tint_face.dart';
 import 'toast.dart';
@@ -637,8 +638,7 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
     );
   }
 
-  /// 玻璃圆：42dp 一颗，背后糊 14 半径。底下可能是封面或色面，圆里那层
-  /// 黑 24% 保证白图标在任何底色上都读得出来。
+  /// 玻璃圆：42dp 一颗，统一走 [IosGlassPillButton]（真折射 / 高对比度兜底）。
   Widget _glassCircle({
     Key? key,
     required String label,
@@ -647,40 +647,18 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
     Color iconColor = Colors.white,
   }) {
     final live = onTap != null;
-    return Semantics(
-      button: true,
-      label: label,
-      child: Pressable(
-        key: key,
-        onTap: onTap,
-        builder: (context, pressed) => AnimatedScale(
-          scale: pressed ? 0.92 : 1,
-          duration: Motion.fast,
-          curve: Curves.easeOut,
-          child: ClipOval(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-              child: Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.black.withValues(alpha: pressed ? 0.34 : 0.24),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.16),
-                  ),
-                ),
-                child: Icon(
-                  icon,
-                  size: 20,
-                  color: live
-                      ? iconColor
-                      : Colors.white.withValues(alpha: 0.45),
-                ),
-              ),
-            ),
-          ),
-        ),
+    return IosGlassPillButton(
+      key: key,
+      width: 42,
+      height: 42,
+      dark: true,
+      quality: GlassQuality.premium,
+      semanticLabel: label,
+      onTap: onTap,
+      child: Icon(
+        icon,
+        size: 20,
+        color: live ? iconColor : Colors.white.withValues(alpha: 0.45),
       ),
     );
   }

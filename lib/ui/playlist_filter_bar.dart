@@ -5,14 +5,15 @@
 /// [visibleSongs] 负责过滤与稳定排序，Widget 只管画，方便单测。
 library;
 
-import 'dart:ui' show ImageFilter;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:lpinyin/lpinyin.dart';
 
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/nav_glass_shell.dart';
+import '../core/skin_controller.dart';
 import '../music_feed.dart';
 import '../pinyin_search.dart';
 import 'ios/app_icons.dart';
@@ -151,36 +152,30 @@ class _PlaylistFilterBarState extends State<PlaylistFilterBar> {
   @override
   Widget build(BuildContext context) {
     final tracking = iosTracking(context);
+    final skin = SkinScope.maybeOf(context);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
       // 页面可能直接坐在 MaterialApp.home 而没有 Scaffold（单测/嵌入式页），
       // TextField 必须有 Material 祖先，这里补一层透明的，颜色交给外层胶囊。
       child: Material(
         type: MaterialType.transparency,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(21),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-            child: Container(
-              height: 42,
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.24),
-                borderRadius: BorderRadius.circular(21),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.16),
-                  width: 0.5,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        _focus.requestFocus();
-                      },
-                child: SizedBox(
+        child: navGlassShell(
+          dark: true,
+          refraction: skin?.glassRefraction,
+          transparency: skin?.glassTransparency,
+          radius: BorderRadius.circular(21),
+          height: 42,
+          quality: GlassQuality.premium,
+          child: Row(
+            children: [
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    _focus.requestFocus();
+                  },
+                  child: SizedBox(
                   height: double.infinity,
                   child: Row(
                     children: [
@@ -256,11 +251,8 @@ class _PlaylistFilterBarState extends State<PlaylistFilterBar> {
             ),
           ],
         ),
-      ),
-    ),
-  ),
+        ),
       ),
     );
   }
-
 }

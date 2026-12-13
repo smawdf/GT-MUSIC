@@ -154,15 +154,10 @@ void main() {
         ),
       );
       await tester.pump();
-      // 切到目标类型再搜：类型卡换的是接口，不是给同一张表加过滤。
-      await tester.tap(
-        find.descendant(
-          of: find.byType(IosSegmented),
-          matching: find.text(kind.label),
-        ),
-      );
-      await tester.pump();
+      // 先输入关键词进入搜索态，再切到目标类型药丸。
       await tester.enterText(find.byType(EditableText), '周杰伦');
+      await tester.pump();
+      await tester.tap(find.byKey(ValueKey('search-kind-${kind.name}')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();

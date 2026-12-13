@@ -473,6 +473,21 @@ class TabFadeSwitcher extends StatelessWidget {
   );
 }
 
+/// 把父动画的 tick 映射到宿主现算的曲线值，避免在每帧新建派生对象。
+/// 搜索页用它与 [AnimationWithParentMixin] 把 dock / 搜索层 / MiniPlayerCapsule
+/// 三条动画钉在同一条物理曲线上。
+class _MappedDoubleAnimation extends Animation<double>
+    with AnimationWithParentMixin<double> {
+  _MappedDoubleAnimation(this.parent, this._mapper);
+
+  @override
+  final Animation<double> parent;
+  final double Function() _mapper;
+
+  @override
+  double get value => _mapper();
+}
+
 /// 全屏覆盖层。栈序即层级：越靠后越在上。
 enum _Layer {
   search,
@@ -744,11 +759,30 @@ class _ShellState extends State<Shell>
   /// 目标变化时把 [_navHide] 平滑推到 0/1；只在目标真翻转时起跑。
   void _syncNavVisibility() {
     if (!mounted) return;
+    if (Motion.reduced(context)) {
+      _navHide.value = _inSubpage ? 1.0 : 0.0;
+      return;
+    }
+    // 搜索层的进出场有自己的 320/260ms 时钟与曲线；底栏退场/回场必须完全同频
+    // 同曲线，确保 MiniPlayerCapsule 在 60dp Tab 栏与 50dp 搜索栏之间做 10dp
+    // 单调滑行，绝不先下坠再反弹。
+    final bool searchSync = _topLayer == _Layer.search ||
+        (_layerStack.isNotEmpty &&
+            _layerStack.any((e) => e.layer == _Layer.search && !_closingEntryIds.contains(e.id)));
+    final Duration syncDuration = searchSync
+        ? (_inSubpage ? kSearchEnterDuration : kSearchExitDuration)
+        : const Duration(milliseconds: 220);
+    final Curve enterCurve =
+        searchSync ? kSearchEnterCurve : Curves.easeOutCubic;
     if (_inSubpage) {
       if (_navHide.value < 1) {
-        _navHide.animateTo(1.0, curve: Curves.easeOutCubic);
+        _navHide.duration = syncDuration;
+        _navHide.reverseDuration = syncDuration;
+        _navHide.animateTo(1.0, curve: enterCurve);
       }
     } else if (_navHide.value > 0) {
+      _navHide.duration = syncDuration;
+      _navHide.reverseDuration = syncDuration;
       _navHide.animateTo(0.0, curve: Curves.easeOutCubic);
     }
   }
@@ -883,6 +917,59 @@ class _ShellState extends State<Shell>
       return 1.0 - Curves.easeOutCubic.transform(1.0 - v);
     }
     return kLayerEnterCurve.transform(v);
+  }
+
+  // ---- 搜索页专属转场（iOS 26 液态玻璃搜索展开 / 收起） ----
+
+  static const Duration kSearchEnterDuration = Duration(milliseconds: 320);
+  static const Duration kSearchExitDuration = Duration(milliseconds: 260);
+  static const Cubic kSearchEnterCurve = Cubic(0.22, 1.0, 0.36, 1.0);
+
+  /// 搜索层进度：进场走专属快出曲线，退场走 easeOutCubic 的反向重映射，
+  /// 保证两个方向都是「起步快、贴边慢」，绝不把进场曲线倒放。
+  double _searchTransitionProgress() {
+    final v = _layerEnter.value.clamp(0.0, 1.0);
+    if (_layerEnter.status == AnimationStatus.reverse) {
+      return 1.0 - Curves.easeOutCubic.transform(1.0 - v);
+    }
+    return kSearchEnterCurve.transform(v);
+  }
+
+  /// 供 IosFloatingSearchDock 使用的轻量派生动画：只代理 [_layerEnter] 的
+  /// tick，值由宿主按 entry id 现算，不在每帧新建对象或重复挂载监听器。
+  late final Animation<double> _searchDockProgress =
+      _MappedDoubleAnimation(_layerEnter, _searchTransitionProgress);
+
+  /// MiniPlayerCapsule 的统一 bottom（0↔58dp），所有场景共用一条时钟：
+  /// 搜索层进出场 / 左边缘 1:1 跟手 / 在搜索之上推入或返回详情页。
+  double _miniPlayerSearchBottom() {
+    final _LayerEntry? top = _topEntry;
+    final double edgeP = _edgeSwipeProgress.value.clamp(0.0, 1.0);
+    // 左边缘跟手返回搜索层：58dp 按手势进度实时回落，完全跟手。
+    if (_topLayer == _Layer.search &&
+        edgeP > 0 &&
+        _edgeSwipeEntryId == top?.id) {
+      return 58.0 * (1.0 - edgeP);
+    }
+    // 搜索层正在进出场：逐帧跟随搜索专属曲线，零 220ms 延迟。
+    if (_topLayer == _Layer.search &&
+        _animEntryId == top?.id &&
+        !Motion.reduced(context)) {
+      return 58.0 * _searchTransitionProgress();
+    }
+    // 从搜索页推入详情页（或返回搜索页）：栈顶正在进/退场，按它的进度插值。
+    // topT 0→1 时 bottom 58→0；topT 1→0 时 bottom 0→58，全程零跳变。
+    final int? topId = top?.id;
+    if (topId != null &&
+        _animEntryId == topId &&
+        _layerEnter.value < 0.999 &&
+        !Motion.reduced(context)) {
+      final int topIdx = _layerStack.length - 1;
+      if (topIdx > 0 && _layerStack[topIdx - 1].layer == _Layer.search) {
+        return 58.0 * (1.0 - _layerEnterProgress());
+      }
+    }
+    return _searchLayerOnTop ? 58.0 : 0.0;
   }
 
   /// 正在进场/退场的那一层（用 entry id 精确标识）；只有它吃 transform，别的层保持原样。
@@ -1894,7 +1981,12 @@ class _ShellState extends State<Shell>
     if (animateLayer) {
       final int animId = entry.id;
       final int animGen = ++_layerAnimGen;
-      _layerEnter.duration = kLayerEnterDuration;
+      // 搜索页走专属 320ms 时钟，其余层保持原 350ms。
+      // 与 _syncNavVisibility() 的 _navHide 在同一帧启动，共享完全一致的
+      // Ticker 首个 vsync 起点（首帧建树完成后才打 _startTime），零错拍。
+      _layerEnter.duration = layer == _Layer.search
+          ? kSearchEnterDuration
+          : kLayerEnterDuration;
       _layerEnter.forward(from: 0).whenComplete(() {
         if (!mounted ||
             animGen != _layerAnimGen ||
@@ -2137,7 +2229,9 @@ class _ShellState extends State<Shell>
       });
       // 320ms 是「满行程」的时长：animateBack 会按剩余行程等比缩短，
       // 所以中途反向时速度曲线是连续的，不会先顿一下再重新加速。
-      _layerEnter.duration = kLayerExitDuration;
+      _layerEnter.duration = entry.layer == _Layer.search
+          ? kSearchExitDuration
+          : kLayerExitDuration;
       _layerEnter.animateBack(0).whenCompleteOrCancel(() {
         if (!mounted || animGen != _layerAnimGen) return;
         if (_closingEntryIds.contains(entry.id) || _topEntry?.id == entry.id) {
@@ -3238,6 +3332,13 @@ class _ShellState extends State<Shell>
                           } else if (p > 0.001) {
                             scale = playerUnderlayScale(p);
                             dim = playerUnderlayDim(p);
+                          } else if (_topLayer == _Layer.search &&
+                              layerP > 0.001) {
+                            // iOS 26 搜索：底层 Tab 只做景深后退（微缩 + 轻微压暗），
+                            // 不做 -25% 左移；跟左边缘手势时仍走 edgeUnder 分支。
+                            final double searchT = _searchTransitionProgress();
+                            scale = lerpDouble(1.0, 0.978, searchT)!;
+                            dim = 0.08 * searchT;
                           } else {
                             // Cupertino push 的下层视差：随栈顶滑入向左平移 25%。
                             scale = 1.0;
@@ -3334,15 +3435,17 @@ class _ShellState extends State<Shell>
         // 收起播放页那一刻三块 GlassContainer、跑马灯、均衡器集体重挂。
         // 但只把「重挂」改掉还不够 —— 见下面为什么连隐藏都不行。
 
-        AnimatedPositioned(
-          duration:
-              Motion.reduced(context) ? Duration.zero : const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
+        Positioned(
           left: 0,
           right: 0,
-          // Search 层把整个底栏簇上抬 58dp，让 48dp 搜索 Dock 独占最底部；
-          // 其余层保持贴底，进出 Search 时平滑滑行。
-          bottom: _searchLayerOnTop ? 58.0 : 0.0,
+          bottom: 0,
+          child: AnimatedBuilder(
+            animation: Listenable.merge(<Listenable>[
+              _layerEnter,
+              _edgeSwipeProgress,
+            ]),
+            // Search 层把整个底栏簇上抬 58dp，逐帧与搜索转场 / 边缘跟手 / 详情
+            // 页进出场同频；用纯 GPU Transform.translate 避免每帧重排 Stack。
           // 胶囊的左右/距底边距由 _buildBottomDock 自己按 MeiloSkin 给，
           // 外层不再叠 Padding，否则边距翻倍。
           // MeasureSize 把「Dock + 迷你播放条 + 安全区」的真实高度回填到
@@ -3435,6 +3538,15 @@ class _ShellState extends State<Shell>
               return Opacity(
                 opacity: (settled || keyboardOpen) ? 0.0 : 1.0,
                 child: child!,
+              );
+            },
+          ),
+            builder: (context, dockChild) {
+              final double lift = _miniPlayerSearchBottom();
+              if (lift.abs() < 0.01) return dockChild!;
+              return Transform.translate(
+                offset: Offset(0, -lift),
+                child: dockChild!,
               );
             },
           ),
@@ -3707,6 +3819,9 @@ class _ShellState extends State<Shell>
           onOpenCustomPlaylist: (id) =>
               _openCustomPlaylistPage(id, fromEntryId: entry.id),
           onPlayLocalTracks: _playLocalTracks,
+          transitionAnimation: entry.id == _animEntryId
+              ? _searchDockProgress
+              : const AlwaysStoppedAnimation<double>(1.0),
           handleSystemBack: false,
           onClose: () => _closeEntry(entry),
         );
@@ -3929,7 +4044,34 @@ class _ShellState extends State<Shell>
       child: cachedSwipeChild,
       builder: (context, inner) {
         final animate = entry.id == _animEntryId && !Motion.reduced(context);
-        final t = animate ? _layerEnterProgress() : 1.0;
+        final isSearch = layer == _Layer.search;
+        final t = animate
+            ? (isSearch ? _searchTransitionProgress() : _layerEnterProgress())
+            : 1.0;
+        // iOS 26 搜索专属：从底部搜索圆钮锚点缩放 + 上浮 + 淡入，
+        // 不再整页右→左推入；静止态零额外层，保留真玻璃折射。
+        if (layer == _Layer.search) {
+          if (!animate || t >= 0.999) return inner!;
+          final bool closing = _closingEntryIds.contains(entry.id);
+          final double dy = (1.0 - t) * (closing ? 14.0 : 18.0);
+          final double scale = lerpDouble(
+            closing ? 0.972 : 0.968,
+            1.0,
+            t,
+          )!;
+          final double fade = (t / (closing ? 0.65 : 0.55)).clamp(0.0, 1.0);
+          return Opacity(
+            opacity: fade,
+            child: Transform.translate(
+              offset: Offset(0, dy),
+              child: Transform.scale(
+                scale: scale,
+                alignment: Alignment.bottomCenter,
+                child: inner!,
+              ),
+            ),
+          );
+        }
         final dx = (1 - t) * screenWidth;
         final showShadow = animate && t < 0.999;
         final Widget translated = Transform.translate(
@@ -4001,6 +4143,7 @@ class _ShellState extends State<Shell>
           // 把被盖住的搜索页整棵重挂（搜索词/结果全丢）。
           double underShift = 0;
           double underDim = 0;
+          double underScale = 1.0;
           if (show && edgeSwiping && edgeP > 0) {
             final double width = MediaQuery.sizeOf(context).width;
             underShift = edgeSwipeUnderlayShift(edgeP, width);
@@ -4012,14 +4155,29 @@ class _ShellState extends State<Shell>
               !Motion.reduced(context)) {
             final double topT = _layerEnterProgress();
             if (topT < 0.999) {
-              underShift = -screenWidth * 0.25 * topT;
-              underDim = 0.10 * topT;
+              if (_topLayer == _Layer.search) {
+                // 搜索层走景深后退：下层不再左移，只微缩 + 轻压暗。
+                final double searchT = _searchTransitionProgress();
+                underShift = 0;
+                underDim = 0.08 * searchT;
+                underScale = lerpDouble(1.0, 0.978, searchT)!;
+              } else {
+                underShift = -screenWidth * 0.25 * topT;
+                underDim = 0.10 * topT;
+              }
             }
           }
           final Widget shown = Stack(
             fit: StackFit.expand,
             children: <Widget>[
-              Transform.translate(offset: Offset(underShift, 0), child: inner),
+              Transform.scale(
+                scale: underScale,
+                alignment: Alignment.center,
+                child: Transform.translate(
+                  offset: Offset(underShift, 0),
+                  child: inner,
+                ),
+              ),
               if (underDim > 0.001)
                 IgnorePointer(
                   child: ColoredBox(
@@ -4104,6 +4262,9 @@ class _ShellState extends State<Shell>
         // 复用 Shell 现有的搜索入口，不另造路由。
         _openSearch();
       },
+      // navHide 过渡中 MeiloDock 被包在分数 Opacity 里：让它按同一进度
+      // 把玻璃降档，静止态（h == 0）仍是 premium。
+      hide: _navHide,
     );
 
     if (!hasPlayed) {
@@ -4534,6 +4695,7 @@ class _MeiloDock extends StatelessWidget {
     required this.onSearch,
     required this.morph,
     required this.onExpand,
+    this.hide,
     this.showLabels = true,
     this.palette,
   });
@@ -4546,6 +4708,11 @@ class _MeiloDock extends StatelessWidget {
 
   /// 紧凑态下点那颗圆 → 展开。
   final VoidCallback onExpand;
+
+  /// 整条底栏被父级淡出的进度（0 = 常驻，1 = 完全隐藏）。
+  /// 过渡中 [MeiloDock] 会据此把玻璃降为 standard，避免分数 Opacity 的
+  /// saveLayer 里再抓一遍全屏 premium 背景。
+  final ValueListenable<double>? hide;
 
   /// 四格是否显示文字标签（外观页「底栏显示文字」）。
   final bool showLabels;
@@ -4616,20 +4783,31 @@ class _MeiloDock extends StatelessWidget {
     ),
   ];
 
+  MeiloDock _buildDock(BuildContext context, double hideProgress) => MeiloDock(
+    index: index,
+    dark: dark,
+    accent: palette?.accent,
+    tabs: ModeScope.isMusic(context) ? _tabsMusic : _tabs,
+    fixed: fixed,
+    tracking: tracking,
+    morph: morph,
+    onExpand: onExpand,
+    showLabels: showLabels,
+    onSelected: onSelected,
+    onSearch: onSearch,
+    hideProgress: hideProgress,
+  );
+
   @override
   Widget build(BuildContext context) {
-    return MeiloDock(
-      index: index,
-      dark: dark,
-      accent: palette?.accent,
-      tabs: ModeScope.isMusic(context) ? _tabsMusic : _tabs,
-      fixed: fixed,
-      tracking: tracking,
-      morph: morph,
-      onExpand: onExpand,
-      showLabels: showLabels,
-      onSelected: onSelected,
-      onSearch: onSearch,
+    final ValueListenable<double>? hideProgress = hide;
+    if (hideProgress == null) return _buildDock(context, 0);
+    // hide 过渡中逐帧把当前进度交给 MeiloDock：中途降为 standard 轻量档，
+    // 避免分数 Opacity 的 saveLayer 里再抓一遍全屏 premium 背景。
+    return AnimatedBuilder(
+      animation: hideProgress,
+      builder: (context, _) =>
+          _buildDock(context, hideProgress.value.clamp(0.0, 1.0)),
     );
   }
 }

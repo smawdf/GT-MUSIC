@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/app_mode.dart';
+import 'package:gt_listen/core/meilo_skin.dart';
 import 'package:gt_listen/core/theme_controller.dart';
 import 'package:gt_listen/main.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/common.dart';
+import 'package:gt_listen/ui/ios/nav.dart';
 import 'package:gt_listen/ui/ios/search_field.dart';
 import 'package:gt_listen/ui/meilo_dock.dart';
 import 'package:gt_listen/ui/music_search_view.dart';
@@ -87,11 +89,27 @@ void main() {
     // 胶囊底部应贴近搜索栏输入框顶部，只留约 8dp 呼吸缝。
     expect(find.byType(IosFloatingSearchDock), findsOneWidget,
         reason: 'search subpage must show the floating dock');
+    // 像素级对齐：搜索胶囊 / 动作键与 MiniPlayerCapsule 共用 MeiloSkin dockSide。
+    expect(tester.getTopLeft(find.byType(IosSearchField)).dx,
+        closeTo(tester.getTopLeft(find.byType(MiniPlayerCapsule)).dx, 0.5),
+        reason: 'search field left edge must align with mini capsule');
+    expect(tester.getTopRight(find.byKey(const ValueKey('search-close-btn'))).dx,
+        closeTo(tester.getTopRight(find.byType(MiniPlayerCapsule)).dx, 0.5),
+        reason: 'action orb right edge must align with mini capsule');
     final searchFieldTopY = tester.getTopLeft(find.byType(IosSearchField)).dy;
     final capsuleBottomY = tester.getBottomLeft(find.byType(MiniPlayerCapsule)).dy;
     expect(capsuleBottomY, lessThanOrEqualTo(searchFieldTopY));
-    expect(searchFieldTopY - capsuleBottomY, closeTo(8.0, 8.0),
-        reason: '~8dp breathing gap between capsule and search field');
+    expect(searchFieldTopY - capsuleBottomY, closeTo(8.0, 1.0),
+        reason: 'exact ${MeiloSkin.gapTight}dp gap between capsule and search field');
+    expect(tester.getSize(find.byType(IosSearchField)).height, closeTo(50.0, 0.5),
+        reason: 'search field must match ${MeiloSkin.dockMiniHeight}dp capsule height');
+    expect(tester.widget<IosSearchField>(find.byType(IosSearchField)).glassQuality,
+        GlassQuality.premium,
+        reason: 'search field glass must match MiniPlayerCapsule / MeiloDock');
+    expect(tester.widget<IosGlassPillButton>(
+            find.byKey(const ValueKey('search-close-btn'))).quality,
+        GlassQuality.premium,
+        reason: 'action orb glass must match MiniPlayerCapsule / MeiloDock');
 
     // 端到端回归：胶囊绝不能吞掉底部 Liquid Glass 搜索栏的点击。
     // 真机手势路径：tap 搜索输入框 → 输入中文 → 文本确实进入 controller。

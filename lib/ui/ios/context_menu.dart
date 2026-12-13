@@ -6,7 +6,8 @@
 library;
 
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter, lerpDouble;
+import 'dart:ui' as ui show ImageFilter;
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -50,6 +51,16 @@ const List<BoxShadow> _kContextShadows = <BoxShadow>[
     offset: Offset(0, 12),
   ),
 ];
+
+/// 0..18σ 的模糊滤镜预先建好：动画帧与稳态都只查表，不再逐帧分配
+/// `ImageFilter.blur`（消除长按涨焦过程中的分配抖动）。索引即整数 σ；
+/// 非整数进度就近取整，19 档对全屏高斯肉眼无差。
+final List<ui.ImageFilter> _kBlurSteps =
+    List<ui.ImageFilter>.generate(
+      19,
+      (i) => ui.ImageFilter.blur(sigmaX: i.toDouble(), sigmaY: i.toDouble()),
+      growable: false,
+    );
 
 /// 当前是否走半透明磨砂（与 sheet.dart 同口径：减少动态效果 / 高对比度降级为不透明）。
 bool _contextFrosted(BuildContext context) =>
@@ -446,21 +457,26 @@ class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
       animation: widget.animation,
       builder: (context, _) {
         final double p = widget.animation.value.clamp(0.0, 1.0);
+        // 高对比度（与 ios/sheet.dart 同口径）：完全跳过 BackdropFilter，
+        // 直接给一块干净的实色压暗幕，保证文字与控件对比度不依赖背后内容。
+        if (MediaQuery.maybeOf(context)?.highContrast ?? false) {
+          return ColoredBox(
+            color: Colors.black.withValues(
+              alpha: (widget.dark ? 0.56 : 0.36) * p,
+            ),
+          );
+        }
         final Widget dimmed = ColoredBox(
           color: Colors.black.withValues(
             alpha: (widget.dark ? 0.36 : 0.18) * p,
           ),
         );
         // reduced motion / 收尾临界态直接给满模糊；起步临界态跳过 BackdropFilter。
-        if (reduced || p >= 0.99) {
-          return BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-            child: dimmed,
-          );
-        }
+        // 模糊滤镜来自预建表，逐帧与稳态都是零分配。
+        if (reduced || p >= 0.99) return BackdropFilter(filter: _kBlurSteps[18], child: dimmed);
         if (p <= 0.01) return dimmed;
         return BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 18 * p, sigmaY: 18 * p),
+          filter: _kBlurSteps[(18 * p).round().clamp(0, 18)],
           child: dimmed,
         );
       },

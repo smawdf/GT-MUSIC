@@ -6,9 +6,12 @@
 library;
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart' show BorderRadius, Colors, Curves;
+import 'dart:ui' show lerpDouble;
+
+import 'package:flutter/material.dart'
+    show Alignment, BorderRadius, Colors, Curves, Matrix4, Transform;
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart'
-    show GlassQuality;
+    show GlassBackdropGroup, GlassQuality;
 
 import '../../core/meilo_skin.dart';
 import '../../core/meilo_type.dart';
@@ -36,6 +39,7 @@ class IosSearchField extends StatefulWidget {
     this.onCancel,
     this.showCancel = false,
     this.glass = false,
+    this.glassQuality = GlassQuality.premium,
   });
 
   final TextEditingController controller;
@@ -60,6 +64,9 @@ class IosSearchField extends StatefulWidget {
   /// iOS 26 液态玻璃浮层胶囊：交给 [navGlassShell] 出真折射/高光材质，
   /// 而非原来的纯色 segmentTrack。默认 false，老调用方观感不变。
   final bool glass;
+
+  /// 玻璃材质档位；默认 premium，与 MiniPlayerCapsule / MeiloDock 一致。
+  final GlassQuality glassQuality;
 
   @override
   State<IosSearchField> createState() => _IosSearchFieldState();
@@ -214,16 +221,16 @@ class _IosSearchFieldState extends State<IosSearchField> {
 
                 if (widget.glass) {
                   // iOS 26 Liquid Glass：与底栏 / 迷你条同一枚 navGlassShell，
-                  // 光泽跟随皮肤折射/透明度；聚焦时按 0.35 点亮。standard
-                  // 档走轻量 shader，不抓整屏纹理，输入时逐帧重绘也稳。
+                  // 光泽跟随皮肤折射/透明度；默认 premium，静止态与
+                  // MiniPlayerCapsule / MeiloDock 使用同一套光学参数。
                   return navGlassShell(
                     dark: isDark,
                     refraction: skin?.glassRefraction,
                     transparency: skin?.glassTransparency,
                     radius: BorderRadius.circular(widget.height / 2),
                     height: widget.height,
-                    quality: GlassQuality.standard,
-                    press: focused ? 0.25 : 0.0,
+                    quality: widget.glassQuality,
+                    press: focused ? 0.15 : 0.0,
                     child: capsule,
                   );
                 }
@@ -325,6 +332,7 @@ class IosFloatingSearchDock extends StatelessWidget {
     this.actionKey,
     this.actionIcon,
     this.hasActiveTrack = false,
+    this.transitionAnimation,
   });
 
   final TextEditingController controller;
@@ -343,8 +351,11 @@ class IosFloatingSearchDock extends StatelessWidget {
   final IconData? actionIcon;
   final bool hasActiveTrack;
 
-  /// 滚动视图预留的净空基准：本 Dock 内容高 48，连同上下呼吸正好 68。
-  static const double dockHeight = 68;
+  /// 搜索层进出场时钟（0→1 展开，1→0 收起）。null 时渲染与旧版逐像素一致。
+  final Animation<double>? transitionAnimation;
+
+  /// 滚动视图预留的净空基准：50dp 胶囊 + 16dp dockBottom + 4dp 呼吸。
+  static const double dockHeight = MeiloSkin.dockMiniHeight + MeiloSkin.dockBottom + 4;
 
   @override
   Widget build(BuildContext context) {
@@ -358,77 +369,119 @@ class IosFloatingSearchDock extends StatelessWidget {
     final safeBottom = MediaQuery.paddingOf(context).bottom;
     final double bottomPad = viewInsetsBottom > 0
         ? viewInsetsBottom + 10
-        : safeBottom + 12;
+        : safeBottom + MeiloSkin.dockBottom;
 
-    return Stack(
-      alignment: Alignment.bottomCenter,
-      children: <Widget>[
-        // 羽化 scrim：从透明渐变到页色，滚动内容在玻璃下自然溶解。
-        Positioned.fill(
-          child: IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: <Color>[
-                    MeiloSkin.pageTop(isDark).withValues(alpha: 0),
-                    MeiloSkin.pageTop(isDark).withValues(alpha: 0.88),
-                  ],
-                  stops: const <double>[0, 1],
-                ),
-              ),
+    // 不铺任何不透明 scrim：玻璃背后保留原样内容，Liquid Glass 折射透镜
+    // 才有 vibrant 的背景可采样。搜索胶囊与动作键共享一次背景读取。
+    return GlassBackdropGroup(
+      child: Stack(
+        alignment: Alignment.bottomCenter,
+        children: <Widget>[
+          AnimatedPadding(
+            duration:
+                reduced ? Duration.zero : const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            padding: EdgeInsets.fromLTRB(
+              MeiloSkin.dockSide,
+              10,
+              MeiloSkin.dockSide,
+              bottomPad,
             ),
+            child: _buildDockRow(isDark, reduced),
           ),
-        ),
-        AnimatedPadding(
-          duration: reduced ? Duration.zero : const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          padding: EdgeInsets.fromLTRB(
-            IosKit.rowInset,
-            10,
-            IosKit.rowInset,
-            bottomPad,
+        ],
+      ),
+    );
+  }
+
+  /// 静止态逐像素复用旧渲染；过渡期才按搜索圆钮锚点做液态舒展。
+  ///
+  /// `transitionAnimation == null` 或 reduced motion 时完全不引入 AnimatedBuilder /
+  /// Opacity / Transform，premium 玻璃的折射采样链一字不变。
+  Widget _buildDockRow(bool isDark, bool reduced) {
+    final Widget field = IosSearchField(
+      controller: controller,
+      focusNode: focusNode,
+      placeholder: placeholder,
+      height: MeiloSkin.dockMiniHeight,
+      autofocus: autofocus,
+      textStyle: textStyle,
+      placeholderStyle: placeholderStyle,
+      iconColor: iconColor,
+      clearSemanticLabel: clearSemanticLabel,
+      dark: isDark,
+      onSubmitted: onSubmitted,
+      glass: true,
+      glassQuality: GlassQuality.premium,
+      showCancel: false,
+    );
+    final Widget? action = onActionTap == null
+        ? null
+        : IosGlassPillButton(
+            key: actionKey,
+            width: MeiloSkin.dockMiniHeight,
+            height: MeiloSkin.dockMiniHeight,
+            quality: GlassQuality.premium,
+            semanticLabel: actionSemanticLabel,
+            dark: isDark,
+            onTap: onActionTap,
+            child: Icon(
+              actionIcon ?? AppIcons.close,
+              size: 20,
+              color: MeiloSkin.text(isDark),
+            ),
+          );
+
+    Widget buildRestRow() => Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        Expanded(child: field),
+        if (action != null) ...<Widget>[
+          const SizedBox(width: MeiloSkin.gapTight),
+          action,
+        ],
+      ],
+    );
+
+    final Animation<double>? anim = transitionAnimation;
+    if (anim == null || reduced) return buildRestRow();
+
+    return AnimatedBuilder(
+      animation: anim,
+      builder: (context, _) {
+        final p = anim.value.clamp(0.0, 1.0);
+        // 静止态零额外 Opacity / Transform，保留 premium 真液态玻璃折射。
+        if (p >= 0.999) return buildRestRow();
+        // 从右侧搜索圆钮向左舒展：Expanded 必须直挂 Row，Transform/Opacity 在内侧。
+        final Widget morphedField = Opacity(
+          opacity: (p / 0.45).clamp(0.0, 1.0),
+          child: Transform(
+            alignment: Alignment.centerRight,
+            transform: Matrix4.diagonal3Values(
+              lerpDouble(0.24, 1.0, p)!,
+              lerpDouble(0.94, 1.0, p)!,
+              1.0,
+            ),
+            child: field,
           ),
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: IosSearchField(
-                  controller: controller,
-                  focusNode: focusNode,
-                  placeholder: placeholder,
-                  height: 48,
-                  autofocus: autofocus,
-                  textStyle: textStyle,
-                  placeholderStyle: placeholderStyle,
-                  iconColor: iconColor,
-                  clearSemanticLabel: clearSemanticLabel,
-                  dark: isDark,
-                  onSubmitted: onSubmitted,
-                  glass: true,
-                  showCancel: false,
+        );
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            Expanded(child: morphedField),
+            if (action != null) ...<Widget>[
+              const SizedBox(width: MeiloSkin.gapTight),
+              Opacity(
+                opacity: ((p - 0.15) / 0.55).clamp(0.0, 1.0),
+                child: Transform.scale(
+                  scale: lerpDouble(0.72, 1.0, p)!,
+                  child: action,
                 ),
               ),
-              if (onActionTap != null) ...<Widget>[
-                const SizedBox(width: 10),
-                IosGlassPillButton(
-                  key: actionKey,
-                  width: 48,
-                  height: 48,
-                  semanticLabel: actionSemanticLabel,
-                  dark: isDark,
-                  onTap: onActionTap,
-                  child: Icon(
-                    actionIcon ?? AppIcons.close,
-                    size: 20,
-                    color: MeiloSkin.text(isDark),
-                  ),
-                ),
-              ],
             ],
-          ),
-        ),
-      ],
+          ],
+        );
+      },
     );
   }
 }

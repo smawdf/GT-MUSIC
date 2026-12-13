@@ -12,7 +12,8 @@ import 'package:flutter/services.dart';
 
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter, lerpDouble;
+import 'dart:ui' as ui show ImageFilter;
+import 'dart:ui' show lerpDouble;
 
 import '../core/am_layout.dart';
 import '../core/am_motion.dart';
@@ -402,6 +403,10 @@ String qualitySwitchResultToast({
 }
 
 class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
+  /// 错误横幅的毛玻璃核：类级缓存，避免每次 build 都新建滤镜。
+  static final ui.ImageFilter _kErrorBlur =
+      ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18);
+
   /// 正在切换的目标档；非 null 时胶囊显示加载态并挡掉重复点击。
   MusicQuality? _switchingQuality;
 
@@ -1938,27 +1943,21 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     final message = widget.player.lastError ?? '';
     // 颜色全部走 MeiloSkin 语义色：深色白字、浅色黑字，背景取反色半透明。
     final fg = MeiloSkin.text(_dark);
-    return Positioned(
-      key: const ValueKey<String>('np-error-banner'),
-      top: 46,
-      left: 16,
-      right: 16,
-      child: IgnorePointer(
-        ignoring: false,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: MeiloSkin.text(!_dark).withValues(alpha: 0.62),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: fg.withValues(alpha: 0.12),
-                ),
-              ),
-              child: Row(
+    // 高对比度下不糊底、改用略高不透明度的实色横幅保证文字清晰。
+    final highContrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
+    final bannerBackground = MeiloSkin.text(!_dark).withValues(
+      alpha: highContrast ? 0.88 : 0.62,
+    );
+    final banner = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: bannerBackground,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: fg.withValues(alpha: 0.12),
+        ),
+      ),
+      child: Row(
                 children: [
                   Icon(
                     AppIcons.cloudOff,
@@ -1996,8 +1995,22 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                   ),
                 ],
               ),
-            ),
-          ),
+    );
+    return Positioned(
+      key: const ValueKey<String>('np-error-banner'),
+      top: 46,
+      left: 16,
+      right: 16,
+      child: IgnorePointer(
+        ignoring: false,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: highContrast
+              ? banner
+              : BackdropFilter(
+                  filter: _kErrorBlur,
+                  child: banner,
+                ),
         ),
       ),
     );

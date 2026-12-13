@@ -120,6 +120,7 @@ class MeiloDock extends StatelessWidget {
     this.showLabels = true,
     this.refraction,
     this.transparency,
+    this.hideProgress = 0,
   });
 
   /// 当前选中的 Tab 序号（顺序必须与 [tabs] 一致）。
@@ -167,6 +168,13 @@ class MeiloDock extends StatelessWidget {
 
   /// 透明度覆盖；null = 订阅 [SkinScope] 里的 `glassTransparency`。
   final double? transparency;
+
+  /// 父级 navHide 进度（0 = 常驻，1 = 完全隐藏）。
+  ///
+  /// 隐藏过渡中整条 Dock 被父级包在分数 [Opacity] 的 saveLayer 里，此时若仍走
+  /// premium 会在离屏层里再抓一次全屏背景；过渡帧降为 standard 轻量档，静止
+  /// （含完全隐藏）仍回 premium。
+  final double hideProgress;
 
   @override
   Widget build(BuildContext context) {
@@ -232,6 +240,15 @@ class MeiloDock extends StatelessWidget {
           builder: (context, _) {
             final progress = morph.value.clamp(0.0, 1.0);
             final reduced = Motion.reduced(context);
+            // navHide 中途的整条 Dock 在父级分数 Opacity(saveLayer) 里：premium
+            // 会在离屏层内再抓一遍全屏背景（明显掉帧）。只在这段窗口降档，
+            // 静止/落定仍走 premium 真玻璃。
+            final GlassQuality effectiveQuality = navGlassQuality(
+              progress,
+            ) == GlassQuality.standard ||
+                    (hideProgress > 0.001 && hideProgress < 0.999)
+                ? GlassQuality.standard
+                : GlassQuality.premium;
             // 这一帧的底栏高度：展开 60（= [MeiloSkin.dockHeight]）→ 合并 50
             // （与迷你条、两颗紧凑圆同高）。
             final double dockHeight = lerpDouble(
@@ -335,7 +352,7 @@ class MeiloDock extends StatelessWidget {
                               // 渲染成一块带色塑料，与「中性透镜」的口径冲突。
                               interactionGlowColor: null,
                               showIndicator: true,
-                              quality: navGlassQuality(progress),
+                              quality: effectiveQuality,
                               settings: settings,
                               enableBlend: false,
                               groupBackdrop: true,
@@ -358,7 +375,7 @@ class MeiloDock extends StatelessWidget {
                       key: const Key('dock-compact-tab'),
                       dark: dark,
                       settings: settings,
-                      quality: navGlassQuality(progress),
+                      quality: effectiveQuality,
                       icon: tabs[index].activeIcon ?? tabs[index].icon,
                       // 紧凑圆同样只染图标：玻璃面本身保持中性，
                       // 不再叠一层封面色径向洗光（那块色让选中态变成「彩色圆」）。
@@ -386,7 +403,7 @@ class MeiloDock extends StatelessWidget {
                       buttonKey: const Key('dock-lightweight-search'),
                       dark: dark,
                       settings: settings,
-                      quality: navGlassQuality(progress),
+                      quality: effectiveQuality,
                       diameter: searchDiameter,
                       icon: AppIcons.search,
                       color: ink.withValues(alpha: 0.72),

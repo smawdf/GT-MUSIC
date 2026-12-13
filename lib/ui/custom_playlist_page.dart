@@ -4,7 +4,6 @@ library;
 
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/cupertino.dart'
     show
@@ -16,6 +15,9 @@ import 'package:flutter/cupertino.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
+
+import 'ios/nav.dart';
 
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
@@ -727,40 +729,22 @@ class _CustomPlaylistPageState extends State<CustomPlaylistPage> {
     );
   }
 
+  /// 玻璃圆：统一走 [IosGlassPillButton]（真折射 / 高对比度兜底）。
   Widget _glassCircle({
     required Key key,
     required String label,
     required IconData icon,
     required VoidCallback onTap,
   }) {
-    return Semantics(
-      button: true,
-      label: label,
-      child: Pressable(
-        key: key,
-        onTap: onTap,
-        builder: (context, pressed) => AnimatedScale(
-          scale: pressed ? 0.92 : 1,
-          duration: Motion.fast,
-          child: ClipOval(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-              child: Container(
-                width: MeiloSkin.iconButton,
-                height: MeiloSkin.iconButton,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.black.withValues(alpha: pressed ? 0.34 : 0.24),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.16),
-                  ),
-                ),
-                child: Icon(icon, size: 20, color: Colors.white),
-              ),
-            ),
-          ),
-        ),
-      ),
+    return IosGlassPillButton(
+      key: key,
+      width: 42,
+      height: 42,
+      dark: true,
+      quality: GlassQuality.premium,
+      semanticLabel: label,
+      onTap: onTap,
+      child: Icon(icon, size: 20, color: Colors.white),
     );
   }
 

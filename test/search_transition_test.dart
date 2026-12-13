@@ -1,0 +1,213 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gt_listen/app_mode.dart';
+import 'package:gt_listen/core/theme_controller.dart';
+import 'package:gt_listen/main.dart';
+import 'package:gt_listen/music_search_rows.dart';
+import 'package:gt_listen/state.dart';
+import 'package:gt_listen/ui/common.dart';
+import 'package:gt_listen/ui/ios/search_field.dart';
+import 'package:gt_listen/ui/meilo_dock.dart';
+import 'package:gt_listen/ui/music_search_view.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({'set.lxSeedVersion': 999});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.ryanheise.audio_session'),
+      (call) async => call.method == 'setActive' ? true : null,
+    );
+  });
+
+  Future<void> settle(WidgetTester tester) async {
+    // Shell owns ambient/repeating animations; pump past nav-hide + dock-morph.
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+  }
+
+  Future<AppState> pumpShell(
+    WidgetTester tester, {
+    bool disableAnimations = false,
+  }) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final theme = ThemeController(initialMode: ThemeMode.light);
+    final mode = ModeController();
+    final state = AppState()
+      ..bookId = 'test-book';
+    addTearDown(theme.dispose);
+    addTearDown(mode.dispose);
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        child: ModeScope(
+          controller: mode,
+          child: MediaQuery(
+            data: MediaQueryData(disableAnimations: disableAnimations),
+            child: MaterialApp(
+              home: Shell(themeController: theme, testState: state),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!disableAnimations) {
+      await settle(tester);
+    } else {
+      await tester.pump();
+    }
+    return state;
+  }
+
+  /// Capsule bottom edge relative to search field top: 58dp above dock when
+  /// search is open, 0 when closed. Mid-transition values land between.
+  double capsuleToSearchGap(WidgetTester tester) {
+    final fieldTop = tester.getTopLeft(find.byType(IosSearchField)).dy;
+    final capsuleBottom = tester.getBottomLeft(find.byType(MiniPlayerCapsule)).dy;
+    return fieldTop - capsuleBottom;
+  }
+
+  testWidgets('open: mid-transition both layers animate, settle at 8dp gap',
+      (tester) async {
+    await pumpShell(tester);
+
+    // 顶层展开态：MeiloDock(60) + gap(8) + MiniPlayer(50) + margin(16) => top = 710.
+    // 搜索稳态：IosFloatingSearchDock(50) + gap(8) + MiniPlayer(50) + margin(16) => top = 720.
+    // 因为 _navHide 与 _layerEnter 完全同频同曲线，胶囊在 710 -> 720 做 10dp 单调滑行，
+    // 绝不会先掉下去再反弹。
+    final closedCapsuleY = tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
+
+    await tester.tap(find.byKey(const Key('dock-lightweight-search')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+
+    expect(find.byType(MusicSearchView), findsOneWidget,
+        reason: 'search page must mount during entrance');
+    expect(find.byType(MiniPlayerCapsule), findsOneWidget,
+        reason: 'capsule stays mounted during entrance');
+    final midY = tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
+    expect(midY, greaterThan(closedCapsuleY),
+        reason: 'capsule must glide monotonically from 60dp dock slot toward 50dp search slot');
+    expect(midY, lessThan(closedCapsuleY + 10.0),
+        reason: 'capsule must stay within the 10dp glide range with zero dip/overshoot');
+    // 搜索胶囊在过渡中途正从右侧搜索圆钮向左舒展，尚未铺满最终宽度。
+    final midFieldRect = tester.getRect(find.byType(IosSearchField));
+
+    await settle(tester);
+
+    final settledFieldRect = tester.getRect(find.byType(IosSearchField));
+    expect(midFieldRect.width, lessThan(settledFieldRect.width),
+        reason: 'search pill must morph-expand smoothly from the right orb anchor');
+    expect(find.byType(IosFloatingSearchDock), findsOneWidget);
+    expect(tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy,
+        closeTo(closedCapsuleY + 10.0, 0.5),
+        reason: 'capsule settles exactly 10dp lower (60dp dock -> 50dp search bar)');
+    expect(capsuleToSearchGap(tester), closeTo(8.0, 1.0),
+        reason: 'capsule and search field align with the exact 8dp gap');
+  });
+
+  testWidgets('close: layers stay mounted mid-exit, capsule glides back, then unmount',
+      (tester) async {
+    await pumpShell(tester);
+    final closedCapsuleY = tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
+
+    await tester.tap(find.byKey(const Key('dock-lightweight-search')));
+    await settle(tester);
+
+    final openCapsuleY = tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
+    expect(openCapsuleY, closeTo(closedCapsuleY + 10.0, 0.5));
+
+    await tester.tap(find.byKey(const ValueKey('search-close-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    expect(find.byType(MusicSearchView), findsOneWidget,
+        reason: 'search page must remain mounted mid-exit');
+    expect(find.byType(MiniPlayerCapsule), findsOneWidget);
+    final midY = tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
+    expect(midY, lessThan(openCapsuleY),
+        reason: 'capsule must glide smoothly back toward dock slot mid-exit');
+    expect(midY, greaterThan(closedCapsuleY),
+        reason: 'capsule must not snap or overshoot past dock slot mid-exit');
+
+    await settle(tester);
+
+    expect(find.byType(MusicSearchView), findsNothing,
+        reason: 'search page must unmount after exit');
+    expect(find.byType(MeiloDock), findsOneWidget,
+        reason: 'MeiloDock must be restored');
+    expect(find.byType(MiniPlayerCapsule), findsOneWidget);
+    expect(tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy,
+        closeTo(closedCapsuleY, 1.0),
+        reason: 'capsule returns to its exact closed position');
+  });
+
+  testWidgets('reduced motion: open and close land immediately, no residual offset',
+      (tester) async {
+    await pumpShell(tester, disableAnimations: true);
+
+    final closedY = tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
+
+    await tester.tap(find.byKey(const Key('dock-lightweight-search')));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byType(MusicSearchView), findsOneWidget);
+    expect(find.byType(MeiloDock), findsNothing,
+        reason: 'reduced motion hides MeiloDock immediately without lag');
+    expect(tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy,
+        closeTo(closedY + 10.0, 1.0),
+        reason: 'reduced motion lands immediately at the 50dp search-bar slot');
+    expect(capsuleToSearchGap(tester), closeTo(8.0, 1.0));
+
+    await tester.tap(find.byKey(const ValueKey('search-close-btn')));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byType(MusicSearchView), findsNothing);
+    expect(find.byType(MeiloDock), findsOneWidget);
+    expect(tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy,
+        closeTo(closedY, 1.0),
+        reason: 'reduced motion lands immediately at the closed dock slot');
+  });
+
+  testWidgets('internal filter: browse → active reveals filter with stable keys',
+      (tester) async {
+    await pumpShell(tester);
+    await tester.tap(find.byKey(const Key('dock-lightweight-search')));
+    await settle(tester);
+
+    // Browse state: filter section is hidden, existing keys absent.
+    expect(find.byKey(const ValueKey('search-filter-visible')), findsNothing);
+    expect(find.byKey(const ValueKey('search-filter-hidden')), findsOneWidget);
+
+    // Focus + type a keyword to enter the active/result state.
+    await tester.tap(find.byType(CupertinoTextField));
+    await tester.enterText(find.byType(CupertinoTextField), '晴天');
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('search-filter-visible')), findsOneWidget,
+        reason: 'filter section must reveal after entering active state');
+    // All original ValueKeys remain intact through the animated transition.
+    expect(find.byKey(const ValueKey('music-search-scope')), findsOneWidget);
+    expect(find.byKey(const ValueKey('search-scope-online')), findsOneWidget);
+    expect(find.byKey(const ValueKey('search-scope-library')), findsOneWidget);
+    expect(
+      find.byKey(ValueKey('search-kind-${MusicSearchKind.song.name}')),
+      findsOneWidget,
+      reason: 'type pill keys must remain unchanged',
+    );
+
+    await settle(tester);
+    expect(find.byKey(const ValueKey('search-filter-visible')), findsOneWidget);
+    expect(tester.widget<CupertinoTextField>(find.byType(CupertinoTextField))
+        .controller!.text, '晴天');
+  });
+}
