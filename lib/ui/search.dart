@@ -747,16 +747,15 @@ class _SearchViewState extends State<SearchView> {
 
   /// 末尾留白 / 空态底部让位的高度。
   ///
-  /// 与全站同一套口径（[calculateBottomInset]：实测栏高 + 呼吸缝），不再手写
-  /// 120 这种常量 —— 手写的在别人机型上不是差一截，就是小屏上多出一片空。
+  /// `calculateBottomInset` 已按全站口径计入常驻底栏、安全区与可选 MiniPlayer
+  /// （实测路径为整簇高度，回退路径含迷你条），这里只补悬浮搜索 Dock 的净空。
   double get _bottomInset => calculateBottomInset(
         context,
         hasActiveTrack: widget.state.hasActiveTrack,
         measured: widget.state.bottomClusterHeight,
       ) +
-      // 悬浮搜索 Dock 比常驻底栏更高，滚动内容额外让出这段净空。
       IosFloatingSearchDock.dockHeight +
-      16;
+      (widget.state.hasActiveTrack ? 60 : 16);
 
   List<Widget> _preStateSlivers(bool dark, double tracking) {
     // 空态的三个入口（试试这些 / 按题材）都得跟着模式走：音乐模式下还给听书的

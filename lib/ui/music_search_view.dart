@@ -1110,7 +1110,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
                       // 折叠后才需要名字：写死「搜索」会和下面 34sp 大标题撞名。
                       title: _keyword.isEmpty ? null : _keyword,
                       dark: dark,
-                      actions: <Widget>[_closeButton(dark)],
+                      actions: const <Widget>[],
                       // 顶栏底衬取画布顶端色：滚起来不会出现一条色带。
                       backgroundColor: MeiloSkin.pageTop(dark),
                     ),
@@ -1170,33 +1170,6 @@ class MusicSearchViewState extends State<MusicSearchView> {
         if (!didPop) widget.onClose();
       },
       child: page,
-    );
-  }
-
-  Widget _closeButton(bool dark) {
-    // 视觉仍是 38×38 玻璃胶囊，外面套 44×44 不透明命中区以满足触控标准。
-    return SizedBox(
-      width: 44,
-      height: 44,
-      child: Center(
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            HapticFeedback.selectionClick();
-            widget.onClose();
-          },
-          child: IosGlassPillButton(
-            semanticLabel: '关闭搜索',
-            dark: dark,
-            width: 38,
-            height: 38,
-            haptic: false,
-            onTap: widget.onClose,
-            // 与听书页同一枚 ✕（AppIcons.close）：两页的关闭动作要长得一样。
-            child: Icon(AppIcons.close, size: 19, color: MeiloSkin.text(dark)),
-          ),
-        ),
-      ),
     );
   }
 
@@ -1321,11 +1294,6 @@ class MusicSearchViewState extends State<MusicSearchView> {
     required double tracking,
     required VoidCallback onTap,
   }) {
-    final brandAccent = MeiloSkin.musicBrandAccent(
-      context,
-      override: SkinScope.maybeOf(context)?.accent,
-    );
-    final onAccent = MeiloAccent.content(brandAccent);
     return Pressable(
       key: ValueKey(keyValue),
       onTap: onTap,
@@ -1335,33 +1303,17 @@ class MusicSearchViewState extends State<MusicSearchView> {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
         decoration: BoxDecoration(
           color: selected
-              ? brandAccent
-              : (dark
-                  ? const Color(0x2EFFFFFF)
-                  : Colors.white.withValues(alpha: 0.72)),
+              ? (dark ? const Color(0xFFF5F5F7) : const Color(0xFF1D1D1F))
+              : MeiloSkin.segmentTrack(dark),
           borderRadius: BorderRadius.circular(17),
-          border: Border.all(
-            color: selected
-                ? brandAccent
-                : (dark
-                    ? Colors.white.withValues(alpha: 0.14)
-                    : Colors.black.withValues(alpha: 0.06)),
-            width: 0.5,
-          ),
-          boxShadow: <BoxShadow>[
-            if (dark && !selected)
-              BoxShadow(
-                color: Colors.white.withValues(alpha: 0.06),
-                blurRadius: 0,
-                offset: const Offset(0, 0.5),
-              ),
-          ],
         ),
         child: AnimatedDefaultTextStyle(
           duration: Motion.fast,
           curve: Curves.easeOut,
           style: MeiloType.footnote(tracking).copyWith(
-            color: selected ? onAccent : MeiloSkin.text(dark),
+            color: selected
+                ? (dark ? const Color(0xFF090A0E) : Colors.white)
+                : MeiloSkin.sub(dark),
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
           ),
           child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -1679,8 +1631,9 @@ class MusicSearchViewState extends State<MusicSearchView> {
     _ => false,
   };
 
-  /// 页面底部让位：全局常驻玻璃簇 + 悬浮 iOS 26 搜索栏（+20dp 呼吸缝）。
-  /// 列表最后一行 / 空态「重试」都必须落在悬浮搜索栏上方，不能被它盖住。
+  /// 页面底部让位：悬浮 iOS 26 搜索栏 + 全局常驻玻璃簇（含可选 MiniPlayer）。
+  /// `calculateBottomInset` 在首帧回退路径已计入 MiniPlayer；实测路径为整簇高度，
+  /// 两者口径一致，这里只补搜索栏独占的 68dp 与 20dp 呼吸缝，不重复加迷你条高度。
   double get _searchBottomInset =>
       calculateBottomInset(
         context,
@@ -2544,11 +2497,20 @@ class MusicSearchViewState extends State<MusicSearchView> {
     final isActive = isActiveMusicTrack(widget.state, song: song);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: brandAccent.withValues(alpha: dark ? 0.08 : 0.045),
+        color: MeiloSkin.card(dark),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: MeiloSkin.hairline(dark), width: 0.5),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Color(dark ? 0x33000000 : 0x0A000000),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
       child: Builder(
         builder: (rowContext) => Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
           child: IosListRow(
             key: const ValueKey('search-top-result'),
         leading: SizedBox(
@@ -3161,18 +3123,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
   /// 一行可搜、可单独删除的最近搜索。删除只动这一条，整块「清空」照旧。
   Widget _historyRow(String word, bool dark, double tracking) {
     return IosListRow(
-      leading: Container(
-        width: 28,
-        height: 28,
-        decoration: BoxDecoration(
-          color: MeiloSkin.segmentTrack(dark),
-          shape: BoxShape.circle,
-        ),
-        child: Icon(
-          CupertinoIcons.clock,
-          size: 15,
-          color: MeiloSkin.sub(dark),
-        ),
+      leading: Icon(
+        CupertinoIcons.clock,
+        size: 17,
+        color: MeiloSkin.sub(dark),
       ),
       subtitleWidget: Text(
         word,

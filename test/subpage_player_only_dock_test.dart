@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,7 @@ import 'package:gt_listen/core/theme_controller.dart';
 import 'package:gt_listen/main.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/common.dart';
+import 'package:gt_listen/ui/ios/search_field.dart';
 import 'package:gt_listen/ui/meilo_dock.dart';
 import 'package:gt_listen/ui/music_search_view.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
@@ -68,7 +70,6 @@ void main() {
     expect(find.byType(MiniPlayerCapsule), findsOneWidget,
         reason: 'top-level tab with playback must show the mini player');
     final fullWidth = tester.getSize(find.byType(MiniPlayerCapsule)).width;
-    final topTabCapsuleY = tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
 
     tester.widget<MeiloDock>(find.byType(MeiloDock)).onSearch();
     await settle(tester);
@@ -81,11 +82,29 @@ void main() {
     expect(tester.getSize(find.byType(MiniPlayerCapsule)).width,
         closeTo(fullWidth, 1.0),
         reason: 'subpage mini player stays full width');
-    // 导航栏消失后，迷你播放条必须下移（吃掉原本导航栏 60dp + 间距 8dp = 68dp 的位置），
-    // 而不是悬在半空原地不动。
-    final subpageCapsuleY = tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
-    expect(subpageCapsuleY, closeTo(topTabCapsuleY + 68.0, 1.0),
-        reason: 'mini player must move down to bottom where nav bar was');
+    // iOS 26 Search 层叠：MiniPlayerCapsule 浮在 IosFloatingSearchDock 上方
+    // （整个底栏簇上抬 58dp 让位给底部搜索栏），绝不与之重叠。
+    // 胶囊底部应贴近搜索栏输入框顶部，只留约 8dp 呼吸缝。
+    expect(find.byType(IosFloatingSearchDock), findsOneWidget,
+        reason: 'search subpage must show the floating dock');
+    final searchFieldTopY = tester.getTopLeft(find.byType(IosSearchField)).dy;
+    final capsuleBottomY = tester.getBottomLeft(find.byType(MiniPlayerCapsule)).dy;
+    expect(capsuleBottomY, lessThanOrEqualTo(searchFieldTopY));
+    expect(searchFieldTopY - capsuleBottomY, closeTo(8.0, 8.0),
+        reason: '~8dp breathing gap between capsule and search field');
+
+    // 端到端回归：胶囊绝不能吞掉底部 Liquid Glass 搜索栏的点击。
+    // 真机手势路径：tap 搜索输入框 → 输入中文 → 文本确实进入 controller。
+    await tester.tap(find.byType(CupertinoTextField));
+    await tester.pump();
+    await tester.enterText(find.byType(CupertinoTextField), '晴天');
+    await tester.pump();
+    expect(
+      tester.widget<CupertinoTextField>(find.byType(CupertinoTextField))
+          .controller!.text,
+      '晴天',
+      reason: 'MiniPlayerCapsule must NEVER swallow taps on the search bar',
+    );
 
     await tester.binding.handlePopRoute();
     await settle(tester);
@@ -105,6 +124,8 @@ void main() {
     expectDockVisible(tester);
     expect(find.byType(MiniPlayerCapsule), findsOneWidget);
     final fullWidth = tester.getSize(find.byType(MiniPlayerCapsule)).width;
+    final topTabCapsuleY =
+        tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
 
     // 进入设置二级板块：底栏隐藏，只留满宽迷你播放条。
     final entry = find.text('播放与音质');
@@ -116,6 +137,12 @@ void main() {
     expect(find.byType(MiniPlayerCapsule), findsOneWidget);
     expect(tester.getSize(find.byType(MiniPlayerCapsule)).width,
         closeTo(fullWidth, 1.0));
+    // 非搜索子页面：导航栏消失后胶囊仍下移到原底栏位置（>60dp），
+    // 与搜索页的「浮在 Dock 上方」是两条不同的布局路径。
+    final settingsCapsuleY =
+        tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
+    expect(settingsCapsuleY, greaterThan(topTabCapsuleY + 60.0),
+        reason: 'non-search subpage must move mini player down to bottom');
 
     // 返回设置根目录：底栏恢复。
     await tester.binding.handlePopRoute();

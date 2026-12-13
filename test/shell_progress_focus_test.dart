@@ -42,7 +42,7 @@ void main() {
     }
   }
 
-  testWidgets('normal Shell opening search retains the input autofocus', (
+  testWidgets('normal Shell opening search stays in Browse state (no keyboard); tap focuses', (
     tester,
   ) async {
     await pumpShell(tester);
@@ -57,12 +57,23 @@ void main() {
         matching: find.byType(EditableText),
       ),
     );
-    expect(field.focusNode.hasFocus, isTrue);
-    expect(tester.testTextInput.isVisible, isTrue);
+    // iOS 26：落地是 Browse 态，不弹键盘（music_search_view.dart autofocus: false）。
+    expect(field.focusNode.hasFocus, isFalse);
+    expect(tester.testTextInput.isVisible, isFalse);
+    // 显式点输入框才聚焦并弹键盘。
+    await tester.tap(find.byType(EditableText));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
     expect(
-      tester.testTextInput.log.where((call) => call.method == 'TextInput.hide'),
-      isEmpty,
-      reason: 'Opening search must never queue an IME hide after autofocus',
+      tester.widget<EditableText>(
+        find.descendant(
+          of: find.byType(MusicSearchView),
+          matching: find.byType(EditableText),
+        ),
+      ).focusNode.hasFocus,
+      isTrue,
+      reason: 'tapping search field must focus it out of Browse state',
     );
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 1));

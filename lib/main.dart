@@ -817,6 +817,10 @@ class _ShellState extends State<Shell>
       ) ||
       (_tabIndex == 3 && _settingsDeep);
 
+  /// Search 层实时浮在最上面且未处于退场动画中：迷你条需让出底部 58dp。
+  bool get _searchLayerOnTop => _topLayer == _Layer.search &&
+      (_layerStack.isEmpty || !_closingEntryIds.contains(_layerStack.last.id));
+
   static const int _maxLayerDepth = 16;
 
   /// 播放页展开动画（0 → 1）。
@@ -3330,10 +3334,15 @@ class _ShellState extends State<Shell>
         // 收起播放页那一刻三块 GlassContainer、跑马灯、均衡器集体重挂。
         // 但只把「重挂」改掉还不够 —— 见下面为什么连隐藏都不行。
 
-        Positioned(
+        AnimatedPositioned(
+          duration:
+              Motion.reduced(context) ? Duration.zero : const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
           left: 0,
           right: 0,
-          bottom: 0,
+          // Search 层把整个底栏簇上抬 58dp，让 48dp 搜索 Dock 独占最底部；
+          // 其余层保持贴底，进出 Search 时平滑滑行。
+          bottom: _searchLayerOnTop ? 58.0 : 0.0,
           // 胶囊的左右/距底边距由 _buildBottomDock 自己按 MeiloSkin 给，
           // 外层不再叠 Padding，否则边距翻倍。
           // MeasureSize 把「Dock + 迷你播放条 + 安全区」的真实高度回填到
@@ -3423,7 +3432,10 @@ class _ShellState extends State<Shell>
               // 让 BackdropFilter/GlassContainer 采不到背景，也不会像
               // Offstage 那样把 RenderBox 尺寸压成 0 —— 那会把 _capsuleKey
               // / _miniArtworkKey 挪到屏幕外，破坏下滑/关闭时的起点测量。
-              return Opacity(opacity: settled ? 0.0 : 1.0, child: child!);
+              return Opacity(
+                opacity: (settled || keyboardOpen) ? 0.0 : 1.0,
+                child: child!,
+              );
             },
           ),
         ),

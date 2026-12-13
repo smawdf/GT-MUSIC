@@ -138,12 +138,10 @@ class _IosSearchFieldState extends State<IosSearchField> {
       color: widget.placeholderStyle?.color ?? MeiloSkin.faint(isDark),
     );
 
-    // 发丝描边：聚焦时借品牌色浮起来，静止时只留一层几乎看不见的玻璃边。
-    final borderColor = focused
-        ? brandAccent.withValues(alpha: isDark ? 0.55 : 0.45)
-        : (isDark
-            ? Colors.white.withValues(alpha: 0.11)
-            : Colors.black.withValues(alpha: 0.06));
+    // 发丝描边：纯中性色，聚焦只做极轻的光学提亮，绝不染品牌色。
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: focused ? 0.20 : 0.10)
+        : Colors.black.withValues(alpha: focused ? 0.12 : 0.06);
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -159,13 +157,8 @@ class _IosSearchFieldState extends State<IosSearchField> {
                 final capsule = Row(
                   children: <Widget>[
                     const SizedBox(width: 14),
-                    AnimatedContainer(
-                      // 放大镜从静止的淡色平滑染向品牌强调色，和胶囊同一条曲线。
-                      duration: reduced ? Duration.zero : Motion.fast,
-                      curve: Curves.easeOut,
-                      color: focused ? brandAccent : muted,
-                      child: const Icon(AppIcons.searchCupertino, size: 18),
-                    ),
+                    // 纯单色放大镜：零底框、零聚焦染色，只有光标保留品牌色。
+                    Icon(AppIcons.searchCupertino, size: 18, color: muted),
                     const SizedBox(width: 8),
                     Expanded(
                       child: CupertinoTextField(
@@ -230,7 +223,7 @@ class _IosSearchFieldState extends State<IosSearchField> {
                     radius: BorderRadius.circular(widget.height / 2),
                     height: widget.height,
                     quality: GlassQuality.standard,
-                    press: focused ? 0.35 : 0.0,
+                    press: focused ? 0.25 : 0.0,
                     child: capsule,
                   );
                 }
@@ -249,8 +242,8 @@ class _IosSearchFieldState extends State<IosSearchField> {
                     boxShadow: focused
                         ? <BoxShadow>[
                             BoxShadow(
-                              color: brandAccent.withValues(
-                                alpha: isDark ? 0.18 : 0.12,
+                              color: Colors.black.withValues(
+                                alpha: isDark ? 0.22 : 0.06,
                               ),
                               blurRadius: 12,
                               offset: const Offset(0, 2),
@@ -358,12 +351,14 @@ class IosFloatingSearchDock extends StatelessWidget {
     final isDark = dark ?? iosIsDark(context);
     final reduced = Motion.reduced(context);
 
-    // 键盘弹起时贴键盘上沿 +10；否则给迷你播放条（50dp）留出干净的一层玻璃缝。
+    // 键盘弹起时贴键盘上沿 +10；否则恒占最底部 dock 槽位。
+    // MiniPlayerCapsule 现在浮在 Search 层上方（main.dart 里抬高 58dp），
+    // 所以这里不再为它额外让出 68dp —— hasActiveTrack 仅留作调用兼容。
     final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
     final safeBottom = MediaQuery.paddingOf(context).bottom;
     final double bottomPad = viewInsetsBottom > 0
         ? viewInsetsBottom + 10
-        : (hasActiveTrack ? safeBottom + 68 : safeBottom + 12);
+        : safeBottom + 12;
 
     return Stack(
       alignment: Alignment.bottomCenter,

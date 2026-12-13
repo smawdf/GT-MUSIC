@@ -455,7 +455,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
               ],
             ),
           ),
-          // 干净的历史行：28×28 淡色时计圆片 + 15/w500 词 + 尾部细箭头。
+          // 干净的历史行：裸时计图标 + 15/w500 词 + 尾部细箭头。
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
             child: IosGroupedCard(
@@ -463,20 +463,10 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
               children: <Widget>[
                 for (final q in _history)
                   IosListRow(
-                    leading: Container(
-                      width: 28,
-                      height: 28,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: MeiloSkin.segmentTrack(dark),
-                      ),
-                      child: Center(
-                        child: Icon(
-                          CupertinoIcons.clock,
-                          size: 16,
-                          color: MeiloSkin.faint(dark),
-                        ),
-                      ),
+                    leading: Icon(
+                      CupertinoIcons.clock,
+                      size: 17,
+                      color: MeiloSkin.sub(dark),
                     ),
                     title: q,
                     // IosListRow 的正文就是 15sp；这里只定 w500 与文字色。

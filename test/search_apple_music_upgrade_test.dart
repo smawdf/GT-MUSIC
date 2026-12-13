@@ -12,6 +12,7 @@ import 'package:gt_listen/hot_words.dart';
 import 'package:gt_listen/music_feed.dart';
 import 'package:gt_listen/music_search_rows.dart';
 import 'package:gt_listen/state.dart';
+import 'package:gt_listen/ui/ios/app_icons.dart';
 import 'package:gt_listen/ui/ios/kit.dart';
 import 'package:gt_listen/ui/ios/search_field.dart';
 import 'package:gt_listen/ui/ios/swipe_track_row.dart';
@@ -125,6 +126,41 @@ void main() {
         <String>['周杰伦', '周笔畅'],
       );
     });
+  });
+
+  testWidgets('IosSearchField(glass: true)：放大镜是裸 Icon、无彩色底框，聚焦玻璃壳保持无色', (tester) async {
+    final controller = TextEditingController(text: '晴天');
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        theme: const GlassThemeData(
+          light: GlassThemeVariant.minimal,
+          dark: GlassThemeVariant.minimal,
+        ),
+        child: MaterialApp(
+          home: Scaffold(
+            body: IosSearchField(controller: controller, glass: true),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // 放大镜是单枚裸 Icon：无 AnimatedContainer / ColoredBox / DecoratedBox
+    // 包裹它（glass 分支整个子树里不该有任何带底色的容器）。
+    final searchIcons = find.byIcon(AppIcons.searchCupertino);
+    expect(searchIcons, findsOneWidget);
+    // glass 分支不走 AnimatedContainer（那是非 glass 的纯色壳分支）。
+    expect(find.byType(AnimatedContainer), findsNothing,
+        reason: 'glass: true 不能渲染带底色的 AnimatedContainer');
+
+    // 聚焦后玻璃壳保持无色：仍无 AnimatedContainer，放大镜仍是裸 Icon。
+    await tester.tap(find.byType(CupertinoTextField));
+    await tester.pump();
+    expect(find.byType(AnimatedContainer), findsNothing,
+        reason: '聚焦后玻璃壳不得染上彩色 AnimatedContainer');
+    expect(find.byIcon(AppIcons.searchCupertino), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('IosSearchField：showCancel 时渲染取消键并响应点击', (tester) async {
