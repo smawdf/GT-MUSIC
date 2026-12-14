@@ -6,6 +6,7 @@ import '../app_mode.dart';
 import '../audio_cache.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/motion.dart';
 import '../downloads.dart';
 import '../preload.dart';
 import 'confirm_sheet.dart';
@@ -30,6 +31,182 @@ String formatCacheBytes(int bytes) {
 String preloadLabel(int ahead, {bool music = false}) {
   if (ahead <= 0) return '关闭';
   return '$ahead ${music ? '首' : '回'}';
+}
+
+/// 容量条只吃已经读到的数：预算来自 [CacheBudgetRow]（其 value 由
+/// `state.audioCacheBudgetMb` 传入），封面 / 歌词来自各自 [CacheBucketRow] 的
+/// 异步统计。用静态 notifier 串起来，避免为画一条进度条改掉设置页的调用点。
+class _CacheCapacityRegistry {
+  static int budgetMb = 0;
+  static final ValueNotifier<int> coverBytes = ValueNotifier<int>(0);
+  static final ValueNotifier<int> lyricBytes = ValueNotifier<int>(0);
+}
+
+int _cachePercent(int bytes, int total) =>
+    total <= 0 ? 0 : (bytes * 100 / total).round().clamp(0, 100);
+
+/// 三段分色容量槽：总长受预算约束，段内占比按三块缓存的实际字节分配。
+/// 数据变化走隐式动画；减动效时时长归零，直接落终值。
+class _CacheCapacityBar extends StatelessWidget {
+  const _CacheCapacityBar({required this.audioBytes, required this.budgetMb});
+
+  final int audioBytes;
+  final int budgetMb;
+
+  Widget _dot(Color color) => Padding(
+    padding: const EdgeInsets.only(right: 5),
+    child: Container(
+      width: 6,
+      height: 6,
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    ),
+  );
+
+  Widget _legend(
+    BuildContext context,
+    String label,
+    int percent,
+    Color color,
+  ) => Flexible(
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        _dot(color),
+        Flexible(
+          child: Text(
+            '$label $percent%',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: MeiloType.caption1(iosTracking(context)).copyWith(
+              color: MeiloSkin.sub(iosIsDark(context)),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: Listenable.merge(<Listenable>[
+        _CacheCapacityRegistry.coverBytes,
+        _CacheCapacityRegistry.lyricBytes,
+      ]),
+      builder: (context, _) {
+        final dark = iosIsDark(context);
+        final coverBytes = _CacheCapacityRegistry.coverBytes.value;
+        final lyricBytes = _CacheCapacityRegistry.lyricBytes.value;
+        final totalBytes = audioBytes + coverBytes + lyricBytes;
+        // 0（不限）没有硬上限，以至少 1 MB 的刻度展示相对占用，但不触发预警。
+        final capacityBytes = budgetMb > 0
+            ? budgetMb * 1024 * 1024
+            : (totalBytes > 0 ? totalBytes : 1024 * 1024);
+        final occupied =
+            (totalBytes / capacityBytes).clamp(0.0, 1.0).toDouble();
+        final audioShare =
+            totalBytes <= 0 ? 0.0 : audioBytes / totalBytes;
+        final coverShare =
+            totalBytes <= 0 ? 0.0 : coverBytes / totalBytes;
+        final lyricShare =
+            totalBytes <= 0 ? 0.0 : lyricBytes / totalBytes;
+        final warm = budgetMb > 0 && occupied >= 0.8;
+        final audioColor = warm ? const Color(0xFFF59E0B) : iosAccent(context);
+        const coverColor = Color(0xFF7DD3FC);
+        const lyricColor = Color(0xFFA78BFA);
+        final duration = Motion.reduced(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 240);
+
+        // 父槽总占比用 AnimatedFractionallySizedBox 动画；段内分色按同一个
+        // 比例用 Expanded 分配，避免在 Flex 子项里再套一个无界宽度的隐式动画。
+        Widget segment(double share, Color color) => Expanded(
+          flex: share <= 0 ? 1 : (share * 10000).round(),
+          child: share <= 0
+              ? const SizedBox.shrink()
+              : DecoratedBox(decoration: BoxDecoration(color: color)),
+        );
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Semantics(
+                container: true,
+                label: '缓存容量占比',
+                value: '${(occupied * 100).round()}%',
+                child: ExcludeSemantics(
+                  child: SizedBox(
+                    height: 8,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: MeiloSkin.segmentTrack(dark),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: AnimatedFractionallySizedBox(
+                            duration: duration,
+                            curve: Curves.easeOutCubic,
+                            widthFactor: occupied,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                segment(audioShare, audioColor),
+                                segment(coverShare, coverColor),
+                                segment(lyricShare, lyricColor),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Row(
+                  children: <Widget>[
+                    _legend(
+                      context,
+                      '音频',
+                      _cachePercent(audioBytes, totalBytes),
+                      audioColor,
+                    ),
+                    const SizedBox(width: 8),
+                    _legend(
+                      context,
+                      '封面',
+                      _cachePercent(coverBytes, totalBytes),
+                      coverColor,
+                    ),
+                    const SizedBox(width: 8),
+                    _legend(
+                      context,
+                      '歌词',
+                      _cachePercent(lyricBytes, totalBytes),
+                      lyricColor,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${_cachePercent(totalBytes, capacityBytes)}%',
+                      style: MeiloType.caption1(iosTracking(context)).copyWith(
+                        color: MeiloSkin.faint(dark),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
 }
 
 /// 缓存板块第一行：预加载后面几首 / 几回（单位随内容模式）。
@@ -85,6 +262,9 @@ class PreloadSlider extends StatelessWidget {
                   min: 0,
                   max: kMaxPreloadAhead.toDouble(),
                   step: 1,
+                  valueLabel: (v) => v.round() == 0
+                      ? '关闭'
+                      : '${v.round()} $unit',
                   onChanged: (value) {
                     final next = value.round();
                     if (next != ahead) onChanged(next);
@@ -156,6 +336,10 @@ class CacheUsageRow extends StatelessWidget {
                 ? MeiloSkin.faint(dark)
                 : MeiloSkin.destructive(dark),
           ),
+          footer: _CacheCapacityBar(
+            audioBytes: current?.bytes ?? 0,
+            budgetMb: _CacheCapacityRegistry.budgetMb,
+          ),
         ),
       ],
     );
@@ -190,6 +374,7 @@ class CacheBudgetRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = iosIsDark(context);
     final current = choices.contains(value) ? value : choices[1];
+    _CacheCapacityRegistry.budgetMb = current;
     return IosPlainList(
       dark: dark,
       children: <Widget>[
@@ -264,6 +449,14 @@ class _CacheBucketRowState extends State<CacheBucketRow> {
     }
     if (!mounted) return;
     setState(() => _usage = usage);
+    if (widget.clearActionKey is ValueKey<String>) {
+      final id = (widget.clearActionKey as ValueKey<String>).value;
+      if (id == 'cache-clear-cover') {
+        _CacheCapacityRegistry.coverBytes.value = usage.bytes;
+      } else if (id == 'cache-clear-lyric') {
+        _CacheCapacityRegistry.lyricBytes.value = usage.bytes;
+      }
+    }
   }
 
   Future<void> _clear() async {

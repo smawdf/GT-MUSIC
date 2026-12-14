@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/lyric_style.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/motion.dart';
 import '../music_platform.dart';
 import '../state.dart';
 import 'ios/kit.dart';
@@ -39,14 +40,15 @@ class LyricFontSizeRow extends StatelessWidget {
           Semantics(
             label: '歌词字号',
             value: label,
-            child: IosSlider(
-              value: size.toDouble(),
-              min: kLyricFontSizeMin,
-              max: kLyricFontSizeMax,
-              step: 1,
-              onChanged: (value) =>
+          child: IosSlider(
+            value: size.toDouble(),
+            min: kLyricFontSizeMin,
+            max: kLyricFontSizeMax,
+            step: 1,
+            valueLabel: (v) => '${v.round()} sp',
+            onChanged: (value) =>
                   state.markLyricScale(lyricScaleForFontSize(value)),
-            ),
+          ),
           ),
           Row(
             children: [
@@ -109,6 +111,7 @@ class LyricGlowSpeedRow extends StatelessWidget {
               min: 0.5,
               max: 2.0,
               step: kLyricGlowSpeedStep,
+              valueLabel: speedLabel,
               onChanged: (value) =>
                   state.markLyricGlowSpeed((value * 10).round() / 10),
             ),
@@ -169,6 +172,7 @@ class LyricOffsetRow extends StatelessWidget {
               min: kLyricOffsetMin.toDouble(),
               max: kLyricOffsetMax.toDouble(),
               step: kLyricOffsetStep.toDouble(),
+              valueLabel: (v) => lyricOffsetLabel(v.round()),
               onChanged: (value) => state.markLyricOffset(value.round()),
             ),
           ),
@@ -296,6 +300,146 @@ class LyricCursorAlignRow extends StatelessWidget {
           next == 0 ? '已对齐：本曲校正归零' : '已对齐：本曲 ${lyricOffsetLabel(next)}',
         );
       },
+    );
+  }
+}
+
+/// 设置页歌词子页顶部的**实时预览卡**。
+///
+/// 与滑杆共用同一份 [AppState]：字号走 [lyricFontSizeOf]，字体走
+/// [LyricFont.family]，对齐走 [LyricAlign.textAlign]，偏移复用页面原有的
+/// [lyricOffsetLabel] 文案口径。只是一次性静态示例，没有 `repeat()` 动画；
+/// 偏移胶囊在 180ms 内平滑出现/消失，减弱动态效果时直接落到终态。
+class LyricLivePreviewCard extends StatefulWidget {
+  const LyricLivePreviewCard({
+    super.key,
+    required this.state,
+    required this.dark,
+  });
+
+  final AppState state;
+  final bool dark;
+
+  @override
+  State<LyricLivePreviewCard> createState() => _LyricLivePreviewCardState();
+}
+
+class _LyricLivePreviewCardState extends State<LyricLivePreviewCard> {
+  @override
+  void initState() {
+    super.initState();
+    widget.state.addListener(_onStateChanged);
+  }
+
+  @override
+  void didUpdateWidget(LyricLivePreviewCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.state != widget.state) {
+      oldWidget.state.removeListener(_onStateChanged);
+      widget.state.addListener(_onStateChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_onStateChanged);
+    super.dispose();
+  }
+
+  void _onStateChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    final dark = widget.dark;
+    final tracking = iosTracking(context);
+    final align = state.lyricAlign.textAlign;
+    final font = state.lyricFont.family;
+    final size = lyricFontSizeOf(state.lyricScale).toDouble();
+    final offset = lyricOffsetLabel(state.lyricOffsetMs);
+    final hasOffset = state.lyricOffsetMs != 0;
+    final duration =
+        Motion.reduced(context) ? Duration.zero : const Duration(milliseconds: 180);
+
+    Text line(String text, {required bool active}) => Text(
+          text,
+          textAlign: align,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: MeiloType.style(
+            size: active ? size : size * 0.68,
+            weight: active ? FontWeight.w600 : FontWeight.w500,
+            lineHeight: (active ? size * 1.34 : size * 0.68 * 1.35) /
+                (active ? size : size * 0.68),
+            tracking: tracking,
+            fontFamily: font,
+            color: active
+                ? MeiloSkin.text(dark)
+                : MeiloSkin.sub(dark).withValues(alpha: 0.62),
+          ),
+        );
+
+    return Semantics(
+      label: '歌词实时预览',
+      child: ExcludeSemantics(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: dark
+                ? Colors.white.withValues(alpha: 0.06)
+                : Colors.black.withValues(alpha: 0.035),
+            borderRadius: BorderRadius.circular(IosKit.cardRadius),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Text(
+                      '实时预览',
+                      style: MeiloType.caption1(tracking)
+                          .copyWith(color: MeiloSkin.sub(dark)),
+                    ),
+                    const Spacer(),
+                    AnimatedOpacity(
+                      opacity: hasOffset ? 1 : 0,
+                      duration: duration,
+                      child: AnimatedScale(
+                        scale: hasOffset ? 1 : 0.92,
+                        duration: duration,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: dark
+                                ? Colors.white.withValues(alpha: 0.12)
+                                : Colors.black.withValues(alpha: 0.06),
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Text(
+                            '偏移 $offset',
+                            style: MeiloType.footnote(tracking).copyWith(
+                              color: MeiloSkin.sub(dark),
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                line('让每一个字都落在心跳上', active: true),
+                const SizedBox(height: 4),
+                line('这一句唱完，下一句就会亮起', active: false),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

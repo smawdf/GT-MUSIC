@@ -9,6 +9,8 @@
 /// （docs/ui-design.md 第 3 行那条铁律）。
 library;
 
+import 'dart:ui' show ImageFilter;
+
 import 'app_icons.dart';
 
 import 'package:flutter/material.dart';
@@ -723,8 +725,12 @@ class IosSwitch extends StatelessWidget {
   }
 }
 
-/// iOS 滑杆：轨道 6dp、容器高 40dp、拇指 28dp 白圆。
-class IosSlider extends StatelessWidget {
+/// iOS 滑杆：轨道 6dp、容器高 40dp；静止 24dp 磨砂圆球、
+/// 按压/拖动时横向伸成 36×24 半透明液态玻璃宽透镜胶囊。
+///
+/// 保留 StatefulWidget 身份（测试直接 `tester.widget<IosSlider>(...)`），
+/// 所有公开字段与旧签名一致，仅追加可选 [valueLabel]。
+class IosSlider extends StatefulWidget {
   const IosSlider({
     super.key,
     required this.value,
@@ -733,6 +739,7 @@ class IosSlider extends StatelessWidget {
     this.max = 1,
     this.step = 0,
     this.enabled = true,
+    this.valueLabel,
   });
 
   final double value;
@@ -744,55 +751,162 @@ class IosSlider extends StatelessWidget {
   final double step;
   final bool enabled;
 
-  static const double _trackHeight = 6;
-  static const double _thumb = 28;
+  /// 拖动时悬浮气泡上的自定义文案；为 null 则按 step 自动格式化。
+  final String Function(double)? valueLabel;
 
+  @override
+  State<IosSlider> createState() => _IosSliderState();
+}
+
+class _IosSliderState extends State<IosSlider> {
+  static const double _trackHeight = 6;
+  static const double _restThumb = 24;
+  static const double _wideThumb = 36;
+  static const double _wideHeight = 24;
+
+  bool _pressing = false;
+  double _stretch = 0.0;
+  double? _lastDx;
+  int? _lastMs;
+
+  bool get _enabled => widget.enabled;
+  double get _value => widget.value;
+  double get _min => widget.min;
+  double get _max => widget.max;
+  double get _step => widget.step;
+
+  double _ratio() => _max <= _min
+      ? 0.0
+      : ((_value.clamp(_min, _max) - _min) / (_max - _min)).clamp(0.0, 1.0);
+
+  void _setPressing(bool pressing) {
+    if (!mounted || _pressing == pressing) return;
+    setState(() {
+      _pressing = pressing;
+      if (!pressing) {
+        _stretch = 0.0;
+        _lastDx = null;
+        _lastMs = null;
+      }
+    });
+  }
+
+  /// 跨格反馈 + 数值更新；dx 为手势在命中盒内的局部横坐标。
   void _emit(double dx, double width) {
-    final usable = width - _thumb;
+    final usable = width - _restThumb;
     if (usable <= 0) return;
-    final ratio = ((dx - _thumb / 2) / usable).clamp(0.0, 1.0);
-    var next = min + ratio * (max - min);
-    if (step > 0) next = (next / step).roundToDouble() * step;
-    next = next.clamp(min, max);
-    if ((next - value).abs() < 0.0001) return;
-    onChanged(next);
+    final ratio = ((dx - _restThumb / 2) / usable).clamp(0.0, 1.0);
+    var next = _min + ratio * (_max - _min);
+    if (_step > 0) next = (next / _step).roundToDouble() * _step;
+    next = next.clamp(_min, _max);
+    if ((next - _value).abs() < 0.0001) return;
+    if (_step > 0) HapticFeedback.selectionClick();
+    widget.onChanged(next);
+  }
+
+  /// 根据拖动速度算轻微横向拉伸（0..1）；不重复、不无限动画。
+  void _trackVelocity(double dx) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final prevDx = _lastDx;
+    final prevMs = _lastMs;
+    _lastDx = dx;
+    _lastMs = now;
+    if (prevDx == null || prevMs == null) return;
+    final dt = now - prevMs;
+    if (dt <= 0) return;
+    final speed = ((dx - prevDx).abs() / dt) * 1000.0; // px/s
+    final stretch = (speed / 900.0).clamp(0.0, 1.0);
+    if (!mounted || (stretch - _stretch).abs() < 0.04) return;
+    setState(() => _stretch = stretch);
+  }
+
+  String _label() {
+    final label = widget.valueLabel;
+    if (label != null) return label(_value);
+    return _step >= 1 ? '${_value.round()}' : _value.toStringAsFixed(1);
   }
 
   @override
   Widget build(BuildContext context) {
     final dark = iosIsDark(context);
     final accent = iosAccent(context);
+    final reduced = Motion.reduced(context);
+    final duration = reduced ? Duration.zero : Motion.fast;
+    final ratio = _ratio();
+    final showBubble = _pressing;
+
+    final steps = _step > 0 ? ((_max - _min) / _step).round() : 0;
+    final hasTicks = steps >= 2 && steps <= 16;
+
     return SizedBox(
       height: 40,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
-          final usable = width - _thumb;
-          final ratio = max <= min
-              ? 0.0
-              : ((value.clamp(min, max) - min) / (max - min)).clamp(0.0, 1.0);
+          final usable = width - _restThumb;
+          final thumbLeft = usable * ratio;
+          final wideWidth = _wideThumb + 4 * _stretch;
+          final thumbWidth = _pressing ? wideWidth : _restThumb.toDouble();
+          final thumbHeight = _pressing ? _wideHeight.toDouble() : _restThumb.toDouble();
+
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTapDown: enabled ? (d) => _emit(d.localPosition.dx, width) : null,
-            onHorizontalDragStart: enabled
-                ? (d) => _emit(d.localPosition.dx, width)
+            onTapDown: _enabled
+                ? (d) {
+                    _setPressing(true);
+                    _emit(d.localPosition.dx, width);
+                  }
                 : null,
-            onHorizontalDragUpdate: enabled
-                ? (d) => _emit(d.localPosition.dx, width)
+            onHorizontalDragStart: _enabled
+                ? (d) {
+                    _setPressing(true);
+                    _lastDx = d.localPosition.dx;
+                    _lastMs = DateTime.now().millisecondsSinceEpoch;
+                    _emit(d.localPosition.dx, width);
+                  }
                 : null,
+            onHorizontalDragUpdate: _enabled
+                ? (d) {
+                    _trackVelocity(d.localPosition.dx);
+                    _emit(d.localPosition.dx, width);
+                  }
+                : null,
+            onHorizontalDragEnd: _enabled ? (_) => _setPressing(false) : null,
+            onHorizontalDragCancel: _enabled ? () => _setPressing(false) : null,
+            onTapUp: _enabled ? (_) => _setPressing(false) : null,
+            onTapCancel: _enabled ? () => _setPressing(false) : null,
             child: Stack(
+              clipBehavior: Clip.none,
               alignment: Alignment.centerLeft,
               children: [
+                // 轨道 + 刻度点
                 Container(
                   height: _trackHeight,
-                  margin: const EdgeInsets.symmetric(horizontal: _thumb / 2),
+                  margin: const EdgeInsets.symmetric(horizontal: _restThumb / 2),
                   decoration: BoxDecoration(
                     color: MeiloSkin.segmentTrack(dark),
                     borderRadius: BorderRadius.circular(_trackHeight / 2),
                   ),
                 ),
+                if (hasTicks)
+                  for (var i = 0; i <= steps; i++)
+                    Positioned(
+                      left: _restThumb / 2 + usable * (i / steps) - 1.5,
+                      top: 20 - 1.5,
+                      child: Container(
+                        width: 3,
+                        height: 3,
+                        decoration: BoxDecoration(
+                          color: (i / steps) <= ratio + 0.0001
+                              ? Colors.white.withValues(alpha: 0.90)
+                              : (dark ? Colors.white : Colors.black)
+                                  .withValues(alpha: 0.14),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
                 Positioned(
-                  left: _thumb / 2,
+                  left: _restThumb / 2,
                   child: Container(
                     height: _trackHeight,
                     width: usable * ratio,
@@ -802,14 +916,31 @@ class IosSlider extends StatelessWidget {
                     ),
                   ),
                 ),
-                Positioned(
-                  left: usable * ratio,
-                  child: Container(
-                    width: _thumb,
-                    height: _thumb,
+                // 液态玻璃宽透镜拇指
+                AnimatedPositioned(
+                  duration: duration,
+                  curve: Motion.springSettle,
+                  left: thumbLeft + (_restThumb - thumbWidth) / 2,
+                  top: (40 - thumbHeight) / 2,
+                  child: AnimatedContainer(
+                    duration: duration,
+                    curve: Motion.springSettle,
+                    width: thumbWidth,
+                    height: thumbHeight,
                     decoration: BoxDecoration(
-                      color: Colors.white,
-                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          Colors.white.withValues(alpha: dark ? 0.42 : 0.86),
+                          Colors.white.withValues(alpha: dark ? 0.22 : 0.62),
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(thumbHeight / 2),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 1.0),
+                        width: 1.1,
+                      ),
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withValues(alpha: 0.16),
@@ -818,8 +949,62 @@ class IosSlider extends StatelessWidget {
                         ),
                       ],
                     ),
+                    foregroundDecoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.white.withValues(alpha: 0.34),
+                          Colors.white.withValues(alpha: 0.0),
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(thumbHeight / 2),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.70),
+                        width: 1.1,
+                      ),
+                    ),
                   ),
                 ),
+                // 实时悬浮数值气泡：不增加外层命中盒、不裁剪
+                if (showBubble)
+                  Positioned(
+                    left: (thumbLeft + _restThumb / 2 - 32)
+                        .clamp(0.0, (width - 64).clamp(0.0, double.infinity)),
+                    top: -28,
+                    child: IgnorePointer(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: (dark ? Colors.black : Colors.white)
+                              .withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.30),
+                            width: 0.5,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.12),
+                              blurRadius: 6,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: Text(
+                          _label(),
+                          style: MeiloType.footnote(iosTracking(context))
+                              .copyWith(
+                                color: MeiloSkin.text(dark),
+                                fontSize: 11,
+                              ),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           );
@@ -936,7 +1121,7 @@ class IosSegmented extends StatelessWidget {
   }
 }
 
-/// iOS 弹出选择按钮：高 44dp，点开菜单贴在按钮下方。
+/// iOS 弹出选择按钮：高 44dp，点开后弹出锚定在按钮旁的液态玻璃浮层。
 class IosPopUpButton<T> extends StatelessWidget {
   const IosPopUpButton({
     super.key,
@@ -945,6 +1130,7 @@ class IosPopUpButton<T> extends StatelessWidget {
     required this.labelOf,
     required this.onChanged,
     this.enabled = true,
+    this.accentOf,
   });
 
   final List<T> options;
@@ -953,7 +1139,13 @@ class IosPopUpButton<T> extends StatelessWidget {
   final ValueChanged<T> onChanged;
   final bool enabled;
 
+  /// 非空时，在触发按钮文字和菜单项文字左侧各画一枚柔和发光圆点。
+  final Color? Function(T)? accentOf;
+
   static const double _height = 44;
+  static const double _menuWidth = 220;
+  static const double _itemHeight = 44;
+  static const double _menuMaxHeight = 320;
 
   Future<void> _open(BuildContext context) async {
     final box = context.findRenderObject() as RenderBox?;
@@ -967,37 +1159,31 @@ class IosPopUpButton<T> extends StatelessWidget {
     HapticFeedback.selectionClick();
     final dark = iosIsDark(context);
     final tracking = iosTracking(context);
-    // 菜单弹出前先撤掉已有焦点：否则菜单关闭后 PopupMenuRoute 会把焦点
+    final reduced = Motion.reduced(context);
+    final duration = reduced ? Duration.zero : Motion.fast;
+    // 菜单弹出前先撤掉已有焦点：否则菜单关闭后路由会把焦点
     // 归还给父 FocusScope，在那里下钻到同页唯一 TextField，白弹一次键盘。
     FocusManager.instance.primaryFocus?.unfocus();
-    final picked = await showMenu<T>(
-      context: context,
-      position: RelativeRect.fromRect(anchor, Offset.zero & overlay.size),
-      requestFocus: false,
-      color: MeiloSkin.elevated(dark),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(MeiloSkin.radiusHero),
+    final picked = await Navigator.of(context).push<T>(
+      PageRouteBuilder<T>(
+        opaque: false,
+        barrierDismissible: true,
+        barrierColor: Colors.transparent,
+        transitionDuration: duration,
+        reverseTransitionDuration: duration,
+        pageBuilder: (ctx, animation, secondaryAnimation) => _LiquidMenuRoute<T>(
+          animation: animation,
+          anchor: anchor,
+          screen: overlay.size,
+          options: options,
+          selected: selected,
+          labelOf: labelOf,
+          accentOf: accentOf,
+          dark: dark,
+          tracking: tracking,
+          reduced: reduced,
+        ),
       ),
-      items: [
-        for (final option in options)
-          PopupMenuItem<T>(
-            value: option,
-            height: _height,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    labelOf(option),
-                    style: MeiloType.body(tracking)
-                        .copyWith(color: MeiloSkin.text(dark)),
-                  ),
-                ),
-                if (option == selected)
-                  Icon(AppIcons.check, size: 18, color: MeiloSkin.sub(dark)),
-              ],
-            ),
-          ),
-      ],
     );
     if (!context.mounted) return;
     // 菜单关闭后兜底再撤一次焦：route 归还焦点后若下钻到了输入框，
@@ -1011,6 +1197,7 @@ class IosPopUpButton<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = iosIsDark(context);
     final tracking = iosTracking(context);
+    final accent = accentOf?.call(selected);
     return Semantics(
       button: true,
       child: GestureDetector(
@@ -1021,6 +1208,10 @@ class IosPopUpButton<T> extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (accent != null) ...[
+                _GlowDot(color: accent),
+                const SizedBox(width: 6),
+              ],
               Text(
                 labelOf(selected),
                 style: MeiloType.body(tracking)
@@ -1030,6 +1221,220 @@ class IosPopUpButton<T> extends StatelessWidget {
               Icon(AppIcons.expandVert, size: 18, color: MeiloSkin.faint(dark)),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 柔和发光小圆点：6×6，无额外 Text 节点。
+class _GlowDot extends StatelessWidget {
+  const _GlowDot({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 6,
+    height: 6,
+    decoration: BoxDecoration(
+      color: color,
+      shape: BoxShape.circle,
+      boxShadow: [
+        BoxShadow(
+          color: color.withValues(alpha: 0.55),
+          blurRadius: 4,
+          spreadRadius: 1,
+        ),
+      ],
+    ),
+  );
+}
+
+/// 锚定浮层路由：自身铺满屏幕接收 barrier 点击，菜单贴在触发按钮旁。
+class _LiquidMenuRoute<T> extends StatelessWidget {
+  const _LiquidMenuRoute({
+    required this.animation,
+    required this.anchor,
+    required this.screen,
+    required this.options,
+    required this.selected,
+    required this.labelOf,
+    required this.accentOf,
+    required this.dark,
+    required this.tracking,
+    required this.reduced,
+  });
+
+  final Animation<double> animation;
+  final Rect anchor;
+  final Size screen;
+  final List<T> options;
+  final T selected;
+  final String Function(T value) labelOf;
+  final Color? Function(T)? accentOf;
+  final bool dark;
+  final double tracking;
+  final bool reduced;
+
+  @override
+  Widget build(BuildContext context) {
+    const pad = 8.0;
+    final menuHeight =
+        (options.length * IosPopUpButton._itemHeight + 2 * pad)
+            .clamp(0.0, IosPopUpButton._menuMaxHeight)
+            .toDouble();
+
+    // 左右：锚在触发按钮侧边，越界则翻到另一侧 / 夹回屏幕内。
+    var left = anchor.right + 4;
+    if (left + IosPopUpButton._menuWidth > screen.width - pad) {
+      final flip = anchor.left - IosPopUpButton._menuWidth - 4;
+      left = flip >= pad ? flip : screen.width - IosPopUpButton._menuWidth - pad;
+    }
+    if (left < pad) left = pad;
+
+    // 上下：优先贴按钮下沿，空间不够则翻到上沿并夹回屏幕内。
+    var top = anchor.bottom + 4;
+    if (top + menuHeight > screen.height - pad) {
+      final flip = anchor.top - menuHeight - 4;
+      top = flip >= pad ? flip : screen.height - menuHeight - pad;
+    }
+    if (top < pad) top = pad;
+
+    final originX = (anchor.center.dx - left) / IosPopUpButton._menuWidth;
+    final originY = (anchor.center.dy - top) / menuHeight;
+    final alignment = Alignment(
+      (originX * 2 - 1).clamp(-1.0, 1.0),
+      (originY * 2 - 1).clamp(-1.0, 1.0),
+    );
+
+    final scale = reduced
+        ? const AlwaysStoppedAnimation<double>(1.0)
+        : CurvedAnimation(
+            parent: animation,
+            curve: const Cubic(0.22, 1.08, 0.36, 1.0),
+            reverseCurve: Curves.easeIn,
+          ).drive(Tween<double>(begin: 0.88, end: 1.0));
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => Navigator.of(context).pop(),
+      child: SizedBox.expand(
+        child: Stack(
+          children: [
+            Positioned(
+              left: left,
+              top: top,
+              width: IosPopUpButton._menuWidth,
+              height: menuHeight,
+              child: FadeTransition(
+                opacity: animation,
+                child: ScaleTransition(
+                  scale: scale,
+                  alignment: alignment,
+                  child: ClipRRect(
+                    borderRadius:
+                        BorderRadius.circular(MeiloSkin.radiusHero),
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              (dark ? Colors.black : Colors.white)
+                                  .withValues(alpha: dark ? 0.72 : 0.86),
+                              (dark ? Colors.black : Colors.white)
+                                  .withValues(alpha: dark ? 0.56 : 0.72),
+                            ],
+                          ),
+                          borderRadius: BorderRadius.circular(
+                            MeiloSkin.radiusHero,
+                          ),
+                          border: Border.all(
+                            color: Colors.white.withValues(
+                              alpha: dark ? 0.16 : 0.72,
+                            ),
+                            width: 1,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.22),
+                              blurRadius: 18,
+                              offset: const Offset(0, 8),
+                            ),
+                          ],
+                        ),
+                        child: ListView.builder(
+                          padding: const EdgeInsets.all(pad),
+                          shrinkWrap: true,
+                          physics: const ClampingScrollPhysics(),
+                          itemCount: options.length,
+                          itemBuilder: (ctx, index) {
+                            final option = options[index];
+                            final isSelected = option == selected;
+                            final dot = accentOf?.call(option);
+                            return GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => Navigator.of(ctx).pop(option),
+                              child: Container(
+                                height: IosPopUpButton._itemHeight,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? Colors.white.withValues(
+                                          alpha: dark ? 0.12 : 0.44,
+                                        )
+                                      : null,
+                                  borderRadius: BorderRadius.circular(
+                                    MeiloSkin.radiusCard,
+                                  ),
+                                  border: isSelected
+                                      ? Border.all(
+                                          color: Colors.white.withValues(
+                                            alpha: dark ? 0.10 : 0.54,
+                                          ),
+                                          width: 0.5,
+                                        )
+                                      : null,
+                                ),
+                                child: Row(
+                                  children: [
+                                    if (dot != null) ...[
+                                      _GlowDot(color: dot),
+                                      const SizedBox(width: 8),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        labelOf(option),
+                                        style: MeiloType.body(tracking)
+                                            .copyWith(
+                                          color: MeiloSkin.text(dark),
+                                        ),
+                                      ),
+                                    ),
+                                    if (isSelected)
+                                      Icon(
+                                        AppIcons.check,
+                                        size: 18,
+                                        color: MeiloSkin.sub(dark),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

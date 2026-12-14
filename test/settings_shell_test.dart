@@ -11,6 +11,7 @@ import 'package:gt_listen/source.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/settings.dart';
 import 'package:gt_listen/ui/appearance.dart';
+import 'package:gt_listen/ui/ios/dot_matrix_theme_switch.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -114,31 +115,27 @@ void main() {
       expect(find.text('深浅模式'), findsOneWidget);
       expect(find.text('外观与配色'), findsOneWidget);
 
-      // 一次点击换到浅色：ThemeController 立即更新，弹层退场后回到目录。
-      await tester.tap(find.byType(IosPopUpButton<ThemeMode>));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('浅色模式').last);
-      await tester.pumpAndSettle();
-      expect(themeCtrl.themeMode, ThemeMode.light);
-      await tester.tap(find.bySemanticsLabel('返回设置'));
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(of: rootEntry, matching: find.textContaining('浅色模式')),
-        findsOneWidget,
-      );
-
-      // 再进一次换到深色，目录摘要同步跟着变，且主题控制器状态干净。
-      await tester.tap(rootEntry);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byType(IosPopUpButton<ThemeMode>));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('深色模式').last);
+      // 一次点击点阵滑块换到深色（系统浅色 → 深色）：ThemeController 立即更新。
+      await tester.tap(find.byType(DotMatrixThemeSwitch));
       await tester.pumpAndSettle();
       expect(themeCtrl.themeMode, ThemeMode.dark);
       await tester.tap(find.bySemanticsLabel('返回设置'));
       await tester.pumpAndSettle();
       expect(
         find.descendant(of: rootEntry, matching: find.textContaining('深色模式')),
+        findsOneWidget,
+      );
+
+      // 再进一次点滑块换回浅色，目录摘要同步跟着变。
+      await tester.tap(rootEntry);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(DotMatrixThemeSwitch));
+      await tester.pumpAndSettle();
+      expect(themeCtrl.themeMode, ThemeMode.light);
+      await tester.tap(find.bySemanticsLabel('返回设置'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: rootEntry, matching: find.textContaining('浅色模式')),
         findsOneWidget,
       );
 

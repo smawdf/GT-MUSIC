@@ -1,8 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/motion.dart';
 import 'common.dart';
 import 'ios/kit.dart';
 import 'ios/sheet.dart';
@@ -104,13 +107,16 @@ class _ConfirmSheet extends StatelessWidget {
             IosGroupedCard(
               dark: dark,
               children: <Widget>[
-                _SheetAction(
-                  label: action,
-                  color: MeiloSkin.destructive(dark),
-                  onTap: () {
-                    HapticFeedback.mediumImpact();
-                    Navigator.of(context).pop(true);
-                  },
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: _GlassSlideToConfirm(
+                    label: action,
+                    dark: dark,
+                    onConfirm: () {
+                      HapticFeedback.mediumImpact();
+                      Navigator.of(context).pop(true);
+                    },
+                  ),
                 ),
                 _SheetAction(
                   label: '取消',
@@ -158,6 +164,220 @@ class _SheetAction extends StatelessWidget {
             tracking,
           ).copyWith(fontSize: 17, fontWeight: FontWeight.w600, color: color),
         ),
+      ),
+    );
+  }
+}
+
+/// 液态玻璃右滑确认：胶囊轨 + 跟手玻璃拇指。
+///
+/// 可访问性优先于手势 —— 轨中央保留唯一一份 label，轻点即确认，
+/// 测试与 VoiceOver/TalkBack 都能命中；右滑到 82% 自动吸附并确认。
+class _GlassSlideToConfirm extends StatefulWidget {
+  const _GlassSlideToConfirm({
+    required this.label,
+    required this.dark,
+    required this.onConfirm,
+  });
+
+  final String label;
+  final bool dark;
+  final VoidCallback onConfirm;
+
+  static const double height = 52;
+  static const double thumb = 44;
+  static const double edge = 4;
+  static const double threshold = 0.82;
+
+  @override
+  State<_GlassSlideToConfirm> createState() => _GlassSlideToConfirmState();
+}
+
+class _GlassSlideToConfirmState extends State<_GlassSlideToConfirm>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _spring = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 280),
+  );
+  double _progress = 0;
+  bool _done = false;
+  double _from = 0;
+  double _target = 0;
+
+  @override
+  void dispose() {
+    _spring.dispose();
+    super.dispose();
+  }
+
+  /// 当前进度：回弹动画期间用控制器插值，其余时刻用手势值。
+  double get _value =>
+      _spring.isAnimating ? _from + (_target - _from) * _spring.value : _progress;
+
+  void _animateTo(double target) {
+    if (Motion.reduced(context)) {
+      _spring.stop();
+      setState(() => _progress = target);
+      return;
+    }
+    if ((_progress - target).abs() < 0.001) {
+      setState(() => _progress = target);
+      return;
+    }
+    _from = _value;
+    _target = target;
+    _spring
+      ..reset()
+      ..addStatusListener((status) {
+        if (status == AnimationStatus.completed) {
+          setState(() => _progress = target);
+        }
+      });
+    _spring.animateTo(
+      1,
+      curve: target == 0 ? Motion.springSettle : Curves.easeOutBack,
+    );
+  }
+
+  void _commit() {
+    if (_done) return;
+    HapticFeedback.mediumImpact();
+    setState(() => _done = true);
+    _animateTo(1);
+    widget.onConfirm();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tracking = iosTracking(context);
+    final danger = MeiloSkin.destructive(widget.dark);
+    final trackColor = widget.dark
+        ? const Color(0x26FF6B6B)
+        : const Color(0x1FFF453A);
+    final highlight = widget.dark
+        ? Colors.white.withValues(alpha: 0.14)
+        : Colors.white.withValues(alpha: 0.72);
+
+    return Semantics(
+      button: true,
+      label: widget.label,
+      hint: '轻点确认，或向右滑动到底',
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final travel = math.max(
+            0.0,
+            width - 2 * _GlassSlideToConfirm.edge - _GlassSlideToConfirm.thumb,
+          );
+          return AnimatedBuilder(
+            animation: _spring,
+            builder: (context, child) {
+              final p = _value;
+              final fade = (1 - p * 2.3).clamp(0.0, 1.0);
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _commit,
+                onHorizontalDragUpdate: (details) {
+                  if (_done) return;
+                  final box = context.findRenderObject() as RenderBox?;
+                  if (box == null || travel <= 0) return;
+                  final local = box.globalToLocal(details.globalPosition);
+                  setState(() {
+                    _progress = ((local.dx - _GlassSlideToConfirm.edge) / travel)
+                        .clamp(0.0, 1.0);
+                  });
+                },
+                onHorizontalDragEnd: (details) {
+                  if (_done) return;
+                  if (_progress >= _GlassSlideToConfirm.threshold) {
+                    _commit();
+                  } else {
+                    _animateTo(0);
+                  }
+                },
+                child: SizedBox(
+                  width: width,
+                  height: _GlassSlideToConfirm.height,
+                  child: Stack(
+                    alignment: Alignment.centerLeft,
+                    children: <Widget>[
+                      Container(
+                        width: width,
+                        height: _GlassSlideToConfirm.height,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(
+                            _GlassSlideToConfirm.height / 2,
+                          ),
+                          gradient: LinearGradient(
+                            colors: <Color>[
+                              trackColor,
+                              trackColor.withValues(alpha: 0.45),
+                            ],
+                          ),
+                          border: Border.all(color: highlight, width: 1),
+                        ),
+                      ),
+                      Positioned.fill(
+                        child: Opacity(
+                          opacity: fade,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: <Widget>[
+                              Text(
+                                widget.label,
+                                style: MeiloType.body(tracking).copyWith(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w600,
+                                  color: danger,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Icon(
+                                Icons.arrow_forward_ios_rounded,
+                                size: 13,
+                                color: danger.withValues(alpha: 0.55),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        left: _GlassSlideToConfirm.edge + p * travel,
+                        top: (_GlassSlideToConfirm.height -
+                                _GlassSlideToConfirm.thumb) /
+                            2,
+                        child: Container(
+                          width: _GlassSlideToConfirm.thumb,
+                          height: _GlassSlideToConfirm.thumb,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Colors.white.withValues(alpha: 0.24),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.62),
+                              width: 1,
+                            ),
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.18),
+                                blurRadius: 8,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: Icon(
+                            _done ? Icons.check_rounded : Icons.chevron_right_rounded,
+                            size: 22,
+                            color: _done ? danger : danger.withValues(alpha: 0.78),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          );
+        },
       ),
     );
   }

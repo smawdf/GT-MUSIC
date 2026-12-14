@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'ios/app_icons.dart';
+import 'ios/dot_matrix_theme_switch.dart';
 import '../core/dock_tint.dart';
 import '../core/liquid_glass.dart';
 import '../core/liquid_theme_reveal.dart';
@@ -178,7 +179,31 @@ class _AppearancePageState extends State<AppearancePage> {
   final ValueNotifier<double> _progress = ValueNotifier<double>(0);
 
   /// 主题切换按钮锚点：让液体直接从对应按钮底部流出。
-  final GlobalKey _themePopupKey = GlobalKey();
+  final GlobalKey _themeToggleKey = GlobalKey();
+  final GlobalKey _systemThemeSwitchKey = GlobalKey();
+
+  /// 统一提交主题模式：有 reveal scope 就走水波纹转场，否则直接落盘。
+  void _commitThemeMode(
+    ThemeController theme,
+    ThemeMode targetMode,
+    GlobalKey originKey,
+  ) {
+    final LiquidThemeRevealController? reveal =
+        LiquidThemeRevealScope.readOf(context);
+    if (reveal != null) {
+      reveal.requestThemeMode(
+        context: context,
+        currentMode: theme.themeMode,
+        targetMode: targetMode,
+        origin: LiquidThemeRevealController.originFromKey(originKey),
+        delayBeforeCapture: Duration.zero,
+        onCommit: theme.setThemeMode,
+      );
+    } else {
+      theme.setThemeMode(targetMode);
+    }
+    showToast('深浅模式：${_modeLabel(targetMode)}');
+  }
 
   @override
   void initState() {
@@ -479,39 +504,59 @@ class _AppearancePageState extends State<AppearancePage> {
     ThemeController theme,
   ) => IosPlainList(
     children: [
-      // a) 深浅模式（原「主题」）：系统 / 浅色 / 深色。
-      IosListRow(
-        leading: IosGlyph(AppIcons.theme),
-        title: '深浅模式',
-        trailing: IosPopUpButton<ThemeMode>(
-          key: _themePopupKey,
-          options: const [ThemeMode.system, ThemeMode.light, ThemeMode.dark],
-          selected:
-              LiquidThemeRevealScope.maybeOf(context)
-                  ?.effectiveThemeMode(theme.themeMode) ??
-              theme.themeMode,
-          labelOf: _modeLabel,
-          onChanged: (mode) {
-            final LiquidThemeRevealController? reveal =
-                LiquidThemeRevealScope.readOf(context);
-            if (reveal != null) {
-              reveal.requestThemeMode(
-                context: context,
-                currentMode: theme.themeMode,
-                targetMode: mode,
-                origin: LiquidThemeRevealController.originFromKey(
-                  _themePopupKey,
+      // a) 深浅模式：点阵发光弯月/太阳滑块 + 跟随系统开关。
+      Builder(
+        builder: (context) {
+          final ThemeMode effectiveMode =
+              LiquidThemeRevealScope.maybeOf(context)?.effectiveThemeMode(
+                    theme.themeMode,
+                  ) ??
+              theme.themeMode;
+          final bool effectiveDark = switch (effectiveMode) {
+            ThemeMode.dark => true,
+            ThemeMode.light => false,
+            ThemeMode.system =>
+              Theme.of(context).brightness == Brightness.dark,
+          };
+          final bool isSystem = effectiveMode == ThemeMode.system;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              IosListRow(
+                leading: IosGlyph(AppIcons.theme),
+                title: '深浅模式',
+                subtitle: isSystem
+                    ? '当前随系统 · ${effectiveDark ? '深色' : '浅色'}'
+                    : (effectiveDark ? '深色模式' : '浅色模式'),
+                trailing: DotMatrixThemeSwitch(
+                  key: _themeToggleKey,
+                  isDark: effectiveDark,
+                  onChanged: (wantDark) => _commitThemeMode(
+                    theme,
+                    wantDark ? ThemeMode.dark : ThemeMode.light,
+                    _themeToggleKey,
+                  ),
                 ),
-                // 等待弹出菜单退场后再抓取底图，避免菜单残影留在底层快照里。
-                delayBeforeCapture: const Duration(milliseconds: 220),
-                onCommit: theme.setThemeMode,
-              );
-            } else {
-              theme.setThemeMode(mode);
-            }
-            showToast('深浅模式：${_modeLabel(mode)}');
-          },
-        ),
+              ),
+              IosListRow(
+                leading: IosGlyph(AppIcons.theme),
+                title: '跟随系统',
+                subtitle: '自动同步系统深浅色外观',
+                trailing: IosSwitch(
+                  key: _systemThemeSwitchKey,
+                  value: effectiveMode == ThemeMode.system,
+                  onChanged: (follow) => _commitThemeMode(
+                    theme,
+                    follow
+                        ? ThemeMode.system
+                        : (effectiveDark ? ThemeMode.dark : ThemeMode.light),
+                    _systemThemeSwitchKey,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
       // b) 配色方式（原「主题来源」）：固定色板 / 跟随封面。
       IosListRow(
@@ -971,6 +1016,7 @@ class _AppearancePageState extends State<AppearancePage> {
               min: 0.0,
               max: 1.0,
               step: 0.01,
+              valueLabel: (v) => '${(v * 100).round()}%',
               onChanged: skin.setGlassRefraction,
             ),
           ),
@@ -1002,6 +1048,7 @@ class _AppearancePageState extends State<AppearancePage> {
               min: 0.0,
               max: 1.0,
               step: 0.01,
+              valueLabel: (v) => '${(v * 100).round()}%',
               onChanged: skin.setGlassTransparency,
             ),
           ),
@@ -1239,27 +1286,46 @@ class _AppearancePageState extends State<AppearancePage> {
                 skin.setThemePreset(preset.id);
               }
             : null,
-        child: AnimatedContainer(
-          duration: Motion.fast,
-          width: 28,
-          height: 28,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: surface,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: selected ? MeiloSkin.text(dark) : preview.hairline,
-              width: selected ? 2 : 1,
-            ),
-          ),
-          child: Container(
-            width: 12,
-            height: 12,
-            decoration: BoxDecoration(
-              color: dot,
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: MeiloSkin.hairline(dark).withValues(alpha: 0.5),
+        // 预留发光与缩放余量，避免 1.12 倍放大 + 光晕被裁切。
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: AnimatedScale(
+            scale: selected ? 1.12 : 1.0,
+            duration:
+                Motion.reduced(context) ? Duration.zero : Motion.fast,
+            curve: Curves.easeOutBack,
+            child: AnimatedContainer(
+              duration: Motion.fast,
+              width: 28,
+              height: 28,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: surface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: selected ? MeiloSkin.text(dark) : preview.hairline,
+                  width: selected ? 2 : 1,
+                ),
+                boxShadow: selected
+                    ? <BoxShadow>[
+                        BoxShadow(
+                          color: dot.withValues(alpha: 0.35),
+                          blurRadius: 10,
+                          spreadRadius: 1,
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: dot,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: MeiloSkin.hairline(dark).withValues(alpha: 0.5),
+                  ),
+                ),
               ),
             ),
           ),
@@ -1316,24 +1382,43 @@ class _AppearancePageState extends State<AppearancePage> {
                 skin.setAccent(choice.color);
               }
             : null,
-        child: AnimatedContainer(
-          duration: Motion.fast,
-          width: 26,
-          height: 26,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: fill,
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: selected
-                  ? MeiloSkin.text(dark)
-                  : MeiloSkin.hairline(dark).withValues(alpha: 0.6),
-              width: selected ? 2 : 1,
+        // 预留发光与缩放余量，避免 1.12 倍放大 + 光晕被裁切。
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: AnimatedScale(
+            scale: selected ? 1.12 : 1.0,
+            duration:
+                Motion.reduced(context) ? Duration.zero : Motion.fast,
+            curve: Curves.easeOutBack,
+            child: AnimatedContainer(
+              duration: Motion.fast,
+              width: 26,
+              height: 26,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: fill,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: selected
+                      ? MeiloSkin.text(dark)
+                      : MeiloSkin.hairline(dark).withValues(alpha: 0.6),
+                  width: selected ? 2 : 1,
+                ),
+                boxShadow: selected
+                    ? <BoxShadow>[
+                        BoxShadow(
+                          color: fill.withValues(alpha: 0.45),
+                          blurRadius: 10,
+                          spreadRadius: 1,
+                        ),
+                      ]
+                    : null,
+              ),
+              child: selected
+                  ? Icon(AppIcons.check, size: 15, color: _onAccent(fill))
+                  : null,
             ),
           ),
-          child: selected
-              ? Icon(AppIcons.check, size: 15, color: _onAccent(fill))
-              : null,
         ),
       ),
     );

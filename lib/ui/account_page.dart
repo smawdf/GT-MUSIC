@@ -261,6 +261,14 @@ class AccountPageState extends State<AccountPage> {
       // 修好，退出只是副作用。退出仍留在行尾那枚小叉上。
       final stale = ok && _book.expiredOf(p);
       final tint = ok ? accent : faint;
+      Widget statusLed(Color color) => Semantics(
+        excludeSemantics: true,
+        child: SizedBox(
+          width: 10,
+          height: 10,
+          child: CustomPaint(painter: _AccountDotMatrixLed(color: color)),
+        ),
+      );
       return IosListRow(
         leading: Container(
           width: _iconBox,
@@ -289,6 +297,47 @@ class AccountPageState extends State<AccountPage> {
             ? Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFB020).withValues(
+                        alpha: dark ? 0.24 : 0.16,
+                      ),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: const Color(0xFFFFD27A).withValues(
+                          alpha: dark ? 0.85 : 0.7,
+                        ),
+                        width: 1,
+                      ),
+                      boxShadow: <BoxShadow>[
+                        BoxShadow(
+                          color: const Color(0xFFFFB020).withValues(
+                            alpha: dark ? 0.28 : 0.18,
+                          ),
+                          blurRadius: 8,
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        statusLed(const Color(0xFFFFB020)),
+                        const SizedBox(width: 4),
+                        Text(
+                          '需重登',
+                          style: MeiloType.footnote(tracking).copyWith(
+                            color: const Color(0xFFFFD27A),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 4),
                   Pressable(
                     onTap: () => _login(p),
                     builder: (context, pressed) => Padding(
@@ -332,6 +381,8 @@ class AccountPageState extends State<AccountPage> {
             ? Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
+                  statusLed(accent),
+                  const SizedBox(width: 6),
                   Icon(AppIcons.checkCircle, size: 18, color: accent),
                   const SizedBox(width: 8),
                   Pressable(
@@ -410,4 +461,56 @@ class AccountPageState extends State<AccountPage> {
       ],
     );
   }
+}
+
+/// 账号行状态灯：3×3 菱形微点阵 + 柔和外发光，静态绘制无 `repeat()` 动画。
+/// 与设置目录页的状态灯同一口径，颜色由调用方按登录态决定。
+class _AccountDotMatrixLed extends CustomPainter {
+  const _AccountDotMatrixLed({required this.color});
+
+  final Color color;
+
+  static const List<Offset> _offsets = <Offset>[
+    Offset(1, 0),
+    Offset(0, 1),
+    Offset(2, 1),
+    Offset(1, 2),
+    Offset(1, 1),
+    Offset(0.5, 0.5),
+    Offset(1.5, 0.5),
+    Offset(0.5, 1.5),
+    Offset(1.5, 1.5),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final step = size.width / 3;
+    final center = Offset(size.width / 2, size.height / 2);
+    canvas.drawCircle(
+      center,
+      size.width * 0.48,
+      Paint()
+        ..color = color.withValues(alpha: 0.20)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, size.width * 0.42),
+    );
+    for (var i = 0; i < _offsets.length; i++) {
+      final p = _offsets[i];
+      final core = i == 4;
+      final radius = step * (core ? 0.28 : i < 4 ? 0.22 : 0.15);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCircle(
+            center: Offset(p.dx * step, p.dy * step),
+            radius: radius,
+          ),
+          const Radius.circular(1),
+        ),
+        Paint()
+          ..color = color.withValues(alpha: core ? 1.0 : i < 4 ? 0.88 : 0.54),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _AccountDotMatrixLed old) => old.color != color;
 }

@@ -1150,6 +1150,49 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
                 onTap: _applyingAll ? null : _applyAllUpdates,
                 color: accent,
               ),
+            // 「X/Y」只是数字，读不出还差多远；条子随每次落位平滑长满，
+            // 减动效时直接跳到终态，始终是一条有限进度（没有 repeat）。
+            if (_applyingAll)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                child: Semantics(
+                  label: '批量更新进度 $_applyDone/$_applyTotal',
+                  child: SizedBox(
+                    height: 6,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: ColoredBox(
+                        color: MeiloSkin.segmentTrack(dark),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: AnimatedFractionallySizedBox(
+                            duration: Motion.of(
+                              context,
+                              const Duration(milliseconds: 240),
+                            ),
+                            curve: Curves.easeOutCubic,
+                            widthFactor: _applyTotal > 0
+                                ? (_applyDone / _applyTotal).clamp(0.0, 1.0)
+                                : 0.0,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: accent,
+                                borderRadius: BorderRadius.circular(3),
+                                boxShadow: <BoxShadow>[
+                                  BoxShadow(
+                                    color: accent.withValues(alpha: 0.35),
+                                    blurRadius: 8,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
         if (_report != null && _report!.skipped.isNotEmpty) ...[

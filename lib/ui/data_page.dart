@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'ios/app_icons.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/motion.dart';
 import 'confirm_sheet.dart';
 import 'ios/kit.dart';
 
@@ -17,7 +18,10 @@ import 'ios/kit.dart';
 /// 都按这个来，用户扫一眼不用分辨哪句是状态、哪句是解释。
 
 /// 收听统计：历史、收藏、本次会话加载到的内容、本地曲目。
-class DataSummaryCard extends StatelessWidget {
+///
+/// 首屏数字滚动只在卡片第一次挂载时跑一遍；之后的刷新直接写终值，避免每次
+/// 文件导出 / 缓存统计回来都把已经看过的数字重新数一遍。
+class DataSummaryCard extends StatefulWidget {
   const DataSummaryCard({
     super.key,
     required this.historyCount,
@@ -44,19 +48,75 @@ class DataSummaryCard extends StatelessWidget {
   final int? localCount;
 
   @override
+  State<DataSummaryCard> createState() => _DataSummaryCardState();
+}
+
+class _DataSummaryCardState extends State<DataSummaryCard> {
+  bool _animateOnce = true;
+
+  static const Duration _countDuration = Duration(milliseconds: 280);
+  static const int _staggerStep = 35;
+
+  /// 每项淡入只做轻微位移（不碰布局）；进度由 TweenAnimationBuilder 推，
+  /// 单个数字 280ms 到终值，错峰淡入 35ms/项，不重复播放。
+  Widget _animatedValue(
+    BuildContext context,
+    double progress,
+    int index,
+    int value,
+    String suffix, {
+    String? tail,
+  }) {
+    final appear = ((progress * _countDuration.inMilliseconds / _staggerStep) -
+            index)
+        .clamp(0.0, 1.0)
+        .toDouble();
+    final shown = (value * progress).round();
+    final text = tail == null
+        ? '$shown$suffix'
+        : '$shown$suffix · ${tail.split(' ').first} 首';
+    return Opacity(
+      opacity: appear,
+      child: Transform.translate(
+        offset: Offset(0, 4 * (1 - appear)),
+        child: Text(
+          text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: MeiloType.body(iosTracking(context))
+              .copyWith(color: MeiloSkin.sub(iosIsDark(context))),
+        ),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final reduced = Motion.reduced(context);
+    final animate = _animateOnce && !reduced;
+    if (_animateOnce) _animateOnce = false;
+    // 减动效 / 后续刷新都把动画挂到终值：TweenAnimationBuilder 不会重新起跳。
+    final begin = animate ? 0.0 : 1.0;
     final dark = iosIsDark(context);
     final accent = iosAccent(context);
-    return IosPlainList(
-      dark: dark,
-      children: <Widget>[
+    Widget progressiveList(double progress) {
+      final historyCount = widget.historyCount;
+      final favCount = widget.favCount;
+      final libraryCount = widget.libraryCount;
+      final episodeCount = widget.episodeCount;
+      final localCount = widget.localCount;
+      final playlistCount = widget.playlistCount;
+      final downloadCount = widget.downloadCount;
+      return IosPlainList(
+        dark: dark,
+        children: <Widget>[
         _statRow(
           context,
           icon: AppIcons.history,
           title: '收听历史',
           // 「最多 30 条」不是随口写的：AppState.touchHistory 里就是 30。
           subtitle: '最多保留 30 条。',
-          value: '$historyCount 条',
+          value: _animatedValue(context, progress, 0, historyCount, ' 条'),
           accent: accent,
           dark: dark,
         ),
@@ -64,7 +124,7 @@ class DataSummaryCard extends StatelessWidget {
           context,
           icon: AppIcons.favorite,
           title: '收藏内容',
-          value: '$favCount 条',
+          value: _animatedValue(context, progress, 1, favCount, ' 条'),
           accent: accent,
           dark: dark,
         ),
@@ -73,7 +133,14 @@ class DataSummaryCard extends StatelessWidget {
           icon: AppIcons.books,
           title: '会话曲库',
           subtitle: '本次已加载内容，重启后重新获取。',
-          value: '$libraryCount 项 · $episodeCount 首',
+          value: _animatedValue(
+            context,
+            progress,
+            2,
+            libraryCount,
+            ' 项',
+            tail: '$episodeCount 首',
+          ),
           accent: accent,
           dark: dark,
         ),
@@ -83,7 +150,7 @@ class DataSummaryCard extends StatelessWidget {
             icon: AppIcons.musicNote,
             title: '本地音乐',
             subtitle: '本机扫描与导入的音频。',
-            value: '$localCount 首',
+            value: _animatedValue(context, progress, 3, localCount, ' 首'),
             accent: accent,
             dark: dark,
           ),
@@ -93,7 +160,7 @@ class DataSummaryCard extends StatelessWidget {
             icon: AppIcons.playlistPlay,
             title: '自建歌单',
             subtitle: '存在本机，随备份一起走。',
-            value: '$playlistCount 个',
+            value: _animatedValue(context, progress, 4, playlistCount, ' 个'),
             accent: accent,
             dark: dark,
           ),
@@ -103,11 +170,18 @@ class DataSummaryCard extends StatelessWidget {
             icon: AppIcons.downloadDone,
             title: '已下载',
             subtitle: '离线可播，清空音频缓存时会一并移除。',
-            value: '$downloadCount 首',
+            value: _animatedValue(context, progress, 5, downloadCount, ' 首'),
             accent: accent,
             dark: dark,
           ),
-      ],
+        ],
+      );
+    }
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: begin, end: 1),
+      duration: animate ? _countDuration : Duration.zero,
+      curve: Curves.easeOutCubic,
+      builder: (context, progress, _) => progressiveList(progress),
     );
   }
 
@@ -116,7 +190,7 @@ class DataSummaryCard extends StatelessWidget {
     required IconData icon,
     required String title,
     String? subtitle,
-    required String value,
+    required Widget value,
     required Color accent,
     required bool dark,
   }) => IosListRow(
@@ -125,13 +199,7 @@ class DataSummaryCard extends StatelessWidget {
     subtitle: subtitle,
     trailing: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 150),
-      child: Text(
-        value,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: MeiloType.body(iosTracking(context))
-            .copyWith(color: MeiloSkin.sub(dark)),
-      ),
+      child: value,
     ),
   );
 }

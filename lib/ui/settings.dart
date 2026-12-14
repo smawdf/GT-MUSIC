@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'ios/app_icons.dart';
 import 'ios/nav.dart';
 import 'ios/subpage_stack.dart';
+import '../account/account_platform.dart';
 import '../account/account_store.dart';
 import '../audio_crossfade.dart';
 import '../app_info.dart';
@@ -63,6 +64,15 @@ const List<String> _kPlayModes = ['all', 'one', 'shuffle', 'off'];
 /// 两处读的是同一档值（state.speed），多一档少一档都会让设置页与播放页
 /// 显示不同的数字。
 const List<double> _kSpeeds = [0.5, 1.0, 1.25, 1.5, 2.0];
+
+/// 音质档在设置弹层里的语义色：按档位从灰 → 蓝 → 金 → 紫蓝递进，
+/// 只画柔光小点，不改变档位文字，避免破坏现有的文案断言。
+Color? _qualityAccent(MusicQuality q) => switch (q) {
+      MusicQuality.k128 => const Color(0xFF8E8E93),
+      MusicQuality.k320 => const Color(0xFF3B82F6),
+      MusicQuality.flac => const Color(0xFFE59A1A),
+      _ => const Color(0xFF8B5CF6),
+    };
 
 /// 设置页的板块。一级只摆板块入口，具体开关收进各自的二级页。
 ///
@@ -218,6 +228,9 @@ class SettingsViewState extends State<SettingsView> {
 
   /// 已登录的平台数。目录页那一行要报「N 个已登录」，只读盘不联网。
   int _acctCount = 0;
+
+  /// 已登录账号里是否有过期会话：目录行的状态灯琥珀/翠绿就靠它区分。
+  bool _accountExpired = false;
 
   /// 「音乐回忆」里累计的听歌事件条数。清空听歌统计那一行要报它，
   /// 进设置与进「数据与存储」时各读一次（只在本地账本里，不联网）。
@@ -418,7 +431,10 @@ class SettingsViewState extends State<SettingsView> {
   Future<void> _reloadAccounts() async {
     final book = await const AccountStore().load();
     if (!mounted) return;
-    setState(() => _acctCount = book.count);
+    setState(() {
+      _acctCount = book.count;
+      _accountExpired = AccountPlatform.values.any(book.expiredOf);
+    });
   }
 
   /// 自建歌单条数变了（新建 / 删除 / 恢复备份）时重新读一遍。
@@ -897,6 +913,7 @@ class SettingsViewState extends State<SettingsView> {
           options: MusicQuality.displayOrder,
           selected: current,
           labelOf: (q) => q.label,
+          accentOf: _qualityAccent,
           onChanged: (picked) {
             HapticFeedback.selectionClick();
             widget.state.markMusicQuality(
@@ -955,7 +972,13 @@ class SettingsViewState extends State<SettingsView> {
     /// 账号板块：四个平台各一行 + 按平台分组的推荐预览。
     Widget accountPage() => AccountPage(
       onChanged: (book) {
-        if (book.count != _acctCount) setState(() => _acctCount = book.count);
+        final expired = AccountPlatform.values.any(book.expiredOf);
+        if (book.count != _acctCount || expired != _accountExpired) {
+          setState(() {
+            _acctCount = book.count;
+            _accountExpired = expired;
+          });
+        }
       },
     );
 
@@ -1019,6 +1042,20 @@ class SettingsViewState extends State<SettingsView> {
     /// 板块入口行：名字 + 此刻的状态 + 箭头。
     Widget groupRow(SettingsGroup g) => _GroupRow(
       group: g,
+      statusColor: switch (g) {
+        SettingsGroup.sources => () {
+          final on = widget.state.lxScripts.where((s) => s.enabled).toList();
+          if (on.isEmpty) return null;
+          final broken = on.any(
+            (s) => widget.lxHub?.errorOf(s.id) != null,
+          );
+          return Color(broken ? 0xFFF59E0B : 0xFF22C55E);
+        }(),
+        SettingsGroup.account => _acctCount == 0
+            ? null
+            : Color(_accountExpired ? 0xFFF59E0B : 0xFF22C55E),
+        _ => null,
+      },
       // 每一行都报当前值：枚举里那句静态介绍（「续听、倍速、片头片尾」）
       // 只是名词表，用户要判断的是「我现在是什么样」。
       summary: switch (g) {
@@ -1225,6 +1262,17 @@ class SettingsViewState extends State<SettingsView> {
                 setState(() {});
               },
             ),
+            // 快捷刻度走 X 乘号，不与弹层/摘要里的 `1.0x` 撞文案断言。
+            footer: _SpeedQuickPicks(
+              speeds: _kSpeeds,
+              selected: widget.state.speed,
+              labelOf: (v) => speedShort(v).replaceFirst('x', '×'),
+              onPick: (value) {
+                HapticFeedback.selectionClick();
+                widget.player.setSpeed(value);
+                setState(() {});
+              },
+            ),
           ),
           switchTile(
             icon: AppIcons.play,
@@ -1262,6 +1310,7 @@ class SettingsViewState extends State<SettingsView> {
                       min: 0,
                       max: CrossfadeController.maxSeconds.toDouble(),
                       step: 1,
+                      valueLabel: (v) => '${v.round()} 秒',
                       onChanged: (value) =>
                           widget.state.markCrossFadeSeconds(value.round()),
                     ),
@@ -1355,16 +1404,17 @@ class SettingsViewState extends State<SettingsView> {
               leading: IosGlyph(AppIcons.musicNote),
               title: '移动网络最高音质',
               enabled: widget.state.cellularDataSaver,
-              trailing: IosPopUpButton<MusicQuality>(
-                enabled: widget.state.cellularDataSaver,
-                options: const [
-                  MusicQuality.k128,
-                  MusicQuality.k320,
-                  MusicQuality.flac,
-                ],
-                selected: widget.state.cellularQuality,
-                labelOf: (q) => q.label,
-                onChanged: (q) {
+            trailing: IosPopUpButton<MusicQuality>(
+              enabled: widget.state.cellularDataSaver,
+              options: const [
+                MusicQuality.k128,
+                MusicQuality.k320,
+                MusicQuality.flac,
+              ],
+              selected: widget.state.cellularQuality,
+              labelOf: (q) => q.label,
+              accentOf: _qualityAccent,
+              onChanged: (q) {
                   HapticFeedback.selectionClick();
                   widget.state.markCellularQuality(q);
                   setState(() {});
@@ -1386,6 +1436,8 @@ class SettingsViewState extends State<SettingsView> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        LyricLivePreviewCard(state: widget.state, dark: isDark),
+        const SizedBox(height: MeiloSkin.gapCard),
         subSection('样式与排版'),
         list(<Widget>[
           LyricFontSizeRow(
@@ -2022,30 +2074,240 @@ class _SettingsLayerPageState extends State<_SettingsLayerPage> {
   }
 }
 
-/// 目录页的一行：图标片 + 板块名 + 一句话说明 + 箭头。
-class _GroupRow extends StatelessWidget {
-  const _GroupRow({required this.group, this.summary, required this.onTap});
+/// 目录页的一行：图标片 + 板块名 + 一句话说明 + 状态灯 + 箭头。
+///
+/// 用 [Listener] 只听指针事件、不声明任何手势竞技场成员，因此不会抢走
+/// [IosListRow] 自己的 onTap；按下只做图标轻缩与箭头微移的即时反馈。
+class _GroupRow extends StatefulWidget {
+  const _GroupRow({
+    required this.group,
+    this.summary,
+    this.statusColor,
+    required this.onTap,
+  });
 
   final SettingsGroup group;
+  final Color? statusColor;
 
   /// 覆盖板块说明：缓存那行要显示实时占用，枚举里写死的那句做不到。
   final String? summary;
   final VoidCallback onTap;
 
   @override
+  State<_GroupRow> createState() => _GroupRowState();
+}
+
+class _GroupRowState extends State<_GroupRow> {
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed == value) return;
+    setState(() => _pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final group = widget.group;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final text = widget.summary ?? group.summary;
+    final reduced = Motion.reduced(context);
+    final subtitle = text == null
+        ? null
+        : AnimatedSwitcher(
+            duration: Motion.of(context, Motion.fast),
+            switchInCurve: Motion.standard,
+            switchOutCurve: Motion.exit,
+            transitionBuilder: (child, animation) {
+              // 摘要只做 ±0.25 的轻滑 + 淡入淡出；文案原样交给 Text。
+              final slide = reduced
+                  ? child
+                  : SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.25),
+                        end: Offset.zero,
+                      ).animate(animation),
+                      child: child,
+                    );
+              return FadeTransition(opacity: animation, child: slide);
+            },
+            child: Text(
+              text,
+              key: ValueKey<String>(text),
+              style: MeiloType.footnote(
+                SkinScope.maybeOf(context)?.letterSpacing ??
+                    MeiloType.defaultTracking,
+              ).copyWith(color: MeiloSkin.sub(dark)),
+            ),
+          );
+    return Listener(
+      onPointerDown: (_) => _setPressed(true),
+      onPointerUp: (_) => _setPressed(false),
+      onPointerCancel: (_) => _setPressed(false),
+      child: IosListRow(
+        // 行首是裸字形：板块之间不再靠彩色方片分类，靠的是上方那行分组小标题。
+        leading: AnimatedScale(
+          scale: _pressed ? 0.93 : 1.0,
+          duration: reduced ? Duration.zero : Motion.of(context, Motion.press),
+          curve: Motion.springSettle,
+          child: IosGlyph(group.icon),
+        ),
+        title: group.title,
+        subtitleWidget: subtitle == null
+            ? null
+            : widget.statusColor == null
+                ? subtitle
+                : Row(
+                    children: [
+                      SizedBox(
+                        width: 10,
+                        height: 10,
+                        child: CustomPaint(
+                          painter:
+                              _DotMatrixStatusLedPainter(widget.statusColor!),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(child: subtitle),
+                    ],
+                  ),
+        onTap: widget.onTap,
+        trailing: AnimatedSlide(
+          offset: _pressed ? const Offset(0.11, 0) : Offset.zero,
+          duration: reduced ? Duration.zero : Motion.of(context, Motion.press),
+          curve: Motion.springSettle,
+          child: Icon(
+            AppIcons.chevronRight,
+            size: 18,
+            color: MeiloSkin.faint(dark),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 3×3 微点阵菱形状态灯：九个点组成菱形，中心最亮，四角最淡；
+/// 外圈叠一层柔和发光晕，画法与 DotMatrixThemeSwitch 的点阵辉光同一套口径。
+/// 纯静态绘制，没有 repeat() 无限动画。
+class _DotMatrixStatusLedPainter extends CustomPainter {
+  const _DotMatrixStatusLedPainter(this.color);
+
+  final Color color;
+
+  static const _offsets = <Offset>[
+    Offset(1, 0),
+    Offset(0, 1),
+    Offset(2, 1),
+    Offset(1, 2),
+    Offset(1, 1),
+    Offset(0.5, 0.5),
+    Offset(1.5, 0.5),
+    Offset(0.5, 1.5),
+    Offset(1.5, 1.5),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final step = size.width / 3;
+    final center = Offset(size.width / 2, size.height / 2);
+    canvas.drawCircle(
+      center,
+      size.width * 0.48,
+      Paint()
+        ..color = color.withValues(alpha: 0.20)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, size.width * 0.42),
+    );
+    for (var i = 0; i < _offsets.length; i++) {
+      final p = _offsets[i];
+      final core = i == 4;
+      final radius = step * (core ? 0.28 : i < 4 ? 0.22 : 0.15);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCircle(
+            center: Offset(p.dx * step, p.dy * step),
+            radius: radius,
+          ),
+          const Radius.circular(1),
+        ),
+        Paint()
+          ..color = color.withValues(alpha: core ? 1.0 : i < 4 ? 0.88 : 0.54),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DotMatrixStatusLedPainter old) =>
+      old.color != color;
+}
+
+/// 倍速行下方的快捷刻度药丸：只在当前档位上留一枚高亮，点选走与弹层相同的
+/// setSpeed 路径；Listener 只做视觉按压，不注册手势竞技场成员。
+class _SpeedQuickPicks extends StatefulWidget {
+  const _SpeedQuickPicks({
+    required this.speeds,
+    required this.selected,
+    required this.labelOf,
+    required this.onPick,
+  });
+
+  final List<double> speeds;
+  final double selected;
+  final String Function(double) labelOf;
+  final ValueChanged<double> onPick;
+
+  @override
+  State<_SpeedQuickPicks> createState() => _SpeedQuickPicksState();
+}
+
+class _SpeedQuickPicksState extends State<_SpeedQuickPicks> {
+  double? _pressed;
+
+  @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return IosListRow(
-      // 行首是裸字形：板块之间不再靠彩色方片分类，靠的是上方那行分组小标题。
-      leading: IosGlyph(group.icon),
-      title: group.title,
-      subtitle: summary ?? group.summary,
-      onTap: onTap,
-      trailing: Icon(
-        AppIcons.chevronRight,
-        size: 18,
-        color: MeiloSkin.faint(dark),
-      ),
+    final accentColor = SkinScope.maybeOf(context)?.accent ??
+        (dark ? MeiloSkin.accentDark : MeiloSkin.accentDefault);
+    final tracking =
+        SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking;
+    return Row(
+      children: <Widget>[
+        for (final speed in widget.speeds)
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: Listener(
+              onPointerDown: (_) => setState(() => _pressed = speed),
+              onPointerUp: (_) => setState(() => _pressed = null),
+              onPointerCancel: (_) => setState(() => _pressed = null),
+              child: GestureDetector(
+                onTap: () => widget.onPick(speed),
+                child: AnimatedContainer(
+                  duration: Motion.of(context, Motion.fast),
+                  curve: Motion.standard,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: speed == widget.selected
+                        ? accentColor.withValues(alpha: 0.18)
+                        : (_pressed == speed
+                            ? MeiloSkin.sub(dark).withValues(alpha: 0.16)
+                            : MeiloSkin.sub(dark).withValues(alpha: 0.07)),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    widget.labelOf(speed),
+                    style: MeiloType.caption1(tracking).copyWith(
+                      color: speed == widget.selected
+                          ? accentColor
+                          : MeiloSkin.sub(dark),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -2180,4 +2442,3 @@ class _GroupHeaderContent extends StatelessWidget {
     );
   }
 }
-

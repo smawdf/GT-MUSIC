@@ -58,6 +58,27 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
     // 会通知它重建本页，脚本顺序自然跟着变。
   }
 
+  /// 拖拽落位：跟上下移箭头共用同一条写回路径（改脚本表 = 改试链优先级）。
+  /// 用 onReorder（而非新的 onReorderItem）是因为旧回调的 newIndex 是「移除前
+  /// 的目标行号」，往下拖时要 -1 才是移除后的插入位；需求明确要求这层换算，
+  /// 也兼容老版本 Flutter。
+  // ignore: deprecated_member_use
+  void _reorder(int oldIndex, int newIndex, List<LxScript> scripts) {
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (oldIndex == newIndex ||
+        oldIndex < 0 ||
+        oldIndex >= scripts.length ||
+        newIndex < 0 ||
+        newIndex >= scripts.length) {
+      return;
+    }
+    HapticFeedback.selectionClick();
+    final next = <LxScript>[...scripts];
+    final moved = next.removeAt(oldIndex);
+    next.insert(newIndex, moved);
+    widget.state.markLxScripts(next);
+  }
+
   @override
   Widget build(BuildContext context) {
     // AppState 是脚本表的唯一真相：外部（体检页「按结果排序」、导入页）改过
@@ -93,11 +114,30 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
         if (script.author.isNotEmpty) script.author,
         if (!script.enabled) '已关闭',
       ];
+      // 拖拽手柄：独立于整行的无障碍点击，长按时才启动排序；行首与行尾各一
+      // 枚，照顾单手握持时拇指够不到另一端的情形。语义标签把「拖」和「上移/
+      // 下移箭头」分开，读屏不会把两件操作念成同一个。
+      Widget dragHandle(bool leading) => Semantics(
+        button: true,
+        label: '拖拽调整 ${script.name} 顺序',
+        child: ReorderableDragStartListener(
+          index: index,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Icon(
+              Icons.drag_indicator_rounded,
+              size: 20,
+              color: MeiloSkin.faint(dark),
+            ),
+          ),
+        ),
+      );
       return IosListRow(
         key: ValueKey<String>('prio-script-${script.id}'),
         title: '${index + 1}. ${script.name}',
         titleMaxLines: 1,
         subtitle: bits.isEmpty ? script.description : bits.join(' · '),
+        leading: dragHandle(true),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -113,6 +153,7 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
                   ? () => _move(index, 1, scripts)
                   : null,
             ),
+            dragHandle(false),
           ],
         ),
       );
@@ -208,18 +249,53 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
         ],
         const SizedBox(height: MeiloSkin.gapTight),
         sectionHeader('扩展音源顺序'),
-        IosFooterText('按下面的箭头调整音乐扩展音源的尝试顺序，越靠前越先试。'),
-        IosPlainList(
-          children: <Widget>[
-            if (scripts.isEmpty)
+        IosFooterText('拖动两侧的拖拽手柄，或按下面的箭头调整音乐扩展音源的尝试顺序，越靠前越先试。'),
+        if (scripts.isEmpty)
+          IosPlainList(
+            children: <Widget>[
               const IosListRow(
                 title: '还没有导入音乐扩展音源',
                 subtitle: '去「扩展音源」导入或启用后即可排序',
                 enabled: false,
               ),
-            for (var i = 0; i < scripts.length; i++) scriptRow(i),
-          ],
-        ),
+            ],
+          )
+        else
+          // 直接拖手柄排序；箭头按钮完整保留，键盘/无障碍仍可逐行挪动。
+          ReorderableListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            buildDefaultDragHandles: false,
+            onReorderStart: (_) => HapticFeedback.mediumImpact(),
+            // 用旧回调以便按需求自行做 newIndex -= 1 的换算（onReorderItem
+            // 已自动调整，不符合这里的口径）。
+            // ignore: deprecated_member_use
+            onReorder: (oldIndex, newIndex) =>
+                _reorder(oldIndex, newIndex, scripts),
+            itemCount: scripts.length,
+            proxyDecorator: (child, index, animation) {
+              // 抬起的 Row 做柔和玻璃抬升 + 1.02 轻缩，松手自然落回原位。
+              final eased = Curves.easeOutCubic.transform(animation.value);
+              return AnimatedBuilder(
+                animation: animation,
+                builder: (context, child) => Transform.scale(
+                  scale: 1 + 0.02 * eased,
+                  child: Material(
+                    elevation: 6,
+                    color: Theme.of(context).colorScheme.surface
+                        .withValues(alpha: 0.88),
+                    shadowColor: Theme.of(context).shadowColor
+                        .withValues(alpha: 0.24),
+                    borderRadius: BorderRadius.circular(12),
+                    clipBehavior: Clip.antiAlias,
+                    child: child,
+                  ),
+                ),
+                child: child,
+              );
+            },
+            itemBuilder: (context, i) => scriptRow(i),
+          ),
         const SizedBox(height: MeiloSkin.gapTight),
         if (musicOrder.isEmpty)
           IosEmpty(
