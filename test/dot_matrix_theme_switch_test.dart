@@ -245,5 +245,35 @@ void main() {
       skin.dispose();
       theme.dispose();
     });
+
+    testWidgets('默认尺寸与 IosSwitch 64dp 同宽对齐，随 SkinScope 强调色重绘无异常', (
+      tester,
+    ) async {
+      final ThemeController theme = ThemeController(
+        initialMode: ThemeMode.light,
+      );
+      final SkinController skin = SkinController();
+      await tester.pumpWidget(
+        SkinScope(
+          controller: skin,
+          child: appearanceHost(theme: theme, skin: skin),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final Size dotSize = tester.getSize(find.byType(DotMatrixThemeSwitch));
+      final Size iosSize = tester.getSize(find.byType(IosSwitch).first);
+      expect(dotSize.width, equals(iosSize.width));
+      expect(dotSize.width, equals(64));
+      expect(dotSize.height, equals(32));
+
+      skin.setAccent(const Color(0xFFFF375F));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      await tester.pump(const Duration(seconds: 3));
+      skin.dispose();
+      theme.dispose();
+    });
   });
 }

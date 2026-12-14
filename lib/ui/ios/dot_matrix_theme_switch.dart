@@ -1,13 +1,20 @@
 /// 点阵发光弯月 / 太阳深浅色滑块。
 ///
-/// 完全自绘：内凹胶囊轨道 + 霓虹辉光弧 + 磨砂方圆滑块 + 11×11 像素点阵图标。
+/// 完全自绘：与 [IosSwitch] 同宽（64dp）的液态玻璃胶囊轨道 + 主题适配材质
+/// + 磨砂滑块 + 11×11 像素点阵弯月/太阳图标。
+///
+/// - 深色态：深炭黑内凹轨道 + 贴边冷蓝白霓虹辉光弧 + 磨砂暗玻璃滑块 + 发光点阵弯月双星。
+/// - 浅色态：读取 [MeiloSkin.segmentTrack] 随封面/预设色自然融合，去掉浅底会发脏的
+///   大外溢光晕，改用纯净白液态玻璃滑块 + 跟随 [iosAccent] 的清晰点阵太阳。
 library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/meilo_skin.dart';
 import '../../core/motion.dart';
+import 'kit.dart' show iosAccent;
 
 /// 点阵主题滑块。
 ///
@@ -17,8 +24,8 @@ class DotMatrixThemeSwitch extends StatefulWidget {
     super.key,
     required this.isDark,
     required this.onChanged,
-    this.width = 86,
-    this.height = 44,
+    this.width = 64,
+    this.height = 32,
     this.enabled = true,
   });
 
@@ -144,13 +151,19 @@ class _DotMatrixThemeSwitchState extends State<DotMatrixThemeSwitch>
     _lastDx = null;
   }
 
-  double _travel() => widget.width - (widget.height - 6) - 6;
+  static const double _inset = 2.5;
+
+  double _travel() => widget.width - widget.height;
 
   @override
   Widget build(BuildContext context) {
     final String label = widget.isDark
         ? '深色模式，点击切换为浅色模式'
         : '浅色模式，点击切换为深色模式';
+    final Color accent = iosAccent(context);
+    final Color lightTrack = MeiloSkin.segmentTrack(false);
+    final Color lightCard = MeiloSkin.card(false);
+    final Color darkPage = MeiloSkin.pageTop(true);
     return Semantics(
       button: true,
       toggled: !widget.isDark,
@@ -172,6 +185,11 @@ class _DotMatrixThemeSwitchState extends State<DotMatrixThemeSwitch>
                 t: _progress,
                 width: widget.width,
                 height: widget.height,
+                inset: _inset,
+                accent: accent,
+                lightTrack: lightTrack,
+                lightCard: lightCard,
+                darkPage: darkPage,
               ),
             ),
           ),
@@ -186,11 +204,21 @@ class _DotMatrixThemePainter extends CustomPainter {
     required this.t,
     required this.width,
     required this.height,
+    required this.inset,
+    required this.accent,
+    required this.lightTrack,
+    required this.lightCard,
+    required this.darkPage,
   });
 
   final double t;
   final double width;
   final double height;
+  final double inset;
+  final Color accent;
+  final Color lightTrack;
+  final Color lightCard;
+  final Color darkPage;
 
   static const int _grid = 11;
 
@@ -199,163 +227,199 @@ class _DotMatrixThemePainter extends CustomPainter {
   static Color _withAlpha(Color c, double a) =>
       c.withValues(alpha: (c.a * a).clamp(0.0, 1.0));
 
+  /// 浅色态太阳与细微边缘点缀色：彩色强调色直接沿用整套 App 高亮色；
+  /// 中性黑/灰主题时自动回落精致暖金色，保证白滑块上的点阵太阳清晰可辨。
+  Color get _sunAccent {
+    final HSLColor hsl = HSLColor.fromColor(accent);
+    if (hsl.saturation < 0.18 || hsl.lightness > 0.82) {
+      return const Color(0xFFE08A1A);
+    }
+    return accent;
+  }
+
+  /// 深色态左侧霓虹主色：保留参考图标志性冰蓝白，彩色主题时仅轻混 14% 呼应封面。
+  Color get _moonGlowHue {
+    final HSLColor hsl = HSLColor.fromColor(accent);
+    const Color iceBlue = Color(0xFF7CB4FF);
+    if (hsl.saturation < 0.18 || hsl.lightness > 0.85 || hsl.lightness < 0.18) {
+      return iceBlue;
+    }
+    return Color.lerp(iceBlue, accent, 0.14)!;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final double w = width;
     final double h = height;
-    final double radius = h * 0.44;
+    // 与 IosSwitch 一致的全圆角胶囊轮廓，纵向对齐同一视觉家族。
+    final double radius = h * 0.5;
     final Rect track = Rect.fromLTWH(0, 0, w, h);
     final RRect trackRRect = RRect.fromRectAndRadius(track, Radius.circular(radius));
 
-    // a) 内凹胶囊轨道：深炭黑 → 柔和银灰，随 t 插值。
-    final Color trackStart = _lerpColor(
-      const Color(0xFF06070B),
-      const Color(0xFFD2DAE6),
+    // a) 胶囊轨道：
+    //    深色态 = 深炭黑轻混深色页底；
+    //    浅色态 = 直接沿用 MeiloSkin.segmentTrack(false) 半透明主题色（与 IosSwitch 同源），
+    //    再加极淡顶缘微阴影，彻底消除与暖粉/彩色封面页底的串色感。
+    final Color darkStart = Color.lerp(const Color(0xFF080A10), darkPage, 0.24)!;
+    final Color darkEnd = Color.lerp(const Color(0xFF141824), darkPage, 0.24)!;
+    final Color lightTop = Color.alphaBlend(
+      const Color(0x0A000000),
+      lightTrack,
     );
-    final Color trackEnd = _lerpColor(
-      const Color(0xFF10131C),
-      const Color(0xFFE6EBF3),
-    );
-    final Paint fill = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: <Color>[trackStart, trackEnd],
-      ).createShader(track);
+    final Color lightBottom = lightTrack;
+    final Color trackStart = _lerpColor(darkStart, lightTop);
+    final Color trackEnd = _lerpColor(darkEnd, lightBottom);
 
-    // b) 贴合轨道活动侧外缘的局部霓虹辉光弧（先画外溢柔光，再画轨道本体与亮芯，
-    //    让辉光像参考图一样从轨道外边缘自然漫射出来，不把整圈涂成均匀光环）。
-    _drawGlowArc(canvas, track, trackRRect, radius);
+    // b) 深色态局部霓虹外溢光晕（浅色态平滑淡出为 0，绝不在浅纸面上留下灰黄脏边）。
+    final double darkGlowFactor = (1.0 - t).clamp(0.0, 1.0);
+    if (darkGlowFactor > 0.01) {
+      _drawDarkGlowArc(canvas, track, trackRRect, darkGlowFactor);
+    }
 
-    canvas.drawRRect(trackRRect, fill);
-    // 轨道外圈极细物理轮廓边线（非发光侧保持暗哑收敛）。
     canvas.drawRRect(
-      trackRRect.deflate(0.4),
+      trackRRect,
       Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8
-        ..color = _lerpColor(const Color(0x26FFFFFF), const Color(0x40FFFFFF)),
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[trackStart, trackEnd],
+        ).createShader(track),
     );
-    // 内凹顶缘微阴影 / 浅色态柔光。
+
+    // 轨道极细轮廓边线：深色态微冷白，浅色态柔和半透白/极淡底边，不显脏灰。
     canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        track.deflate(1.6),
-        Radius.circular((radius - 1.6).clamp(0, radius)),
-      ),
+      trackRRect.deflate(0.35),
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 0.7
-        ..color = _lerpColor(const Color(0x14000000), const Color(0x38FFFFFF)),
+        ..color = _lerpColor(
+          const Color(0x22FFFFFF),
+          _withAlpha(_sunAccent, 0.16),
+        ),
     );
-    // 锐利霓虹亮芯叠在轨道边缘之上，还原参考图左下/左侧那道紧贴轮廓的亮蓝白弧线。
-    _drawGlowCore(canvas, track, trackRRect);
 
-    // c) 磨砂玻璃方圆滑块（Squircle Thumb）。
-    final double thumbSize = h - 6;
-    final double travel = w - thumbSize - 6;
-    final double left = 3 + travel * t;
-    final Rect thumbRect = Rect.fromLTWH(left, 3, thumbSize, thumbSize);
+    // 贴合活动侧轨道边缘的锐利亮芯：
+    // 深色态为参考图同款冰蓝白弧线；浅色态收敛成一道极轻、极干净的主题色高光边。
+    _drawEdgeCore(canvas, track, trackRRect);
+
+    // c) 滑块：
+    //    尺寸紧贴胶囊内槽（h - inset*2），圆角同心呼应胶囊曲线，
+    //    深色态为磨砂暗玻璃方圆，浅色态为与返回钮、IosSwitch 一致的纯净白液态玻璃。
+    final double thumbSize = h - inset * 2;
+    final double travel = w - thumbSize - inset * 2;
+    final double left = inset + travel * t;
+    final Rect thumbRect = Rect.fromLTWH(left, inset, thumbSize, thumbSize);
     final RRect thumb = RRect.fromRectAndRadius(
       thumbRect,
-      Radius.circular(thumbSize * 0.34),
+      Radius.circular(thumbSize * 0.42),
     );
-    // 滑块投影。
+
+    // 滑块投影：浅色态严格对齐 IosSwitch（11% 黑 + 3.5 柔化 + 1dp 下移），干净利落。
     canvas.drawRRect(
-      thumb.shift(const Offset(0, 1.5)),
+      thumb.shift(const Offset(0, 1.0)),
       Paint()
-        ..color = _lerpColor(const Color(0x88000000), const Color(0x28000000))
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.5),
+        ..color = _lerpColor(const Color(0x6E000000), const Color(0x1C000000))
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.2),
     );
-    // 磨砂玻璃主体渐变：暗色态左侧受冷蓝边缘光照亮、向右下渐暗；浅色态右侧受暖金光照亮。
+
+    final Color lightThumbOpposite = Color.lerp(Colors.white, lightCard, 0.55)!;
     final Color thumbLightSide = _lerpColor(
-      const Color(0xFF4F5D78),
-      const Color(0xFFFFFFFF),
+      const Color(0xFF424E66),
+      Colors.white,
     );
     final Color thumbMid = _lerpColor(
-      const Color(0xFF232938),
-      const Color(0xFFFFF8EC),
+      const Color(0xFF1F2534),
+      Colors.white,
     );
     final Color thumbShadowSide = _lerpColor(
-      const Color(0xFF151822),
-      const Color(0xFFEDE2CE),
+      const Color(0xFF131722),
+      lightThumbOpposite,
     );
     final Alignment glowOriginAlign = Alignment.lerp(
-      const Alignment(-0.95, 0.15),
-      const Alignment(0.95, 0.15),
+      const Alignment(-0.95, 0.12),
+      const Alignment(0.95, -0.35),
       t,
     )!;
     final Alignment oppositeAlign = Alignment.lerp(
-      const Alignment(0.95, -0.25),
-      const Alignment(-0.95, -0.25),
+      const Alignment(0.95, -0.22),
+      const Alignment(-0.95, 0.45),
       t,
     )!;
+
     canvas.drawRRect(
       thumb,
       Paint()
         ..shader = LinearGradient(
           begin: glowOriginAlign,
           end: oppositeAlign,
-          stops: const <double>[0.0, 0.42, 1.0],
+          stops: const <double>[0.0, 0.45, 1.0],
           colors: <Color>[thumbLightSide, thumbMid, thumbShadowSide],
         ).createShader(thumbRect),
     );
-    // 滑块内部靠近发光侧的柔和冷蓝/暖金透光晕（还原参考图滑块左缘被霓虹点亮的通透玻璃感）。
-    canvas.save();
-    canvas.clipRRect(thumb);
-    final Offset innerGlowCenter = Offset(
-      thumbRect.left + thumbSize * t,
-      thumbRect.top + thumbSize * 0.58,
-    );
-    canvas.drawRect(
-      thumbRect,
-      Paint()
-        ..shader = RadialGradient(
-          center: Alignment(
-            (innerGlowCenter.dx - thumbRect.center.dx) / (thumbSize * 0.5),
-            (innerGlowCenter.dy - thumbRect.center.dy) / (thumbSize * 0.5),
-          ),
-          radius: 0.92,
-          colors: <Color>[
-            _lerpColor(const Color(0x78A8C9FF), const Color(0x66FFD27D)),
-            _lerpColor(const Color(0x206FA8FF), const Color(0x18FF9F1C)),
-            const Color(0x00000000),
-          ],
-          stops: const <double>[0.0, 0.45, 1.0],
-        ).createShader(thumbRect),
-    );
-    canvas.restore();
-    // 沿滑块圆角轮廓的定向高光描边（紧贴 Squircle 曲线，不再切角）。
+
+    // 仅在深色态叠加左侧冰蓝玻璃透光晕，让滑块边缘呈现通透霓虹折射感；浅色态保持纯净白透。
+    if (darkGlowFactor > 0.01) {
+      canvas.save();
+      canvas.clipRRect(thumb);
+      final Offset innerGlowCenter = Offset(
+        thumbRect.left + thumbSize * t,
+        thumbRect.top + thumbSize * 0.56,
+      );
+      canvas.drawRect(
+        thumbRect,
+        Paint()
+          ..shader = RadialGradient(
+            center: Alignment(
+              (innerGlowCenter.dx - thumbRect.center.dx) / (thumbSize * 0.5),
+              (innerGlowCenter.dy - thumbRect.center.dy) / (thumbSize * 0.5),
+            ),
+            radius: 0.90,
+            colors: <Color>[
+              _withAlpha(_moonGlowHue, 0.42 * darkGlowFactor),
+              _withAlpha(_moonGlowHue, 0.12 * darkGlowFactor),
+              const Color(0x00000000),
+            ],
+            stops: const <double>[0.0, 0.48, 1.0],
+          ).createShader(thumbRect),
+      );
+      canvas.restore();
+    }
+
+    // 滑块沿轮廓的高光发丝描边（不切角、不泛黄）。
     canvas.drawRRect(
-      thumb.deflate(0.55),
+      thumb.deflate(0.45),
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.15
+        ..strokeWidth = 0.9
         ..shader = LinearGradient(
           begin: glowOriginAlign,
           end: oppositeAlign,
-          stops: const <double>[0.0, 0.45, 1.0],
+          stops: const <double>[0.0, 0.50, 1.0],
           colors: <Color>[
-            _lerpColor(const Color(0xF5F4F9FF), const Color(0xFFFFD88A)),
-            _lerpColor(const Color(0x55B8D0FF), const Color(0x70FFFFFF)),
-            _lerpColor(const Color(0x28FFFFFF), const Color(0x40C9B89A)),
+            _lerpColor(const Color(0xEEF2F7FF), const Color(0xFFFFFFFF)),
+            _lerpColor(const Color(0x4CB8D0FF), const Color(0x88FFFFFF)),
+            _lerpColor(
+              const Color(0x22FFFFFF),
+              _withAlpha(_sunAccent, 0.16),
+            ),
           ],
         ).createShader(thumbRect),
     );
 
-    // d) 11×11 像素点阵：弯月+暗格+双星 ↔ 暖金太阳，按列错峰变形。
+    // d) 11×11 像素点阵：弯月+暗格+双星 ↔ 主题色点阵太阳，按列错峰变形。
     _drawDots(canvas, thumbRect);
   }
 
-  /// 局部发光弧的径向渐变化着色器：圆心紧跟滑块外缘（左→右），仅照亮活动一侧弧段。
+  /// 局部发光弧的径向渐变着色器：圆心紧跟滑块外缘（左→右），只点亮活动侧弧段。
   Shader _rimGlowShader(
     Rect track, {
     required Color peak,
     required Color mid,
   }) {
     final double h = track.height;
-    final double cx = track.left + h * 0.12 + (track.width - h * 0.24) * t;
-    final double cy = track.top + h * 0.62;
-    final double r = h * 0.78;
+    final double cx = track.left + h * 0.14 + (track.width - h * 0.28) * t;
+    final double cy = track.top + h * 0.58;
+    final double r = h * 0.74;
     return RadialGradient(
       center: Alignment(
         ((cx - track.center.dx) / (track.width * 0.5)).clamp(-1.2, 1.2),
@@ -367,51 +431,52 @@ class _DotMatrixThemePainter extends CustomPainter {
     ).createShader(track);
   }
 
-  void _drawGlowArc(Canvas canvas, Rect track, RRect trackRRect, double radius) {
-    // 宽柔外溢辉光 + 中层泛光：只亮在滑块所在一侧圆角边缘，随 t 平滑平移。
-    final Color outerColor = _lerpColor(
-      const Color(0x885C9BFF),
-      const Color(0x78FF9F1C),
-    );
-    final Color midColor = _lerpColor(
-      const Color(0xCC9DC5FF),
-      const Color(0xBBFFC966),
+  void _drawDarkGlowArc(
+    Canvas canvas,
+    Rect track,
+    RRect trackRRect,
+    double strength,
+  ) {
+    final Color outerColor = _withAlpha(_moonGlowHue, 0.52 * strength);
+    final Color midColor = _withAlpha(
+      Color.lerp(_moonGlowHue, Colors.white, 0.35)!,
+      0.78 * strength,
     );
     final Paint outerPaint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 7.5
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7.5)
+      ..strokeWidth = 4.6
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.6)
       ..shader = _rimGlowShader(
         track,
         peak: outerColor,
-        mid: _withAlpha(outerColor, 0.45),
+        mid: _withAlpha(outerColor, 0.42),
       );
-    canvas.drawRRect(trackRRect.inflate(1.2), outerPaint);
+    canvas.drawRRect(trackRRect.inflate(0.8), outerPaint);
 
     final Paint midPaint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.4
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.8)
+      ..strokeWidth = 2.2
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.0)
       ..shader = _rimGlowShader(
         track,
         peak: midColor,
-        mid: _withAlpha(midColor, 0.35),
+        mid: _withAlpha(midColor, 0.32),
       );
-    canvas.drawRRect(trackRRect.inflate(0.3), midPaint);
+    canvas.drawRRect(trackRRect.inflate(0.2), midPaint);
   }
 
-  void _drawGlowCore(Canvas canvas, Rect track, RRect trackRRect) {
+  void _drawEdgeCore(Canvas canvas, Rect track, RRect trackRRect) {
     final Color coreColor = _lerpColor(
-      const Color(0xFFF6FAFF),
-      const Color(0xFFFFF5DC),
+      const Color(0xF2F5FAFF),
+      _withAlpha(_sunAccent, 0.42),
     );
     final Color coreMid = _lerpColor(
-      const Color(0xAA8BB8FF),
-      const Color(0x99FFB84D),
+      _withAlpha(_moonGlowHue, 0.65),
+      _withAlpha(_sunAccent, 0.14),
     );
     final Paint corePaint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5
+      ..strokeWidth = 1.25 - 0.35 * t
       ..shader = _rimGlowShader(track, peak: coreColor, mid: coreMid);
     canvas.drawRRect(trackRRect.deflate(0.35), corePaint);
   }
@@ -451,12 +516,13 @@ class _DotMatrixThemePainter extends CustomPainter {
 
   void _drawDots(Canvas canvas, Rect thumbRect) {
     final double size = thumbRect.width;
-    final double margin = size * 0.16;
+    final double margin = size * 0.14;
     final double inner = size - margin * 2;
     final double step = inner / _grid;
-    final double dotSize = step * 0.74;
+    final double dotSize = step * 0.76;
     final double half = dotSize * 0.5;
-    final Radius dotRadius = Radius.circular((dotSize * 0.22).clamp(0.4, 1.4));
+    final Radius dotRadius = Radius.circular((dotSize * 0.24).clamp(0.35, 1.2));
+    final Color sunAccent = _sunAccent;
 
     for (int row = 0; row < _grid; row++) {
       for (int col = 0; col < _grid; col++) {
@@ -476,7 +542,7 @@ class _DotMatrixThemePainter extends CustomPainter {
         final double dimMoonAlpha = moonDim && ((row + col).isEven)
             ? 0.22 * (1.0 - localT)
             : 0.0;
-        final double dimSunAlpha = sunDim ? 0.18 * localT : 0.0;
+        final double dimSunAlpha = sunDim ? 0.16 * localT : 0.0;
         final double dimAlpha = (dimMoonAlpha + dimSunAlpha).clamp(0.0, 1.0);
 
         final double cx = thumbRect.left + margin + (col + 0.5) * step;
@@ -486,7 +552,7 @@ class _DotMatrixThemePainter extends CustomPainter {
         if (dimAlpha > 0.01) {
           final Color dimColor = Color.lerp(
             const Color(0xFFFFFFFF),
-            const Color(0xFFE08A00),
+            sunAccent,
             localT,
           )!;
           canvas.drawRRect(
@@ -508,20 +574,22 @@ class _DotMatrixThemePainter extends CustomPainter {
           final Color moonColor = moonStar
               ? const Color(0xFFDCEBFF)
               : const Color(0xFFFFFFFF);
-          final Color sunColor = const Color(0xFFFF8C00);
-          final Color color = Color.lerp(moonColor, sunColor, localT)!;
-          final double s = 0.72 + 0.28 * intensity;
+          final Color color = Color.lerp(moonColor, sunAccent, localT)!;
+          final double s = 0.74 + 0.26 * intensity;
           final double r = half * s;
           final RRect pixel = RRect.fromRectAndRadius(
             Rect.fromCenter(center: center, width: r * 2, height: r * 2),
             dotRadius,
           );
-          if (intensity > 0.55) {
+          // 像素微光：深色态保持 LED 自发光感，浅色态收敛为极轻柔光避免在白滑块上显脏。
+          final double glowAlpha =
+              (0.36 * (1.0 - localT) + 0.10 * localT) * intensity;
+          if (intensity > 0.55 && glowAlpha > 0.02) {
             canvas.drawRRect(
               pixel,
               Paint()
-                ..color = color.withValues(alpha: 0.42 * intensity)
-                ..maskFilter = MaskFilter.blur(BlurStyle.normal, dotSize * 0.75),
+                ..color = color.withValues(alpha: glowAlpha)
+                ..maskFilter = MaskFilter.blur(BlurStyle.normal, dotSize * 0.6),
             );
           }
           canvas.drawRRect(
@@ -537,5 +605,10 @@ class _DotMatrixThemePainter extends CustomPainter {
   bool shouldRepaint(covariant _DotMatrixThemePainter oldDelegate) =>
       oldDelegate.t != t ||
       oldDelegate.width != width ||
-      oldDelegate.height != height;
+      oldDelegate.height != height ||
+      oldDelegate.inset != inset ||
+      oldDelegate.accent != accent ||
+      oldDelegate.lightTrack != lightTrack ||
+      oldDelegate.lightCard != lightCard ||
+      oldDelegate.darkPage != darkPage;
 }
