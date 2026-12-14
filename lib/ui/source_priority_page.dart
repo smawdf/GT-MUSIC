@@ -125,7 +125,7 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Icon(
-              Icons.drag_indicator_rounded,
+              AppIcons.dragIndicator,
               size: 20,
               color: MeiloSkin.faint(dark),
             ),

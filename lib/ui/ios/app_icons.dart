@@ -82,8 +82,11 @@ abstract final class AppIcons {
   static const IconData chevronRight = Icons.chevron_right_rounded;
   static const IconData chevronLeft = Icons.chevron_left_rounded;
   static const IconData chevronDown = CupertinoIcons.chevron_down;
+  static const IconData chevronForwardIos = Icons.arrow_forward_ios_rounded;
   static const IconData check = Icons.check_rounded;
+  static const IconData checkmarkAlt = CupertinoIcons.checkmark_alt;
   static const IconData checkCircle = Icons.check_circle_rounded;
+  static const IconData dragIndicator = Icons.drag_indicator_rounded;
   static const IconData more = CupertinoIcons.ellipsis;
   static const IconData dragHandle = Icons.drag_handle_rounded;
   static const IconData swapVert = Icons.swap_vert_rounded;
@@ -92,6 +95,7 @@ abstract final class AppIcons {
   static const IconData favorite = CupertinoIcons.star;
   static const IconData favoriteFilled = CupertinoIcons.star_fill;
   static const IconData history = Icons.history_rounded;
+  static const IconData clock = CupertinoIcons.clock;
   static const IconData album = Icons.album_outlined;
   static const IconData receipts = Icons.receipt_long_outlined;
   static const IconData books = Icons.library_books_outlined;
@@ -291,8 +295,11 @@ abstract final class AppIcons {
     'chevronRight': chevronRight,
     'chevronLeft': chevronLeft,
     'chevronDown': chevronDown,
+    'chevronForwardIos': chevronForwardIos,
     'check': check,
+    'checkmarkAlt': checkmarkAlt,
     'checkCircle': checkCircle,
+    'dragIndicator': dragIndicator,
     'more': more,
     'dragHandle': dragHandle,
     'swapVert': swapVert,
@@ -406,5 +413,6 @@ abstract final class AppIcons {
     'speaker': speaker,
     'folderMusic': folderMusic,
     'downloadDone': downloadDone,
+    'clock': clock,
   };
 }

@@ -366,52 +366,23 @@ class IosFloatingSearchDock extends StatelessWidget {
         ? math.max(restBottom, viewInsetsBottom + 10)
         : restBottom;
 
-    // 玻璃背后保留原样内容供折射采样；键盘收起时在 dock 背后垫一层柔和的
-    // 底部渐隐，让长列表文字沉进 glass 标签而不是从手势条边缘戳出来。
-    // scrim 在 Stack 里排第一（位于 GlassBackdropGroup 之下）、IgnorePointer
-    // 不吃触摸；dock 行尺寸与 padding 完全不变。
-    final pageBottom = MeiloSkin.pageGradient(isDark).colors.last;
-    return Stack(
-      alignment: Alignment.bottomCenter,
-      children: <Widget>[
-        if (viewInsetsBottom == 0)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: <Color>[
-                      pageBottom.withValues(alpha: 0.0),
-                      pageBottom.withValues(
-                        alpha: isDark ? 0.74 : 0.78,
-                      ),
-                      pageBottom.withValues(alpha: isDark ? 0.94 : 0.96),
-                    ],
-                    stops: const <double>[0.0, 0.45, 1.0],
-                  ),
-                ),
-              ),
+    // 不铺任何不透明 scrim：玻璃背后保留原样内容，Liquid Glass 折射透镜
+    // 才有 vibrant 的背景可采样。搜索胶囊与动作键共享一次背景读取。
+    return GlassBackdropGroup(
+      child: Stack(
+        alignment: Alignment.bottomCenter,
+        children: <Widget>[
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              MeiloSkin.dockSide,
+              10,
+              MeiloSkin.dockSide,
+              bottomPad,
             ),
+            child: _buildDockRow(isDark),
           ),
-        GlassBackdropGroup(
-          child: Stack(
-            alignment: Alignment.bottomCenter,
-            children: <Widget>[
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  MeiloSkin.dockSide,
-                  10,
-                  MeiloSkin.dockSide,
-                  bottomPad,
-                ),
-                child: _buildDockRow(isDark),
-              ),
-            ],
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 

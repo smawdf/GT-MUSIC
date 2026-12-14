@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart'
     show
         CupertinoActivityIndicator,
-        CupertinoIcons,
         CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1194,7 +1193,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
                   actionSemanticLabel: _searchActive ? '取消搜索' : '关闭搜索',
                   // 描字后胶囊内已有灰色圆形 ×；右侧键改成下箭头，表示收起
                   // 输入而非再执行一次删除，避免两个 × 并排。
-                  actionIcon: _searchActive ? CupertinoIcons.chevron_down : null,
+                  actionIcon: _searchActive ? AppIcons.chevronDown : null,
                   onActionTap: _onCancel,
                   onSubmitted: (value) {
                     final kw = value.trim();
@@ -1229,9 +1228,13 @@ class MusicSearchViewState extends State<MusicSearchView> {
 
   Widget _header(bool dark, double tracking) {
     // 大标题始终留在树上（p==0 时 Opacity 1），滚动到中段淡出并被 IgnorePointer
-    // 摘掉手势。浏览态展示完整 34sp 标题；聚焦/有词时收进 AnimatedCrossFade
-    // 的第二态（零高度），让筛选控件整段顶上来，但 Key 始终留在树里。
-    final title = ValueListenableBuilder<double>(
+    // 摘掉手势。浏览态展示完整 34sp 标题；聚焦/有词时原地淡出（0 额外布局高度），
+    // 筛选控件作为非定位子Sized首帧就按完整高度布局，100% 可点。
+    final title = AnimatedOpacity(
+      opacity: _isBrowseState ? 1.0 : 0.0,
+      duration: Motion.of(context, Motion.base),
+      curve: Curves.easeOutCubic,
+      child: ValueListenableBuilder<double>(
       valueListenable: _progress,
       builder: (context, p, child) => Opacity(
         key: const ValueKey<String>('search-large-title'),
@@ -1239,91 +1242,98 @@ class MusicSearchViewState extends State<MusicSearchView> {
         child: IgnorePointer(ignoring: p > 0.45, child: child),
       ),
       child: const IosLargeTitle('搜索'),
+      ),
+    );
+    final filter = Column(
+      key: const ValueKey('search-filter-visible'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        // 1) iOS 26 玻璃范围切换器：全网 | 音乐库（仅音乐面）。
+        if (_surface == _Surface.music)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              IosKit.rowInset,
+              0,
+              IosKit.rowInset,
+              12,
+            ),
+            child: _scopeSwitch(dark, tracking),
+          ),
+        // 2) 全网作用域（含听书面）：单行轻量类型药丸条，随时可在歌曲/歌单/专辑/
+        //    艺术家/听书之间一键切换；音乐面有词时右侧并一枚紧凑来源药丸。
+        if (_scope == _SearchScope.online)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                Expanded(
+                  child: () {
+                    final strip = _typePillStrip(dark, tracking);
+                    final showPicker = _surface == _Surface.music &&
+                        _keyword.isNotEmpty;
+                    if (!showPicker) return strip;
+                    return ShaderMask(
+                      shaderCallback: (bounds) => const LinearGradient(
+                        colors: <Color>[
+                          Colors.white,
+                          Colors.white,
+                          Colors.transparent,
+                        ],
+                        stops: <double>[0.0, 0.85, 1.0],
+                      ).createShader(bounds),
+                      blendMode: BlendMode.dstIn,
+                      child: strip,
+                    );
+                  }(),
+                ),
+                if (_surface == _Surface.music && _keyword.isNotEmpty) ...<Widget>[
+                  const SizedBox(width: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(right: IosKit.rowInset),
+                    child: _sourcePickerPill(dark, tracking),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        // 输入中的即时联想：防抖等待 / 首屏加载期间贴在头部下面，点一条直接搜。
+        if (_showSuggestions) _suggestionBar(dark, tracking),
+        // 与第一块内容之间保留呼吸缝。
+        const SizedBox(height: 4),
+      ],
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        AnimatedCrossFade(
-          duration: Motion.of(context, Motion.base),
-          sizeCurve: Motion.standard,
-          firstCurve: Curves.easeOutCubic,
-          secondCurve: Curves.easeOutCubic,
-          // 标题与筛选共用同一顶部槽位：首帧即可点选，高度在 50 <-> 96 间
-          // 单调滑行，不再经过 146dp / 0dp 的叠加态。
-          // layoutBuilder omitted: the default keeps topChild non-positioned so
-          // the Stack receives bounded height; both old children were
-          // Positioned(top/left/right), which caused unbounded Stack height.
-          // 浏览态：大标题（ValueKey 挂在 Opacity 上，滚动淡出与单测断言不变）。
-          firstChild: title,
-          // 聚焦 / 有词：筛选区顶到同一槽位；浏览态用零尺寸占位保持 Key 契约。
-          secondChild: _isBrowseState
-              ? const SizedBox.shrink(key: ValueKey('search-filter-hidden'))
-              : Column(
-                  key: const ValueKey('search-filter-visible'),
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    // 1) iOS 26 玻璃范围切换器：全网 | 音乐库（仅音乐面）。
-                    if (_surface == _Surface.music)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          IosKit.rowInset,
-                          0,
-                          IosKit.rowInset,
-                          12,
-                        ),
-                        child: _scopeSwitch(dark, tracking),
+        Stack(
+          children: <Widget>[
+            if (_isBrowseState)
+              title
+            else
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(child: title),
+              ),
+            if (_isBrowseState)
+              const SizedBox.shrink(key: ValueKey('search-filter-hidden'))
+            else
+              TweenAnimationBuilder<double>(
+                    tween: Tween<double>(begin: 0.0, end: 1.0),
+                    duration: Motion.of(context, Motion.base),
+                    curve: Curves.easeOutCubic,
+                    builder: (context, t, child) => Opacity(
+                      opacity: t,
+                      child: Transform.translate(
+                        offset: Offset(0, 6 * (1 - t)),
+                        child: child,
                       ),
-                    // 2) 全网作用域（含听书面）：单行轻量类型药丸条，随时可在歌曲/歌单/专辑/
-                    //    艺术家/听书之间一键切换；音乐面有词时右侧并一枚紧凑来源药丸。
-                    if (_scope == _SearchScope.online)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: <Widget>[
-                            Expanded(
-                              child: () {
-                                final strip = _typePillStrip(dark, tracking);
-                                final showPicker = _surface == _Surface.music &&
-                                    _keyword.isNotEmpty;
-                                if (!showPicker) return strip;
-                                return ShaderMask(
-                                  shaderCallback: (bounds) =>
-                                      const LinearGradient(
-                                    colors: <Color>[
-                                      Colors.white,
-                                      Colors.white,
-                                      Colors.transparent,
-                                    ],
-                                    stops: <double>[0.0, 0.85, 1.0],
-                                  ).createShader(bounds),
-                                  blendMode: BlendMode.dstIn,
-                                  child: strip,
-                                );
-                              }(),
-                            ),
-                            if (_surface == _Surface.music &&
-                                _keyword.isNotEmpty) ...<Widget>[
-                              const SizedBox(width: 8),
-                              Padding(
-                                padding: const EdgeInsets.only(
-                                  right: IosKit.rowInset,
-                                ),
-                                child: _sourcePickerPill(dark, tracking),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    // 输入中的即时联想：防抖等待 / 首屏加载期间贴在头部下面，点一条直接搜。
-                    if (_showSuggestions) _suggestionBar(dark, tracking),
-                    // 与第一块内容之间保留呼吸缝。
-                    const SizedBox(height: 4),
-                  ],
-                ),
-          crossFadeState: _isBrowseState
-              ? CrossFadeState.showFirst
-              : CrossFadeState.showSecond,
+                    ),
+                    child: filter,
+                  ),
+          ],
         ),
       ],
     );
@@ -1493,7 +1503,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
                       title: label,
                       trailing: _currentSourceLabel == label
                           ? Icon(
-                              CupertinoIcons.checkmark_alt,
+                               AppIcons.checkmarkAlt,
                               size: 18,
                               color: MeiloSkin.musicBrandAccent(
                                 context,
@@ -3273,7 +3283,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
                 )
               else
                 Icon(
-                  CupertinoIcons.search,
+                  AppIcons.searchCupertino,
                   size: 12,
                   color: MeiloSkin.faint(dark),
                 ),
@@ -3307,7 +3317,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
   Widget _historyRow(String word, bool dark, double tracking) {
     return IosListRow(
       leading: Icon(
-        CupertinoIcons.clock,
+        AppIcons.clock,
         size: 17,
         color: MeiloSkin.sub(dark),
       ),

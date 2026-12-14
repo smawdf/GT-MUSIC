@@ -2274,12 +2274,12 @@ class _SpeedQuickPicksState extends State<_SpeedQuickPicks> {
         (dark ? MeiloSkin.accentDark : MeiloSkin.accentDefault);
     final tracking =
         SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking;
-    return Row(
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
       children: <Widget>[
         for (final speed in widget.speeds)
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: Listener(
+          Listener(
               onPointerDown: (_) => setState(() => _pressed = speed),
               onPointerUp: (_) => setState(() => _pressed = null),
               onPointerCancel: (_) => setState(() => _pressed = null),
@@ -2306,11 +2306,11 @@ class _SpeedQuickPicksState extends State<_SpeedQuickPicks> {
                       color: speed == widget.selected
                           ? accentColor
                           : MeiloSkin.sub(dark),
+                      leadingDistribution: TextLeadingDistribution.even,
                     ),
                   ),
                 ),
               ),
-            ),
           ),
       ],
     );

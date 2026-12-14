@@ -396,9 +396,7 @@ class _LxTestSheetState extends State<_LxTestSheet> {
     final availableHeight = (screenHeight - keyboard) * 0.85;
     final maxHeight = availableHeight < 260 ? 260.0 : availableHeight;
 
-    return AnimatedPadding(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOut,
+    return Padding(
       padding: EdgeInsets.only(bottom: keyboard),
       child: IosSheetPlate(
         dark: dark,

@@ -470,7 +470,7 @@ class _SongShareSheetState extends State<SongShareSheet> {
                     Row(
                       children: [
                         Icon(
-                          Icons.graphic_eq_rounded,
+                          AppIcons.equalizer,
                           size: 13,
                           color: style == _PosterStyle.postcard
                               ? const Color(0xFF8A8A8E)

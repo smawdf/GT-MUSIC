@@ -3393,38 +3393,11 @@ class _ShellState extends State<Shell>
           left: 0,
           right: 0,
           bottom: 0,
-          // 与搜索 dock 背后同色的柔和底部渐隐；位于 GlassBackdropGroup 之前、
-          // MeasureSize 之外，既不吃触摸也不参与底栏高度实测。
-          child: Stack(
-            alignment: Alignment.bottomCenter,
-            children: <Widget>[
-              if (showBottomBars)
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: <Color>[
-                            MeiloSkin.pageGradient(isDark).colors.last
-                                .withValues(alpha: 0.0),
-                            MeiloSkin.pageGradient(isDark).colors.last
-                                .withValues(alpha: 0.74),
-                            MeiloSkin.pageGradient(isDark).colors.last
-                                .withValues(alpha: 0.96),
-                          ],
-                          stops: const <double>[0.0, 0.45, 1.0],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              AnimatedBuilder(
-                animation: Listenable.merge(<Listenable>[
-                  _layerEnter,
-                  _edgeSwipeProgress,
-                ]),
+          child: AnimatedBuilder(
+            animation: Listenable.merge(<Listenable>[
+              _layerEnter,
+              _edgeSwipeProgress,
+            ]),
             // Search 层把整个底栏簇上抬 58dp，逐帧与搜索转场 / 边缘跟手 / 详情
             // 页进出场同频；用纯 GPU Transform.translate 避免每帧重排 Stack。
           // 胶囊的左右/距底边距由 _buildBottomDock 自己按 MeiloSkin 给，
@@ -3529,9 +3502,7 @@ class _ShellState extends State<Shell>
                 offset: Offset(0, -lift),
                 child: dockChild!,
               );
-              },
-            ),
-            ],
+            },
           ),
         ),
 

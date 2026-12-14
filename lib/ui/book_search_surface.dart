@@ -1,7 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/cupertino.dart'
-    show CupertinoActivityIndicator, CupertinoIcons;
+import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemChannels;
 
@@ -464,7 +463,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
                 for (final q in _history)
                   IosListRow(
                     leading: Icon(
-                      CupertinoIcons.clock,
+                      AppIcons.clock,
                       size: 17,
                       color: MeiloSkin.sub(dark),
                     ),

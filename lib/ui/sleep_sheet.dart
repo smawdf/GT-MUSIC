@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'ios/app_icons.dart';
 
 import 'package:flutter/material.dart';
@@ -24,22 +26,28 @@ Future<int?> showSleepSheet({
   return showIosModalSheet<int>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: 0.35),
-    builder: (ctx) => AnimatedPadding(
-      duration: Motion.of(ctx, const Duration(milliseconds: 180)),
-      curve: Curves.easeOutCubic,
-      // 键盘弹起时把整张表顶上去，避免在固定高度 SizedBox 内被压扁塌陷。
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
-      child: SizedBox(
-        height: playerSheetHeight(ctx),
-        child: IosSheetPlate(
-          dark: iosIsDark(ctx),
-          child: Theme(
-            data: sheetTheme(iosIsDark(ctx)),
-            child: SleepSheet(minutes: minutes),
+    builder: (ctx) {
+      // 键盘弹起时立即把整张表顶上去，不要在 180ms 内缓慢下坠。
+      final keyboard = MediaQuery.viewInsetsOf(ctx).bottom;
+      final maxH = (MediaQuery.sizeOf(ctx).height -
+              keyboard -
+              MediaQuery.paddingOf(ctx).top -
+              24)
+          .clamp(240.0, double.infinity);
+      return Padding(
+        padding: EdgeInsets.only(bottom: keyboard),
+        child: SizedBox(
+          height: math.min(playerSheetHeight(ctx), maxH),
+          child: IosSheetPlate(
+            dark: iosIsDark(ctx),
+            child: Theme(
+              data: sheetTheme(iosIsDark(ctx)),
+              child: SleepSheet(minutes: minutes),
+            ),
           ),
         ),
-      ),
-    ),
+      );
+    },
   );
 }
 

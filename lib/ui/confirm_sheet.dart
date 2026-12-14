@@ -7,6 +7,7 @@ import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
 import 'common.dart';
+import 'ios/app_icons.dart';
 import 'ios/kit.dart';
 import 'ios/sheet.dart';
 
@@ -333,7 +334,7 @@ class _GlassSlideToConfirmState extends State<_GlassSlideToConfirm>
                               ),
                               const SizedBox(width: 6),
                               Icon(
-                                Icons.arrow_forward_ios_rounded,
+                                 AppIcons.chevronForwardIos,
                                 size: 13,
                                 color: danger.withValues(alpha: 0.55),
                               ),
@@ -365,7 +366,7 @@ class _GlassSlideToConfirmState extends State<_GlassSlideToConfirm>
                             ],
                           ),
                           child: Icon(
-                            _done ? Icons.check_rounded : Icons.chevron_right_rounded,
+                            _done ? AppIcons.check : AppIcons.chevronRight,
                             size: 22,
                             color: _done ? danger : danger.withValues(alpha: 0.78),
                           ),
