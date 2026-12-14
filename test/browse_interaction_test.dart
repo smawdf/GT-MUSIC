@@ -1,7 +1,5 @@
 import 'dart:io';
 
-import 'package:gt_listen/ui/ios/app_icons.dart';
-
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +9,7 @@ import 'package:gt_listen/models.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/common.dart';
 import 'package:gt_listen/ui/discover.dart';
+import 'package:gt_listen/ui/ios/nav.dart';
 import 'package:gt_listen/ui/search.dart';
 import 'package:gt_listen/ui/surface.dart';
 import 'package:gt_listen/ui/shelf.dart';
@@ -537,7 +536,7 @@ void main() {
       expect(find.text('白眉大侠'), findsNothing);
       expect(find.text('郭德纲单口相声全集'), findsNothing);
 
-      await tester.tap(find.byIcon(AppIcons.close).first);
+      await tester.tap(find.byType(IosBackButton));
       await tester.pump();
       // 回到发现页要等 feed 重新落地（缓存命中也是一帧之后）。
       await tester.pump(const Duration(milliseconds: 100));

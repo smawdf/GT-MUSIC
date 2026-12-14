@@ -594,7 +594,11 @@ class _SearchViewState extends State<SearchView> {
                       // 折叠后才需要名字：写死「搜索」会和下面 34sp 大标题撞成两个同名标题。
                       title: _keyword.isEmpty ? null : _keyword,
                       dark: dark,
-                      actions: [_closeButton(dark)],
+                      leading: IosBackButton(
+                        onPressed: widget.onClose,
+                        color: MeiloSkin.text(dark),
+                      ),
+                      actions: const <Widget>[],
                       // 顶栏底衬取画布最顶端的颜色：渐变风格下不会比背景差一档。
                       backgroundColor: MeiloSkin.pageTop(dark),
                     ),
@@ -657,37 +661,6 @@ class _SearchViewState extends State<SearchView> {
             ],
           ),
         ),
-        ),
-      ),
-    );
-  }
-
-  Widget _closeButton(bool dark) {
-    // 与 MusicSearchView 一致：38×38 液态玻璃圆钮，外套 44×44 命中区。
-    // 沿用 Material 的圆头 ✕：既有测试用 AppIcons.close 认关闭按钮。
-    return SizedBox(
-      width: 44,
-      height: 44,
-      child: Center(
-        child: Semantics(
-          label: '关闭搜索',
-          button: true,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: widget.onClose,
-            child: IosGlassPillButton(
-              dark: dark,
-              width: 38,
-              height: 38,
-              haptic: false,
-              onTap: widget.onClose,
-              child: Icon(
-                AppIcons.close,
-                size: 19,
-                color: MeiloSkin.text(dark),
-              ),
-            ),
-          ),
         ),
       ),
     );
@@ -809,7 +782,6 @@ class _SearchViewState extends State<SearchView> {
                       '历史搜索',
                       style: MeiloType.footnote(tracking).copyWith(
                         color: MeiloSkin.sub(dark),
-                        letterSpacing: 0.4,
                       ),
                     ),
                   ),

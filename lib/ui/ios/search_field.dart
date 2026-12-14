@@ -6,10 +6,7 @@
 library;
 
 import 'package:flutter/cupertino.dart';
-import 'dart:ui' show lerpDouble;
-
-import 'package:flutter/material.dart'
-    show Alignment, BorderRadius, Colors, Curves, Matrix4, Transform;
+import 'package:flutter/material.dart' show Alignment, BorderRadius, Colors, Curves;
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart'
     show GlassBackdropGroup, GlassQuality;
 
@@ -332,7 +329,6 @@ class IosFloatingSearchDock extends StatelessWidget {
     this.actionKey,
     this.actionIcon,
     this.hasActiveTrack = false,
-    this.transitionAnimation,
   });
 
   final TextEditingController controller;
@@ -351,16 +347,12 @@ class IosFloatingSearchDock extends StatelessWidget {
   final IconData? actionIcon;
   final bool hasActiveTrack;
 
-  /// 搜索层进出场时钟（0→1 展开，1→0 收起）。null 时渲染与旧版逐像素一致。
-  final Animation<double>? transitionAnimation;
-
   /// 滚动视图预留的净空基准：50dp 胶囊 + 16dp dockBottom + 4dp 呼吸。
   static const double dockHeight = MeiloSkin.dockMiniHeight + MeiloSkin.dockBottom + 4;
 
   @override
   Widget build(BuildContext context) {
     final isDark = dark ?? iosIsDark(context);
-    final reduced = Motion.reduced(context);
 
     // 键盘弹起时贴键盘上沿 +10；否则恒占最底部 dock 槽位。
     // MiniPlayerCapsule 现在浮在 Search 层上方（main.dart 里抬高 58dp），
@@ -378,27 +370,24 @@ class IosFloatingSearchDock extends StatelessWidget {
         alignment: Alignment.bottomCenter,
         children: <Widget>[
           AnimatedPadding(
-            duration:
-                reduced ? Duration.zero : const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
+            duration: Motion.of(context, Motion.base),
+            curve: Motion.standard,
             padding: EdgeInsets.fromLTRB(
               MeiloSkin.dockSide,
               10,
               MeiloSkin.dockSide,
               bottomPad,
             ),
-            child: _buildDockRow(isDark, reduced),
+            child: _buildDockRow(isDark),
           ),
         ],
       ),
     );
   }
 
-  /// 静止态逐像素复用旧渲染；过渡期才按搜索圆钮锚点做液态舒展。
-  ///
-  /// `transitionAnimation == null` 或 reduced motion 时完全不引入 AnimatedBuilder /
-  /// Opacity / Transform，premium 玻璃的折射采样链一字不变。
-  Widget _buildDockRow(bool isDark, bool reduced) {
+  /// 纯净的搜索行：Expanded 胶囊 + 可选玻璃动作键，全程零额外离屏层，
+  /// premium 玻璃的折射采样链一字不变。
+  Widget _buildDockRow(bool isDark) {
     final Widget field = IosSearchField(
       controller: controller,
       focusNode: focusNode,
@@ -432,7 +421,7 @@ class IosFloatingSearchDock extends StatelessWidget {
             ),
           );
 
-    Widget buildRestRow() => Row(
+    return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
         Expanded(child: field),
@@ -441,47 +430,6 @@ class IosFloatingSearchDock extends StatelessWidget {
           action,
         ],
       ],
-    );
-
-    final Animation<double>? anim = transitionAnimation;
-    if (anim == null || reduced) return buildRestRow();
-
-    return AnimatedBuilder(
-      animation: anim,
-      builder: (context, _) {
-        final p = anim.value.clamp(0.0, 1.0);
-        // 静止态零额外 Opacity / Transform，保留 premium 真液态玻璃折射。
-        if (p >= 0.999) return buildRestRow();
-        // 从右侧搜索圆钮向左舒展：Expanded 必须直挂 Row，Transform/Opacity 在内侧。
-        final Widget morphedField = Opacity(
-          opacity: (p / 0.45).clamp(0.0, 1.0),
-          child: Transform(
-            alignment: Alignment.centerRight,
-            transform: Matrix4.diagonal3Values(
-              lerpDouble(0.24, 1.0, p)!,
-              lerpDouble(0.94, 1.0, p)!,
-              1.0,
-            ),
-            child: field,
-          ),
-        );
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: <Widget>[
-            Expanded(child: morphedField),
-            if (action != null) ...<Widget>[
-              const SizedBox(width: MeiloSkin.gapTight),
-              Opacity(
-                opacity: ((p - 0.15) / 0.55).clamp(0.0, 1.0),
-                child: Transform.scale(
-                  scale: lerpDouble(0.72, 1.0, p)!,
-                  child: action,
-                ),
-              ),
-            ],
-          ],
-        );
-      },
     );
   }
 }

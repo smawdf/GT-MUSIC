@@ -128,7 +128,6 @@ class MusicSearchView extends StatefulWidget {
     this.localMusicStore,
     this.onOpenCustomPlaylist,
     this.onPlayLocalTracks,
-    this.transitionAnimation,
   });
 
   final AppState state;
@@ -216,9 +215,6 @@ class MusicSearchView extends StatefulWidget {
   /// 点本地曲目：宿主收编、排队列并起播（走 local: 前缀那条播放链）。
   final Future<void> Function(List<LocalTrack> tracks, int startIndex)?
   onPlayLocalTracks;
-
-  /// 宿主传入的搜索层进出场时钟；null 时 Dock 走原样渲染（完全向后兼容）。
-  final Animation<double>? transitionAnimation;
 
   @override
   State<MusicSearchView> createState() => MusicSearchViewState();
@@ -591,8 +587,6 @@ class MusicSearchViewState extends State<MusicSearchView> {
               title,
               style: MeiloType.title3(tracking).copyWith(
                 color: MeiloSkin.text(dark),
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.35,
               ),
             ),
           ),
@@ -1115,6 +1109,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
                       // 折叠后才需要名字：写死「搜索」会和下面 34sp 大标题撞名。
                       title: _keyword.isEmpty ? null : _keyword,
                       dark: dark,
+                      leading: IosBackButton(
+                        onPressed: widget.onClose,
+                        color: MeiloSkin.text(dark),
+                      ),
                       actions: const <Widget>[],
                       // 顶栏底衬取画布顶端色：滚起来不会出现一条色带。
                       backgroundColor: MeiloSkin.pageTop(dark),
@@ -1138,14 +1136,13 @@ class MusicSearchViewState extends State<MusicSearchView> {
                       ? '搜书名、演播者'
                       : (_scope == _SearchScope.library
                             ? '在音乐库中搜索'
-                            : '艺人、歌曲、歌词以及更多内容'),
+                            : '搜索歌曲、歌手或专辑'),
                   textStyle: MeiloType.body(tracking),
                   placeholderStyle: MeiloType.subheadline(tracking),
                   iconColor: MeiloSkin.faint(dark),
                   clearSemanticLabel: '清空搜索',
                   dark: dark,
                   hasActiveTrack: widget.state.hasActiveTrack,
-                  transitionAnimation: widget.transitionAnimation,
                   actionKey: _searchActive
                       ? const ValueKey('search-cancel-btn')
                       : const ValueKey('search-close-btn'),
@@ -1219,8 +1216,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
                 : 'search-filter-anim-visible',
           ),
           tween: Tween<double>(begin: 0, end: 1),
-          duration: Motion.of(context, const Duration(milliseconds: 220)),
-          curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+          duration: Motion.of(context, Motion.base),
+          curve: Motion.enter,
           builder: (context, t, child) {
             final content = child ?? const SizedBox.shrink();
             if (Motion.reduced(context) || _isBrowseState || t >= 0.999) {
@@ -1525,7 +1522,6 @@ class MusicSearchViewState extends State<MusicSearchView> {
   /// 找类型分段，加第二个会让 findsOneWidget 冲突。这里自己画两枚小胶囊并给
   /// 稳定的 ValueKey，测试与无障碍都有唯一锚点。
   Widget _scopeSwitch(bool dark, double tracking) {
-    final reduced = Motion.reduced(context);
     final librarySelected = _scope == _SearchScope.library;
     final brandAccent = MeiloSkin.musicBrandAccent(
       context,
@@ -1538,7 +1534,6 @@ class MusicSearchViewState extends State<MusicSearchView> {
       // 文字色始终按强调色亮度反算（MeiloAccent.content），确保高对比度。
       final labelColor = selected ? onAccent : MeiloSkin.sub(dark);
       final labelStyle = MeiloType.footnote(tracking).copyWith(
-        fontSize: 13.5,
         color: labelColor,
         fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
       );
@@ -1548,8 +1543,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
           onTap: () => _pickScope(scope),
           builder: (context, pressed) => Center(
             child: AnimatedDefaultTextStyle(
-              duration: reduced ? Duration.zero : const Duration(milliseconds: 240),
-              curve: Curves.easeOutCubic,
+              duration: Motion.of(context, Motion.fast),
+              curve: Motion.standard,
               style: labelStyle,
               child: Text(
                 text,
@@ -1567,8 +1562,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
       label: '搜索范围',
       child: AnimatedContainer(
         key: const ValueKey('music-search-scope'),
-        duration: reduced ? Duration.zero : const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
+        duration: Motion.of(context, Motion.fast),
+        curve: Motion.standard,
         height: 36,
         decoration: BoxDecoration(
           color: MeiloSkin.segmentTrack(dark),
@@ -1579,8 +1574,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
         child: Stack(
           children: <Widget>[
             AnimatedAlign(
-              duration: reduced ? Duration.zero : const Duration(milliseconds: 240),
-              curve: Curves.easeOutCubic,
+              duration: Motion.of(context, Motion.fast),
+              curve: Motion.standard,
               alignment: librarySelected ? Alignment.centerRight : Alignment.centerLeft,
               child: FractionallySizedBox(
                 widthFactor: 0.5,
@@ -2602,11 +2597,11 @@ class MusicSearchViewState extends State<MusicSearchView> {
                     ),
                     child: Text(
                       row.source.label.replaceAll('音乐', ''),
-                      style: const TextStyle(
-                        fontSize: 8.5,
+                      style: MeiloType.caption2(tracking).copyWith(
+                        fontSize: 9,
                         height: 1.15,
                         fontWeight: FontWeight.w600,
-                        color: Color(0xE6FFFFFF),
+                        color: Colors.white.withValues(alpha: 0.92),
                       ),
                     ),
                   ),
@@ -2638,8 +2633,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
                     '最佳结果',
                     style: MeiloType.caption1(tracking).copyWith(
                       color: brandAccent,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
@@ -2765,6 +2759,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
         leading: _songCover(
           cover,
           row.source,
+          tracking,
           active: isActiveMusicTrack(
             widget.state,
             song: row.song,
@@ -2928,10 +2923,11 @@ class MusicSearchViewState extends State<MusicSearchView> {
   ///
   /// 试过把来源挪到行尾跟音质牌并列：360dp 实测副标题可用宽只剩 137dp
   /// （带 320K 牌时 74dp），比原来还糟。角标压在封面上不占行宽，
-  /// 副标题整条留给「歌手 · 专辑」，代价只是封面右下角一枚 8.5sp 的小字。
+  /// 副标题整条留给「歌手 · 专辑」，代价只是封面右下角一枚 9sp 的小字。
   Widget _songCover(
     String cover,
-    MusicSearchSource source, {
+    MusicSearchSource source,
+    double tracking, {
     bool active = false,
   }) {
     return SizedBox(
@@ -2966,11 +2962,11 @@ class MusicSearchViewState extends State<MusicSearchView> {
               // 去掉「音乐」二字：44dp 的封面角上只放得下三四位字。
               child: Text(
                 source.label.replaceAll('音乐', ''),
-                style: const TextStyle(
-                  fontSize: 8.5,
+                style: MeiloType.caption2(tracking).copyWith(
+                  fontSize: 9,
                   height: 1.15,
                   fontWeight: FontWeight.w600,
-                  color: Color(0xE6FFFFFF),
+                  color: Colors.white.withValues(alpha: 0.92),
                 ),
               ),
             ),

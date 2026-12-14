@@ -8,6 +8,7 @@ import 'package:gt_listen/main.dart';
 import 'package:gt_listen/music_search_rows.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/common.dart';
+import 'package:gt_listen/ui/ios/nav.dart';
 import 'package:gt_listen/ui/ios/search_field.dart';
 import 'package:gt_listen/ui/meilo_dock.dart';
 import 'package:gt_listen/ui/music_search_view.dart';
@@ -50,7 +51,9 @@ void main() {
         child: ModeScope(
           controller: mode,
           child: MediaQuery(
-            data: MediaQueryData(disableAnimations: disableAnimations),
+            data: MediaQueryData.fromView(tester.view).copyWith(
+              disableAnimations: disableAnimations,
+            ),
             child: MaterialApp(
               home: Shell(themeController: theme, testState: state),
             ),
@@ -97,14 +100,19 @@ void main() {
         reason: 'capsule must glide monotonically from 60dp dock slot toward 50dp search slot');
     expect(midY, lessThan(closedCapsuleY + 10.0),
         reason: 'capsule must stay within the 10dp glide range with zero dip/overshoot');
-    // 搜索胶囊在过渡中途正从右侧搜索圆钮向左舒展，尚未铺满最终宽度。
+    // 与全站二级页统一的 Cupertino 右→左全宽推入：过渡中途整页（含底部搜索框）
+    // 保持原尺寸从右侧平移入场，不做额外缩放变形。
     final midFieldRect = tester.getRect(find.byType(IosSearchField));
 
     await settle(tester);
 
     final settledFieldRect = tester.getRect(find.byType(IosSearchField));
-    expect(midFieldRect.width, lessThan(settledFieldRect.width),
-        reason: 'search pill must morph-expand smoothly from the right orb anchor');
+    expect(midFieldRect.left, greaterThan(settledFieldRect.left),
+        reason: 'search page must slide in horizontally from the right like all subpages');
+    expect(midFieldRect.width, closeTo(settledFieldRect.width, 0.5),
+        reason: 'search pill keeps full width without distortion during Cupertino push');
+    expect(find.byType(IosBackButton), findsOneWidget,
+        reason: 'search top bar provides the standard app-wide IosBackButton');
     expect(find.byType(IosFloatingSearchDock), findsOneWidget);
     expect(tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy,
         closeTo(closedCapsuleY + 10.0, 0.5),
@@ -113,7 +121,7 @@ void main() {
         reason: 'capsule and search field align with the exact 8dp gap');
   });
 
-  testWidgets('close: layers stay mounted mid-exit, capsule glides back, then unmount',
+  testWidgets('close: top-left IosBackButton slides page out to right and restores dock',
       (tester) async {
     await pumpShell(tester);
     final closedCapsuleY = tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
@@ -122,14 +130,18 @@ void main() {
     await settle(tester);
 
     final openCapsuleY = tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
+    final openFieldLeft = tester.getRect(find.byType(IosSearchField)).left;
     expect(openCapsuleY, closeTo(closedCapsuleY + 10.0, 0.5));
 
-    await tester.tap(find.byKey(const ValueKey('search-close-btn')));
+    await tester.tap(find.byType(IosBackButton));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 80));
+    await tester.pump(const Duration(milliseconds: 90));
 
     expect(find.byType(MusicSearchView), findsOneWidget,
         reason: 'search page must remain mounted mid-exit');
+    expect(tester.getRect(find.byType(IosSearchField)).left,
+        greaterThan(openFieldLeft),
+        reason: 'closing search must slide out to the right like all subpages');
     expect(find.byType(MiniPlayerCapsule), findsOneWidget);
     final midY = tester.getTopLeft(find.byType(MiniPlayerCapsule)).dy;
     expect(midY, lessThan(openCapsuleY),
