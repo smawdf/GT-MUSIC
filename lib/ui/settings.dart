@@ -49,6 +49,7 @@ import 'data_page.dart';
 import 'eq_page.dart';
 import 'lx_scripts_page.dart';
 import 'lyric_rows.dart';
+import 'player_log_sheet.dart';
 import 'sleep_sheet.dart';
 import 'smart_failover_sheet.dart';
 import 'source_priority_page.dart';
@@ -1524,6 +1525,21 @@ class SettingsViewState extends State<SettingsView> {
         subtitle: '查看 GitHub 历史版本记录',
         value: '',
         onTap: _openChangelog,
+      ),
+      // 播放日志：跟在更新日志后面，作为「信息与支持」里随时能打开的排障现场。
+      // 倒序、分类筛选、技术原文与复制/清空都在独立弹层里完成。
+      actionTile(
+        icon: AppIcons.receipts,
+        title: '播放日志',
+        subtitle: '查看播放事件、换源与技术原文，便于排障',
+        value: widget.state.eventLog.isEmpty
+            ? '暂无记录'
+            : '共 ${widget.state.eventLog.length} 条',
+        onTap: () async {
+          HapticFeedback.selectionClick();
+          await showPlayerLogSheet(context, state: widget.state);
+          if (mounted) setState(() {});
+        },
       ),
     ]);
 

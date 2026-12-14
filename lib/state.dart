@@ -12,6 +12,7 @@ import 'fav_store.dart';
 import 'lx_script.dart';
 import 'lx_script_store.dart';
 import 'models.dart';
+import 'music_platform.dart';
 import 'music_quality.dart';
 import 'preload.dart';
 import 'queue.dart';
@@ -248,6 +249,15 @@ class AppState extends ChangeNotifier {
     // 对齐 —— 那是提示片阈值，低于它的数字不进库。
     if (override.seconds >= 120) {
       unawaited(recordEpisodeDuration(rid, override.seconds));
+    }
+    // 单曲换源后历史里的播放标识也要跟着走，否则重启恢复又拿回旧 rid；
+    // 多集听书的分集换源走 _ridOverrides，不写进整本历史的 playRid。
+    if (book.total == 1) {
+      final hIndex = history.indexWhere((h) => h.id == bookId);
+      if (hIndex >= 0) {
+        history[hIndex] = history[hIndex].copyWith(playRid: rid);
+        unawaited(saveHistory());
+      }
     }
     notifyListeners();
     unawaited(_saveRidOverrides());
@@ -1640,6 +1650,17 @@ class AppState extends ChangeNotifier {
     // 「一首歌 = 单集专辑」的本地 id（wy:1901371647 → w1901371647）：漏了这一支就会
     // 回落成回声，点历史必然报「源站没有可取的回目」。
     final sourceId = RemoteBook.sourceOfLocalId(bookId) ?? RemoteBook.echo;
+    // 单曲的历史要带上播放标识：QQ/酷狗/咪咕的 rid 拼不回来，丢它就变成了
+    // 「没有可用音源」。取当前回对应的那一集（单曲就是 episodes.first）。
+    final sourcePlatform = MusicPlatform.tryOf(sourceId);
+    // RemoteBook 的 sourceId 是 'wy/qq/kg/mg'，MusicPlatform.id 也一致；
+    // 老数据里可能落的是显示名 'netease/migu'，两者都认。
+    final isMusicSource = sourcePlatform != null ||
+        sourceId == RemoteBook.netease ||
+        sourceId == RemoteBook.migu;
+    final playRid = (b.total == 1 || isMusicSource) && b.episodes.isNotEmpty
+        ? b.episodes[(epIndex - 1).clamp(0, b.episodes.length - 1)].rid
+        : '';
     final entry = HistoryEntry(
       id: bookId,
       sourceId: sourceId,
@@ -1650,6 +1671,7 @@ class AppState extends ChangeNotifier {
       total: b.total,
       ep: epIndex,
       atMillis: DateTime.now().millisecondsSinceEpoch,
+      playRid: playRid,
     );
     history.removeWhere((h) => h.id == bookId);
     history.insert(0, entry);

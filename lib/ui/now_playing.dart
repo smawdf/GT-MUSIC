@@ -26,6 +26,7 @@ import '../core/skin_controller.dart';
 import '../core/theme_preset.dart';
 import '../local_music.dart';
 import '../models.dart';
+import '../remote_catalog.dart';
 import '../music_feed.dart';
 import '../music_lyrics.dart';
 import '../music_platform.dart';
@@ -2046,16 +2047,72 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     );
   }
 
+  /// 认当前曲目是不是音乐：先认 rid，老历史 rid 为空时再按本地书 id 的源前缀
+  /// 兜底（QQ/酷狗/网易云/咪咕单曲都在库里，只是播放标识丢了）。
+  MusicPlatform? _resolvedMusicPlatform() {
+    final byRid = MusicPlatform.fromRid(_ep?.rid ?? '');
+    if (byRid != null) return byRid;
+    final sourceId = RemoteBook.sourceOfLocalId(_s.bookId);
+    return switch (sourceId) {
+      RemoteBook.netease || 'netease' => MusicPlatform.netease,
+      RemoteBook.qq || 'qq' => MusicPlatform.qq,
+      RemoteBook.kugou || 'kugou' => MusicPlatform.kugou,
+      RemoteBook.kuwoMusic || 'kuwo' => MusicPlatform.kuwo,
+      RemoteBook.migu || 'migu' => MusicPlatform.migu,
+      _ => null,
+    };
+  }
+
+  /// 咪咕这类没有档位的音乐：只摆换源半边，seed 保留「歌名 + 歌手」。
+  /// 绝不能回落成听书的 onOpenFailover。
+  Future<void> _openMusicSourceMenu() async {
+    final snapBookId = _s.bookId;
+    final snapEpIndex = _s.epIndex;
+    final snapRid = _ep?.rid ?? '';
+    final artist = _artist.trim();
+    final seed = artist.isEmpty
+        ? _title.trim()
+        : '${_title.trim()} $artist';
+    HapticFeedback.selectionClick();
+    final pick = await showTuneSheet(
+      context: context,
+      seed: seed,
+      currentRid: snapRid,
+      wanted: MusicQuality.k320, // 不展示音质，仅占位
+      showQuality: false,
+      dark: MeiloSkin.sheetDark(context),
+      state: _s,
+    );
+    if (!mounted || pick == null) return;
+    if (pick is TuneSourcePick) {
+      if (!_matchesTrackSnapshot(snapBookId, snapEpIndex, snapRid)) {
+        showToast('当前曲目已切换，已取消换源');
+        return;
+      }
+      await _switchToSource(
+        pick.song,
+        expectedBookId: snapBookId,
+        expectedEpIndex: snapEpIndex,
+        expectedRid: snapRid,
+      );
+    }
+  }
+
   /// 横幅「换源」/听书中间胶囊共用：音乐/B 站走页内菜单，听书走宿主回调。
   void _failoverFromBanner() {
     HapticFeedback.selectionClick();
     final rid = _ep?.rid ?? '';
-    final platform = MusicPlatform.fromRid(rid);
-    if (platform != null && MusicQualityPrefs.selectable.contains(platform)) {
-      unawaited(_openQualityMenu(platform));
+    final platform = _resolvedMusicPlatform();
+    if (platform != null) {
+      if (MusicQualityPrefs.selectable.contains(platform)) {
+        unawaited(_openQualityMenu(platform));
+      } else {
+        unawaited(_openMusicSourceMenu());
+      }
       return;
     }
-    if (rid.startsWith('bili:')) {
+    if (rid.startsWith('bili:') ||
+        RemoteBook.sourceOfLocalId(_s.bookId) == RemoteBook.bili) {
       unawaited(_openBiliSourceMenu());
       return;
     }
@@ -2508,11 +2565,26 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   /// 东西，所以仍旧只报源名。
   Widget _middleChip(double tracking) {
     final rid = _ep?.rid ?? '';
-    final platform = MusicPlatform.fromRid(rid);
+    final platform = _resolvedMusicPlatform();
     if (platform == null || !MusicQualityPrefs.selectable.contains(platform)) {
+      // 音乐没有档位（咪咕）或老历史丢了 rid：只能换源，绝不绑听书回调。
+      if (platform != null) {
+        return GestureDetector(
+          key: _qualityChipKey,
+          behavior: HitTestBehavior.opaque,
+          onTap: _openMusicSourceMenu,
+          child: AmSourceChip(
+            label: _sourceLabel(),
+            dark: _dark,
+            tracking: tracking,
+            trailing: true,
+          ),
+        );
+      }
       // B 站音轨没有档位，但能换到别的音乐平台：给个可点的「换源」入口，
       // 否则听 B 站遇到版权/音源问题就完全无路可走（用户反馈）。
-      if (rid.startsWith('bili:')) {
+      if (rid.startsWith('bili:') ||
+          RemoteBook.sourceOfLocalId(_s.bookId) == RemoteBook.bili) {
         return GestureDetector(
           key: _qualityChipKey,
           behavior: HitTestBehavior.opaque,

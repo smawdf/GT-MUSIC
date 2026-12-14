@@ -363,6 +363,10 @@ class HistoryEntry {
   final int ep;
   final int atMillis;
 
+  /// 单曲（一首歌 = 一条音轨）的播放标识；与 RemoteBook/FavMeta 的 'play' 同源。
+  /// 默认空串：老历史没有这个键时读成 ''，toJson 也不写它，旧精确断言不受影响。
+  final String playRid;
+
   const HistoryEntry({
     required this.id,
     required this.sourceId,
@@ -373,9 +377,10 @@ class HistoryEntry {
     required this.total,
     required this.ep,
     required this.atMillis,
+    this.playRid = '',
   });
 
-  HistoryEntry copyWith({int? ep, int? atMillis}) => HistoryEntry(
+  HistoryEntry copyWith({int? ep, int? atMillis, String? playRid}) => HistoryEntry(
     id: id,
     sourceId: sourceId,
     remoteId: remoteId,
@@ -385,6 +390,7 @@ class HistoryEntry {
     total: total,
     ep: ep ?? this.ep,
     atMillis: atMillis ?? this.atMillis,
+    playRid: playRid ?? this.playRid,
   );
 
   Map<String, dynamic> toJson() => {
@@ -397,6 +403,8 @@ class HistoryEntry {
     'total': total,
     'ep': ep,
     'at': atMillis,
+    // 只有真的存了播放标识才落键：老版本逐键比对历史的用例必须原样通过。
+    if (playRid.isNotEmpty) 'play': playRid,
   };
 
   static HistoryEntry? fromJson(Object? raw) {
@@ -414,6 +422,7 @@ class HistoryEntry {
       total: (raw['total'] as num?)?.toInt() ?? 0,
       ep: (raw['ep'] as num?)?.toInt() ?? 1,
       atMillis: (raw['at'] as num?)?.toInt() ?? 0,
+      playRid: raw['play'] as String? ?? '',
     );
   }
 }
