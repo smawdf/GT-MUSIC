@@ -643,7 +643,7 @@ class QqFetcher implements LyricFetcher {
     this.timeout = const Duration(seconds: 6),
   }) : _searchBase =
            searchBase ??
-           Uri.parse('https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp'),
+           Uri.parse('https://shc.y.qq.com/soso/fcgi-bin/search_for_qq_cp'),
        _client = client ?? HttpClient();
 
   final Uri _searchBase;

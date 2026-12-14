@@ -96,6 +96,71 @@ void main() {
     });
   });
 
+  group('QQ 搜索解析：new_json 嵌套格式', () {
+    const body =
+        '{"code":0,"req":{"code":0,"data":{"body":{"song":{"list":['
+        '{"mid":"003hires","name":"发如雪","id":1001,"interval":299,'
+        '"album":{"mid":"004Z8Ihr0JIu5s","name":"十一月的萧邦"},'
+        '"singer":[{"mid":"003SINGER","name":"周杰伦"}],'
+        '"file":{"size_hires":90000000,"size_flac":36000000,'
+        '"size_320mp3":11000000,"size_128mp3":4000000}},'
+        '{"mid":"003flac","name":"夜曲","id":1002,"interval":226,'
+        '"album":{"mid":"004FLAC","name":"我很忙"},'
+        '"singer":[{"name":"周杰伦"}],'
+        '"file":{"size_flac":35000000,"size_320mp3":10000000,'
+        '"size_128mp3":3800000}},'
+        '{"mid":"003320","name":"晴天","id":1003,"interval":269,'
+        '"album":{"mid":"004320","name":"叶惠美"},'
+        '"singer":[{"name":"周杰伦"}],'
+        '"file":{"size_320mp3":9000000,"size_128mp3":3000000}},'
+        '{"mid":"003128","name":"稻香","id":1004,"interval":223,'
+        '"album":{"mid":"004128","name":"魔杰座"},'
+        '"singer":[{"name":"周杰伦"}],'
+        '"file":{"size_128mp3":2800000}}'
+        ']}}}}}';
+
+    test('req.data.body.song.list + 嵌套 album/file 全部认得', () {
+      final hits = parseQqSongHits(body);
+      expect(hits, hasLength(4));
+      final first = hits.first.song;
+      expect(first.name, '发如雪');
+      expect(first.artist, '周杰伦');
+      expect(first.album, '十一月的萧邦');
+      expect(first.seconds, 299);
+      expect(first.id, 1001);
+      expect(
+        first.cover,
+        'https://y.gtimg.cn/music/photo_new/T002R300x300M000004Z8Ihr0JIu5s.jpg',
+      );
+      expect(
+        first.rid,
+        qqRid('003hires', name: '发如雪', artist: '周杰伦', seconds: 299),
+      );
+      expect(hits.map((h) => h.quality), <String>['Hi-Res', '无损', '320K', '128K']);
+    });
+  });
+
+  group('QQ 歌单解析：client_music_search_songlist', () {
+    test('data.list[] 与字符串/数字 dissid 都能解析', () {
+      const body = '''
+      {"code":0,"data":{"list":[
+        {"dissid":"7039749142","dissname":"夜跑","creator":{"name":"小张"},
+         "imgurl":"http://qpic.y.qq.com/a.jpg","song_count":90,"listennum":12345},
+        {"dissid":42,"dissname":"通勤","creator":{"name":"小李"},
+         "imgurl":"http://qpic.y.qq.com/b.jpg","song_count":30}
+      ]}}
+      ''';
+      final rows = parseQqPlaylists(body);
+      expect(rows, hasLength(2));
+      expect(rows.first.id, '7039749142');
+      expect(rows.first.title, '夜跑');
+      expect(rows.first.subtitle, '小张');
+      expect(rows.first.cover, 'https://qpic.y.qq.com/a.jpg');
+      expect(rows.first.meta, '90 首');
+      expect(rows.last.id, '42');
+    });
+  });
+
   group('酷狗搜索解析', () {
     test('rid 只存 kg:<128k hash>，albumId 单独带出', () {
       final songs = parseKugouSongSearch(_kugouBody);
@@ -157,7 +222,7 @@ void main() {
       expect(q['w'], '透明 G.E.M.邓紫棋');
       expect(q['n'], '3');
       expect(q['format'], 'json');
-      expect(seen.single.host, 'c.y.qq.com');
+      expect(seen.single.host, 'shc.y.qq.com');
     });
 
     test('酷狗走 mobilecdn 口子，pagesize 跟 limit', () async {
@@ -292,7 +357,7 @@ void main() {
         getter: (uri, _) async {
           seen.add(uri.host);
           return switch (uri.host) {
-            'c.y.qq.com' => _qqRichBody,
+            'shc.y.qq.com' => _qqRichBody,
             'mobilecdn.kugou.com' => _kugouRichBody,
             _ => throw const SocketException('no netease'),
           };
@@ -311,7 +376,7 @@ void main() {
         hits.take(3).every((h) => h.song.source == MusicPlatform.qq),
         isTrue,
       );
-      expect(seen, <String>['c.y.qq.com', 'mobilecdn.kugou.com']);
+      expect(seen, <String>['shc.y.qq.com', 'mobilecdn.kugou.com']);
     });
 
     test('一家挂住只退成空表，另一家照常返回', () async {
@@ -836,6 +901,37 @@ void main() {
       expect(bodies.single, contains('"search_type":3'));
     });
 
+    test('musicu 回 req.code 2001 空列表时退到 shc 歌单兜底口', () async {
+      final seen = <Uri>[];
+      final search = MusicSongSearch(
+        poster: (uri, _, body) async {
+          seen.add(uri);
+          return '{"code":0,"req":{"code":2001}}';
+        },
+        getter: (uri, _) async {
+          seen.add(uri);
+          return '{"code":0,"data":{"list":['
+              '{"dissid":"888","dissname":"夜跑","creator":{"name":"小张"},'
+              '"imgurl":"http://qpic.y.qq.com/fallback.jpg","song_count":66}]}}';
+        },
+      );
+      addTearDown(search.dispose);
+      final rows = await search.rows(
+        MusicSearchKind.playlist,
+        '夜跑',
+        sources: const <MusicSearchSource>[MusicSearchSource.qq],
+      );
+      expect(seen, hasLength(2));
+      expect(seen.first.host, 'u.y.qq.com');
+      expect(seen.last.host, 'shc.y.qq.com');
+      expect(seen.last.path, '/soso/fcgi-bin/client_music_search_songlist');
+      expect(seen.last.queryParameters['remoteplace'], 'txt.yqq.playlist');
+      expect(seen.last.queryParameters['query'], '夜跑');
+      expect(seen.last.queryParameters['num_per_page'], '15');
+      expect(rows.single.title, '夜跑');
+      expect(rows.single.id, '888');
+    });
+
     test('QQ 专辑：smartbox 不够时用歌手专辑列表补齐并去重', () async {
       final search = MusicSongSearch(
         getter: (uri, _) async =>
@@ -891,7 +987,7 @@ void main() {
       expect(rows.last.source, MusicSearchSource.kuwo);
       // 酷我的歌不带封面，解析完会再向 artistpicserver 按 rid 补一次。
       expect(hosts, <String>[
-        'c.y.qq.com',
+        'shc.y.qq.com',
         'search.kuwo.cn',
         'artistpicserver.kuwo.cn',
       ]);
@@ -924,7 +1020,7 @@ void main() {
     test('一家挂了只退空这一家', () async {
       final search = MusicSongSearch(
         getter: (uri, _) async {
-          if (uri.host == 'c.y.qq.com') throw const SocketException('boom');
+          if (uri.host == 'shc.y.qq.com') throw const SocketException('boom');
           return _kugouBody;
         },
       );

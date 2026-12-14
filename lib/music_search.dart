@@ -19,7 +19,8 @@ import 'music_search_rows.dart';
 //
 // 四个平台的现状（2026-11-02 / 11-04 实测，全部匿名可用）：
 // - 网易云：`/api/search/get/web`（NeteaseClient.search 已有，这里只做映射）；
-// - QQ：`c.y.qq.com/soso/fcgi-bin/search_for_qq_cp`，返回 `data.song.list[]`，
+// - QQ：`shc.y.qq.com/soso/fcgi-bin/client_search_cp`，返回 `data.song.list[]`
+//   （musicu 嵌套时为 `req.data.body.song.list[]`），
 //   每条带 `songmid` / `songname` / `singer[].name` / `albumname` / `interval`；
 //   播放走官方 vkey 直连（lib/music_qq_direct.dart），rid 用 [qqRid] 打包
 //   mid + 歌名 + 歌手（歌名歌手是 LX tx 脚本要的，直连只用 mid）；
@@ -395,8 +396,20 @@ class MusicSongSearch {
           limit: limit,
         );
       case MusicSearchKind.playlist:
+        List<MusicSearchRow> rows;
+        try {
+          rows = parseQqPlaylists(
+            await _postJson(_qqMusicu, _qqPlaylistBody(keyword, limit)),
+            limit: limit,
+          );
+        } catch (_) {
+          rows = const <MusicSearchRow>[];
+        }
+        if (rows.isNotEmpty) return rows;
+        // 单测只塞了 poster 时别去打真实网络；有 getter（或线上）才走兜底口。
+        if (poster != null && getter == null) return rows;
         return parseQqPlaylists(
-          await _postJson(_qqMusicu, _qqPlaylistBody(keyword, limit)),
+          await _getText(_qqPlaylistFallbackUri(keyword, limit)),
           limit: limit,
         );
     }
@@ -590,6 +603,19 @@ class MusicSongSearch {
         },
       });
 
+  /// QQ 歌单的 soso 兜底口：musicu 回 `req.code:2001`（空）时改问这里。
+  static Uri _qqPlaylistFallbackUri(String keyword, int limit) =>
+      Uri.parse('https://shc.y.qq.com/soso/fcgi-bin/client_music_search_songlist')
+          .replace(
+            queryParameters: <String, String>{
+              'remoteplace': 'txt.yqq.playlist',
+              'page_no': '0',
+              'num_per_page': '$limit',
+              'query': keyword,
+              'format': 'json',
+            },
+          );
+
   /// QQ 歌手专辑列表：按 singerMid 分页取这位歌手的专辑。
   ///
   /// 这是「QQ 专辑只有 2 条」的补全口 —— 关键词检索在 QQ 没有匿名入口，但
@@ -711,12 +737,13 @@ class MusicSongSearch {
   }
 
   static Uri _qqSearchUri(String keyword, int limit, [int offset = 0]) =>
-      Uri.parse('https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp').replace(
+      Uri.parse('https://shc.y.qq.com/soso/fcgi-bin/client_search_cp').replace(
         queryParameters: <String, String>{
           'w': keyword,
           'n': '$limit',
           // QQ soso 的 p 是 1 基页码；按 offset 换算。
           'p': '${offset ~/ limit + 1}',
+          'new_json': '1',
           'format': 'json',
         },
       );
@@ -748,7 +775,10 @@ class MusicSongSearch {
         req.persistentConnection = true;
         headers.forEach(req.headers.set);
         final resp = await req.close().timeout(timeout);
-        final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+        final body = await resp
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .join()
+            .timeout(timeout);
         if (resp.statusCode != HttpStatus.ok) {
           throw HttpException('搜歌 HTTP ${resp.statusCode}', uri: uri);
         }
@@ -874,7 +904,10 @@ class MusicSongSearch {
         req.headers.contentType = ContentType.json;
         req.write(body);
         final resp = await req.close().timeout(timeout);
-        final text = await resp.transform(utf8.decoder).join().timeout(timeout);
+        final text = await resp
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .join()
+            .timeout(timeout);
         if (resp.statusCode != HttpStatus.ok) {
           throw HttpException('QQ POST HTTP ${resp.statusCode}', uri: uri);
         }
@@ -931,7 +964,7 @@ List<MusicSong> parseNeteaseSongs(
   return out;
 }
 
-/// 解析 QQ 的 `search_for_qq_cp`：`data.song.list[]`。
+/// 解析 QQ 的 `client_search_cp`：`data.song.list[]`。
 List<MusicSong> parseQqSongSearch(
   String body, {
   int limit = kSongSearchLimit,
@@ -943,7 +976,13 @@ List<MusicSongHit> parseQqSongHits(
   int limit = kMusicSearchLimit,
 }) {
   final root = _mapOrNull(jsonDecode(body));
-  final song = _mapOrNull(_mapOrNull(root?['data'])?['song']);
+  // 老口子回 data.song.list；musicu / client_search_cp 的 new_json 套在
+  // req.data.body 下，两处都得认。
+  final song = _mapOrNull(_mapOrNull(root?['data'])?['song']) ??
+      _mapOrNull(
+        _mapOrNull(_mapOrNull(_mapOrNull(root?['req'])?['data'])?['body'])?[
+          'song'],
+      );
   final list = song?['list'];
   if (list is! List) return const <MusicSongHit>[];
   final out = <MusicSongHit>[];
@@ -951,22 +990,37 @@ List<MusicSongHit> parseQqSongHits(
     if (out.length >= limit) break;
     final m = _mapOrNull(item);
     if (m == null) continue;
-    final mid = _strOf(m['songmid']);
-    final name = _strOf(m['songname']);
+    final albumMap = _mapOrNull(m['album']);
+    final mid = _strOf(m['songmid']).isNotEmpty
+        ? _strOf(m['songmid'])
+        : _strOf(m['mid']);
+    final name = _strOf(m['songname']).isNotEmpty
+        ? _strOf(m['songname'])
+        : _strOf(m['name']);
     if (mid.isEmpty || name.isEmpty) continue;
     final artist = _joinSingers(m['singer']);
     final seconds = _intOf(m['interval']);
     out.add(
       MusicSongHit(
         song: MusicSong(
-          id: _intOf(m['songid']),
+          id: _intOf(m['songid']) > 0 ? _intOf(m['songid']) : _intOf(m['id']),
           name: name,
           artist: artist,
-          album: _strOf(m['albumname']),
+          album: _strOf(m['albumname']).isNotEmpty
+              ? _strOf(m['albumname'])
+              : _strOf(albumMap?['name']),
           // 封面不用再问一次：T002 前缀的专辑图是公开的固定格式，albummid
           // 就是那张图的名字（实测 2026-11-02：200 image/jpeg）。缺专辑时用歌手头像兜底。
-          cover: _qqCover(_strOf(m['albummid'])).isNotEmpty
-              ? _qqCover(_strOf(m['albummid']))
+          cover: _qqCover(
+            _strOf(m['albummid']).isNotEmpty
+                ? _strOf(m['albummid'])
+                : _strOf(albumMap?['mid']),
+          ).isNotEmpty
+              ? _qqCover(
+                    _strOf(m['albummid']).isNotEmpty
+                        ? _strOf(m['albummid'])
+                        : _strOf(albumMap?['mid']),
+                  )
               : (() {
                   final rawSingers = m['singer'];
                   if (rawSingers is List && rawSingers.isNotEmpty) {
@@ -1090,9 +1144,22 @@ String _qqQuality(Map<String, Object?> m) {
     return 'Hi-Res';
   }
 
-  if (_intOf(m['sizeflac']) > 0 || _intOf(m['sizeape']) > 0) return '无损';
-  if (_intOf(m['size320']) > 0) return '320K';
-  if (_intOf(m['size128']) > 0) return '128K';
+  if (_intOf(m['sizeflac']) > 0 ||
+      _intOf(m['sizeape']) > 0 ||
+      _intOf(file?['size_flac']) > 0 ||
+      _intOf(file?['size_ape']) > 0) {
+    return '无损';
+  }
+  if (_intOf(m['size320']) > 0 ||
+      _intOf(file?['size_320mp3']) > 0 ||
+      _intOf(file?['size_320']) > 0) {
+    return '320K';
+  }
+  if (_intOf(m['size128']) > 0 ||
+      _intOf(file?['size_128mp3']) > 0 ||
+      _intOf(file?['size_128']) > 0) {
+    return '128K';
+  }
   return '';
 }
 
@@ -1280,7 +1347,7 @@ List<MusicSearchRow> parseQqSmartbox(
   return out;
 }
 
-/// QQ 的歌单：`req.data.body.songlist.list[]`。
+/// QQ 的歌单：`req.data.body.songlist.list[]`，兜底口是 `data.list[]`。
 ///
 /// 字段是 `dissid`（歌单 id）/ `dissname` / `imgurl`（封面）/
 /// `creator.name` / `songnum` / `listennum`。歌单 id 正好是
@@ -1290,9 +1357,9 @@ List<MusicSearchRow> parseQqPlaylists(
   int limit = kMusicSearchLimit,
 }) {
   final root = _mapOrNull(_decodeJson(body));
-  final data = _mapOrNull(_mapOrNull(root?['req'])?['data']);
-  final songlist = _mapOrNull(_mapOrNull(data?['body'])?['songlist']);
-  final list = songlist?['list'];
+  final reqData = _mapOrNull(_mapOrNull(root?['req'])?['data']);
+  final songlist = _mapOrNull(_mapOrNull(reqData?['body'])?['songlist']);
+  final list = songlist?['list'] ?? _mapOrNull(root?['data'])?['list'];
   if (list is! List) return const <MusicSearchRow>[];
   final out = <MusicSearchRow>[];
   for (final item in list) {
@@ -1301,7 +1368,7 @@ List<MusicSearchRow> parseQqPlaylists(
     if (m == null) continue;
     final name = _strOf(m['dissname']);
     // dissid 在这个口子里是字符串（"7039749142"），_intOf 只认 num。
-    final id = int.tryParse(_strOf(m['dissid'])) ?? 0;
+    final id = int.tryParse('${m['dissid'] ?? ''}') ?? _intOf(m['dissid']);
     if (name.isEmpty || id <= 0) continue;
     final author = _strOf(_mapOrNull(m['creator'])?['name']);
     final cover = _secure(_strOf(m['imgurl']));
