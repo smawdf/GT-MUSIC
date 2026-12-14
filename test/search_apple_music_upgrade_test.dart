@@ -17,6 +17,7 @@ import 'package:gt_listen/ui/ios/kit.dart';
 import 'package:gt_listen/ui/ios/search_field.dart';
 import 'package:gt_listen/ui/ios/swipe_track_row.dart';
 import 'package:gt_listen/models.dart' show CoverPalette;
+import 'package:gt_listen/music_platform.dart' show MusicPlatform;
 import 'package:gt_listen/ui/music_search_view.dart';
 import 'package:gt_listen/ui/search.dart';
 import 'package:gt_listen/ui/toast.dart';
@@ -63,6 +64,46 @@ void main() {
         pickTopSearchResult(<MusicSearchRow>[row, songRow('夜曲')], '  '),
         isNull,
       );
+    });
+
+    test('pickTopSearchResult：歌手查询压住歌手名拼盘翻唱，选官方无损带封面', () {
+      final official = MusicSearchRow(
+        kind: MusicSearchKind.song,
+        source: MusicSearchSource.qq,
+        id: 'official',
+        title: '光年之外',
+        subtitle: 'G.E.M.邓紫棋',
+        cover: 'https://example.com/gem-cover.jpg',
+        quality: '无损',
+        song: MusicSong(
+          id: 1,
+          name: '光年之外',
+          artist: 'G.E.M.邓紫棋',
+          seconds: 200,
+          source: MusicPlatform.qq,
+        ),
+      );
+      final spam = songRow(
+        'G.E.M.邓紫棋 (夜空中最亮的星)',
+        artist: 'G.E.M.邓紫棋',
+      );
+      final rows = <MusicSearchRow>[
+        MusicSearchRow(
+          kind: MusicSearchKind.song,
+          source: MusicSearchSource.netease,
+          id: 'spam',
+          title: spam.title,
+          subtitle: spam.subtitle,
+          meta: spam.meta,
+          quality: '128K',
+          song: spam.song,
+        ),
+        official,
+      ];
+      final picked = pickTopSearchResult(rows, 'G.E.M.邓紫棋');
+      expect(picked?.title, '光年之外', reason: '歌手名拼盘翻唱不能压住官方无损');
+      expect(picked?.quality, '无损');
+      expect(picked?.cover, isNotEmpty);
     });
 
     test('pickTopSearchResult：多条时优先精确 / 前缀匹配，否则回第一条', () {

@@ -1169,7 +1169,9 @@ class SettingsViewState extends State<SettingsView> {
               icon: AppIcons.equalizer,
               title: '均衡器与音效',
               subtitle: '5 段均衡 · 音量平衡${widget.state.soundCheck ? '开' : '关'}',
-              value: EqPreset.fromId(widget.state.eqPreset).label,
+              value: !widget.state.eqEnabled && widget.state.soundCheck
+                  ? '均衡关'
+                  : EqPreset.fromId(widget.state.eqPreset).label,
               valueColor: widget.state.eqEnabled ? accent : null,
               onTap: () => _openDeep(_DeepPage.eq),
             ),
@@ -1931,10 +1933,10 @@ class _SettingsLayerPageState extends State<_SettingsLayerPage> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        // 目录页大标题与首页 / 发现 / 书库同一条基线（74dp 盒顶）。子页有
-        // 自己的返回顶栏，仍用窄内距；矮屏（<600dp）再压到 4dp。
+        // 目录页大标题已在 SafeArea(bottom: false) 内，20dp 留出清爽呼吸感；
+        // 子页有自己的返回顶栏，仍用窄内距；矮屏（<600dp）再压到 4dp。
         final double top = root
-            ? 74.0
+            ? 20.0
             : (constraints.maxHeight < 600 ? 4.0 : 10.0);
 
         final Widget scroll = NotificationListener<ScrollMetricsNotification>(
@@ -2113,6 +2115,13 @@ class _GroupRowState extends State<_GroupRow> {
             duration: Motion.of(context, Motion.fast),
             switchInCurve: Motion.standard,
             switchOutCurve: Motion.exit,
+            layoutBuilder: (currentChild, previousChildren) => Stack(
+              alignment: Alignment.centerLeft,
+              children: <Widget>[
+                ...previousChildren,
+                ?currentChild,
+              ],
+            ),
             transitionBuilder: (child, animation) {
               // 摘要只做 ±0.25 的轻滑 + 淡入淡出；文案原样交给 Text。
               final slide = reduced

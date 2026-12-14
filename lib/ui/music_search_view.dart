@@ -46,8 +46,10 @@ import 'toast.dart' show showToast;
 
 /// Apple Music「最佳结果」：只有全网单曲结果 ≥2 且这个词不为空时才抬一张卡。
 ///
-/// 标题与查询精确相等最优先，其次是以查询开头；都不沾边就退回第一条。返回 null
-/// 时列表不摆这张卡，避免只有 1 条结果时同一个标题出现两遍。
+/// 标题与查询精确相等最优先；前缀命中时识别「歌手名 + 空格/括号」的野生拼盘
+/// 翻唱，按质量分打压，而不是让低码率蹭歌手名排在官方录音上面。命中歌手、
+/// 母带 / Hi-Res / 无损及封面也计分；同分保持原列表顺序。返回 null 时列表不摆
+/// 这张卡，避免只有 1 条结果时同一个标题出现两遍。
 @visibleForTesting
 MusicSearchRow? pickTopSearchResult(List<MusicSearchRow> rows, String query) {
   final kw = query.trim();
@@ -58,13 +60,53 @@ MusicSearchRow? pickTopSearchResult(List<MusicSearchRow> rows, String query) {
   ];
   if (songs.length < 2) return null;
   final lower = kw.toLowerCase();
+  var best = songs.first;
+  var bestScore = double.negativeInfinity;
   for (final row in songs) {
-    if (row.title.trim().toLowerCase() == lower) return row;
+    final titleLower = row.title.trim().toLowerCase();
+    final String artistLower;
+    final rowArtist = row.song?.artist;
+    if (rowArtist != null && rowArtist.isNotEmpty) {
+      artistLower = rowArtist.toLowerCase();
+    } else {
+      artistLower = row.subtitle.split(' · ').first.trim().toLowerCase();
+    }
+    var score = 0.0;
+    if (titleLower == lower) {
+      score += 1000;
+    } else if (titleLower.startsWith(lower)) {
+      final bool artistPrefixSpam = artistLower.contains(lower) &&
+          (titleLower.startsWith('$lower ') ||
+              titleLower.startsWith('$lower(') ||
+              titleLower.startsWith('$lower（') ||
+              titleLower.startsWith('$lower-'));
+      score += artistPrefixSpam ? -200 : 500;
+    }
+    if (artistLower == lower) {
+      score += 300;
+    } else if (artistLower.contains(lower)) {
+      score += 200;
+    }
+    final quality = row.quality.toLowerCase();
+    if (quality.contains('母带') || quality.contains('全景声')) {
+      score += 60;
+    } else if (quality.contains('hi-res') || quality.contains('24bit')) {
+      score += 50;
+    } else if (quality.contains('无损')) {
+      score += 40;
+    } else if (quality.contains('320k')) {
+      score += 20;
+    } else if (quality.contains('128k')) {
+      score += 5;
+    }
+    if (row.cover.trim().isNotEmpty) score += 15;
+    // 严格大于：同分保留原列表顺序（songs.first 始终赢平局）。
+    if (score > bestScore) {
+      bestScore = score;
+      best = row;
+    }
   }
-  for (final row in songs) {
-    if (row.title.trim().toLowerCase().startsWith(lower)) return row;
-  }
-  return songs.first;
+  return best;
 }
 
 /// 输入中的联想建议：历史优先、热词补足，大小写不敏感去重。
@@ -1150,6 +1192,9 @@ class MusicSearchViewState extends State<MusicSearchView> {
                       ? const ValueKey('search-cancel-btn')
                       : const ValueKey('search-close-btn'),
                   actionSemanticLabel: _searchActive ? '取消搜索' : '关闭搜索',
+                  // 描字后胶囊内已有灰色圆形 ×；右侧键改成下箭头，表示收起
+                  // 输入而非再执行一次删除，避免两个 × 并排。
+                  actionIcon: _searchActive ? CupertinoIcons.chevron_down : null,
                   onActionTap: _onCancel,
                   onSubmitted: (value) {
                     final kw = value.trim();
@@ -1236,7 +1281,27 @@ class MusicSearchViewState extends State<MusicSearchView> {
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.center,
                           children: <Widget>[
-                            Expanded(child: _typePillStrip(dark, tracking)),
+                            Expanded(
+                              child: () {
+                                final strip = _typePillStrip(dark, tracking);
+                                final showPicker = _surface == _Surface.music &&
+                                    _keyword.isNotEmpty;
+                                if (!showPicker) return strip;
+                                return ShaderMask(
+                                  shaderCallback: (bounds) =>
+                                      const LinearGradient(
+                                    colors: <Color>[
+                                      Colors.white,
+                                      Colors.white,
+                                      Colors.transparent,
+                                    ],
+                                    stops: <double>[0.0, 0.85, 1.0],
+                                  ).createShader(bounds),
+                                  blendMode: BlendMode.dstIn,
+                                  child: strip,
+                                );
+                              }(),
+                            ),
                             if (_surface == _Surface.music &&
                                 _keyword.isNotEmpty) ...<Widget>[
                               const SizedBox(width: 8),
@@ -1276,7 +1341,11 @@ class MusicSearchViewState extends State<MusicSearchView> {
       height: 34,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+        // 右侧音源药丸出现时末段透明，给「听书」留出淡出空间。
+        padding: const EdgeInsets.only(
+          left: IosKit.rowInset,
+          right: IosKit.rowInset + 20,
+        ),
         itemCount: kinds.length + (widget.bookSurface != null ? 1 : 0),
         separatorBuilder: (context, index) => const SizedBox(width: 8),
         itemBuilder: (context, index) {
@@ -1315,6 +1384,12 @@ class MusicSearchViewState extends State<MusicSearchView> {
     required double tracking,
     required VoidCallback onTap,
   }) {
+    final brandAccent = MeiloSkin.musicBrandAccent(
+      context,
+      override: SkinScope.maybeOf(context)?.accent,
+    );
+    final selectedFill = selected ? brandAccent : MeiloSkin.segmentTrack(dark);
+    final selectedText = MeiloAccent.content(brandAccent);
     return Pressable(
       key: ValueKey(keyValue),
       onTap: onTap,
@@ -1325,18 +1400,14 @@ class MusicSearchViewState extends State<MusicSearchView> {
         alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(horizontal: 14),
         decoration: BoxDecoration(
-          color: selected
-              ? (dark ? const Color(0xFFF5F5F7) : const Color(0xFF1D1D1F))
-              : MeiloSkin.segmentTrack(dark),
+          color: selectedFill,
           borderRadius: BorderRadius.circular(17),
         ),
         child: AnimatedDefaultTextStyle(
           duration: Motion.fast,
           curve: Curves.easeOut,
           style: MeiloType.footnote(tracking).copyWith(
-            color: selected
-                ? (dark ? const Color(0xFF090A0E) : Colors.white)
-                : MeiloSkin.sub(dark),
+            color: selected ? selectedText : MeiloSkin.sub(dark),
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
             leadingDistribution: TextLeadingDistribution.even,
           ),
@@ -1849,11 +1920,9 @@ class MusicSearchViewState extends State<MusicSearchView> {
     return <Widget>[
       if (_loading || _error != null)
         SliverToBoxAdapter(child: _statusRow(dark, tracking)),
-      // 独立的「最佳结果」Hero 小节，统一 Title-3 标题。
+      // Hero 卡自带「最佳结果」小徽标；此处只留一点呼吸，避免出现两个同名标题。
       if (top != null) ...<Widget>[
-        SliverToBoxAdapter(
-          child: _sectionHeading('最佳结果', dark, tracking),
-        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 8)),
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
           sliver: SliverToBoxAdapter(
@@ -2994,7 +3063,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
     if (row.quality.isEmpty) return tail;
     return Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
         _qualityTag(row.quality, dark, tracking),
         const SizedBox(height: 2),
@@ -3036,16 +3105,13 @@ class MusicSearchViewState extends State<MusicSearchView> {
             ),
           ),
           Positioned(
-            right: 0,
-            bottom: 0,
+            right: 2,
+            bottom: 2,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 color: Color(0x99000000),
-                borderRadius: BorderRadius.only(
-                  topLeft: Radius.circular(6),
-                  bottomRight: Radius.circular(MeiloSkin.radiusRowCover),
-                ),
+                borderRadius: BorderRadius.circular(4),
               ),
               // 去掉「音乐」二字：44dp 的封面角上只放得下三四位字。
               child: Text(

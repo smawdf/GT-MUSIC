@@ -6,6 +6,7 @@ import 'package:gt_listen/core/liquid_glass.dart';
 import 'package:gt_listen/core/skin_controller.dart';
 import 'package:gt_listen/core/theme_controller.dart';
 import 'package:gt_listen/listening_stats.dart';
+import 'package:gt_listen/lx_script.dart';
 import 'package:gt_listen/models.dart';
 import 'package:gt_listen/player.dart';
 import 'package:gt_listen/state.dart';
@@ -76,6 +77,67 @@ void main() {
   }
 
   // ── ① 目录页 EQ 入口 + 旗舰均衡器页 ────────────────────────────────────
+  group('目录页状态摘要', () {
+    testWidgets('账号/音源管理摘要左对齐，EQ 关而音量平衡开时行尾写「均衡关」', (tester) async {
+      useTallSurface(tester);
+      final state = AppState();
+      state.markSoundCheck(true);
+      await tester.pumpWidget(settingsHost(state: state));
+      await tester.pumpAndSettle();
+
+      // 均衡器关 + 音量平衡开：行尾不能再说「关闭」（那是两种都关时的文案）。
+      expect(state.eqEnabled, isFalse);
+      expect(state.soundCheck, isTrue);
+      final eqEntry = find.byKey(
+        const ValueKey<String>('settings-root-eq-entry'),
+      );
+      expect(
+        find.descendant(of: eqEntry, matching: find.text('均衡关')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: eqEntry, matching: find.text('关闭')),
+        findsNothing,
+      );
+
+    });
+
+    testWidgets('状态灯后的摘要文字靠左，不浮到行中间', (tester) async {
+      useTallSurface(tester);
+      final state = AppState();
+      state.markSoundCheck(true);
+      state.lxScripts = List<LxScript>.unmodifiable(
+        List<LxScript>.generate(
+          13,
+          (i) => LxScript(
+            id: 'script-$i',
+            name: '扩展音源 $i',
+            raw: 'return {};',
+          ),
+        ),
+      );
+      await tester.pumpWidget(settingsHost(state: state));
+      await tester.pumpAndSettle();
+
+      // 目录页两行带状态灯的摘要都是 Row(LED, 6dp, Expanded(subtitle))；
+      // AnimatedSwitcher 的 centerLeft 布局保证摘要贴左而不是浮到行中间。
+      const summary = '13/13 个扩展音源已启用';
+      final caption = find.text(summary);
+      expect(caption, findsOneWidget);
+      final row = find.ancestor(
+        of: caption,
+        matching: find.byType(IosListRow),
+      );
+      final subtitleRect = tester.getRect(caption);
+      final rowRect = tester.getRect(row);
+      expect(
+        subtitleRect.left - rowRect.left,
+        lessThan(rowRect.width / 2),
+        reason: '摘要必须贴近左侧状态灯，不能浮在行中间',
+      );
+    });
+  });
+
   group('均衡器', () {
     testWidgets('目录页「听歌与播放」段直接有均衡器入口，点开就是 EqPage 与实时曲线', (tester) async {
       useTallSurface(tester);

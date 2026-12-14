@@ -77,11 +77,19 @@ void main() {
     expect(csv.physics, isA<BouncingScrollPhysics>());
     expect(find.text('设置'), findsOneWidget);
 
-    final titleFinder = find.byKey(const Key('settings-large-title'));
+    final titleFinder = find.byKey(
+      const Key('settings-large-title'),
+      skipOffstage: false,
+    );
     expect(titleFinder, findsOneWidget);
 
     Opacity opacityOfTitle() => tester.widget<Opacity>(
-      find.ancestor(of: titleFinder, matching: find.byType(Opacity)).first,
+      find
+          .ancestor(
+            of: titleFinder,
+            matching: find.byType(Opacity, skipOffstage: false),
+          )
+          .first,
     );
     expect(opacityOfTitle().opacity, closeTo(1.0, 0.01));
 
