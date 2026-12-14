@@ -715,11 +715,7 @@ class SettingsViewState extends State<SettingsView> {
       _updateCheck = check;
     });
     if (failure != null) {
-      final reason = switch (failure) {
-        AppUpdateException e => e.message,
-        TimeoutException _ => '请求超时',
-        _ => '网络不可用',
-      };
+      final reason = AppUpdateService.describeError(failure);
       showToast('检查更新失败：$reason，请稍后重试');
       return;
     }

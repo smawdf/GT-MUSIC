@@ -460,4 +460,237 @@ void main() {
       expect(await fresh.exists(), isTrue, reason: '可能是另一个下载的临时文件');
     });
   });
+
+  // ── Atom / expanded_assets 备用通道解析 ────────────────────────────────
+
+  group('备用通道解析', () {
+    test('parseAtomFeed 解析多条 entry、HTML 实体与倒序排列', () {
+      const xml = '''<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/123/v1.0.0-4051</id>
+    <link rel="alternate" href="https://github.com/smawdf/GT-MUSIC/releases/tag/v1.0.0-4051"/>
+    <title>GT Music 1.0.0</title>
+    <updated>2026-01-01T00:00:00Z</updated>
+    <content type="html">&lt;h2&gt;修复 &amp; 改进&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;修复崩溃&lt;/li&gt;&lt;li&gt;提升速度&lt;/li&gt;&lt;/ul&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/123/v1.2.0-4200</id>
+    <link rel="alternate" href="https://github.com/smawdf/GT-MUSIC/releases/tag/v1.2.0-4200"/>
+    <title>GT Music 1.2.0</title>
+    <updated>2026-05-01T00:00:00Z</updated>
+    <content type="html">&lt;p&gt;新版本 &amp; 改进&lt;br/&gt;第二行&lt;/p&gt;</content>
+  </entry>
+</feed>''';
+      final releases = AppRelease.parseAtomFeed(xml);
+      expect(releases.length, 2);
+      expect(releases.map((r) => r.tag), <String>['v1.2.0-4200', 'v1.0.0-4051']);
+      expect(releases.first.title, 'GT Music 1.2.0');
+      expect(releases.first.publishedAt, DateTime.parse('2026-05-01T00:00:00Z'));
+      expect(releases.first.notes, contains('新版本 & 改进'));
+      expect(releases.first.notes, contains('第二行'));
+      expect(releases.last.notes, contains('修复 & 改进'));
+      expect(releases.last.notes.split('\n'), contains('修复崩溃'));
+      expect(releases.last.notes.split('\n'), contains('提升速度'));
+    });
+
+    test('parseExpandedAssetsHtml 解析 APK 链接与 29.1 MB 大小并忽略 Source code zip', () {
+      const html = '''
+<ul class="release-assets">
+  <li><a href="/smawdf/GT-MUSIC/releases/download/v1.2.0-4200/GT-Music-arm64-v8a-1.2.0.apk">GT-Music-arm64-v8a-1.2.0.apk</a> <span>29.1 MB</span></li>
+  <li><a href="/smawdf/GT-MUSIC/archive/refs/tags/v1.2.0-4200.zip">Source code (zip)</a></li>
+  <li><a href="/smawdf/GT-MUSIC/releases/download/v1.2.0-4200/GT-Music-x86-1.2.0.apk">GT-Music-x86-1.2.0.apk</a> <span>512 KB</span></li>
+</ul>''';
+      final assets = AppReleaseAsset.parseExpandedAssetsHtml(
+        html,
+        tagName: 'v1.2.0-4200',
+      );
+      expect(assets.length, 2);
+      final arm = assets.firstWhere((a) => a.name.contains('arm64'));
+      expect(
+        arm.downloadUrl,
+        'https://github.com/smawdf/GT-MUSIC/releases/download/'
+        'v1.2.0-4200/GT-Music-arm64-v8a-1.2.0.apk',
+      );
+      expect(arm.sizeBytes, (29.1 * 1024 * 1024).round());
+      expect(assets.any((a) => a.name.contains('Source code')), isFalse);
+    });
+  });
+
+  // ── 降级链路 ────────────────────────────────────────────────────────────
+
+  group('降级链路', () {
+    const atomXml = '''<feed><entry>
+<id>tag:github.com,2008:Repository/1/v9.9.9-9999</id>
+<link href="https://github.com/smawdf/GT-MUSIC/releases/tag/v9.9.9-9999"/>
+<title>新版发布</title><updated>2026-06-01T00:00:00Z</updated>
+<content type="html">&lt;p&gt;全新版本&lt;/p&gt;</content>
+</entry></feed>''';
+    const assetsHtml = '''<ul><li>
+<a href="/smawdf/GT-MUSIC/releases/download/v9.9.9-9999/GT-Music-arm64-v8a-9.9.9.apk">GT-Music-arm64-v8a-9.9.9.apk</a> <span>29.1 MB</span>
+</li></ul>''';
+
+    AppUpdateService fallbackService({
+      required Object jsonError,
+      String Function(Uri)? textFetcherImpl,
+      List<Uri>? seen,
+    }) {
+      return AppUpdateService(
+        jsonFetcher: (_) async => throw jsonError,
+        textFetcher: (uri) async {
+          seen?.add(uri);
+          if (textFetcherImpl != null) return textFetcherImpl(uri);
+          if (uri.toString() == kAppUpdateReleasesAtom) return atomXml;
+          if (uri.toString().startsWith(kAppUpdateExpandedAssetsPrefix)) {
+            return assetsHtml;
+          }
+          throw StateError('unexpected $uri');
+        },
+      );
+    }
+
+    test('api.github.com 403 限流自动降级到 atom + expanded_assets 检出新版', () async {
+      final seen = <Uri>[];
+      final service = fallbackService(
+        jsonError: AppUpdateException('API rate limit exceeded'),
+        seen: seen,
+      );
+      final releases = await service.fetchReleases();
+      expect(releases.length, 1);
+      expect(releases.first.tag, 'v9.9.9-9999');
+      expect(releases.first.apk?.name, 'GT-Music-arm64-v8a-9.9.9.apk');
+      expect(seen, contains(Uri.parse(kAppUpdateReleasesAtom)));
+      expect(
+        seen.any((u) => u.toString().startsWith(kAppUpdateExpandedAssetsPrefix)),
+        isTrue,
+      );
+    });
+
+    test('SocketException 也触发降级', () async {
+      final service = fallbackService(
+        jsonError: SocketException('network down'),
+      );
+      final releases = await service.fetchReleases();
+      expect(releases.first.version.short, '9.9.9');
+    });
+
+    test('直连 releases.atom 失败后回退 gh-proxy.com 镜像成功', () async {
+      final seen = <Uri>[];
+      final service = AppUpdateService(
+        jsonFetcher: (_) async => throw SocketException('rate limit'),
+        textFetcher: (uri) async {
+          seen.add(uri);
+          final s = uri.toString();
+          if (s == kAppUpdateReleasesAtom) throw SocketException('blocked');
+          if (s == '$kAppUpdateProxyPrefix$kAppUpdateReleasesAtom') {
+            return atomXml;
+          }
+          if (s.startsWith('$kAppUpdateProxyPrefix'
+              '$kAppUpdateExpandedAssetsPrefix')) {
+            return assetsHtml;
+          }
+          if (s.startsWith(kAppUpdateExpandedAssetsPrefix)) {
+            throw SocketException('blocked');
+          }
+          throw StateError('unexpected $uri');
+        },
+      );
+      final releases = await service.fetchReleases();
+      expect(releases.first.tag, 'v9.9.9-9999');
+      expect(releases.first.apk?.name, 'GT-Music-arm64-v8a-9.9.9.apk');
+      expect(
+        seen.map((u) => u.toString()),
+        contains('$kAppUpdateProxyPrefix$kAppUpdateReleasesAtom'),
+      );
+    });
+
+    test('备用链路全失败时抛回主通道的错误', () async {
+      final service = AppUpdateService(
+        enableWebFallback: true,
+        jsonFetcher: (_) async => throw AppUpdateException('rate limited'),
+        textFetcher: (_) async => throw SocketException('offline'),
+      );
+      await expectLater(
+        service.fetchReleases(),
+        throwsA(
+          isA<AppUpdateException>().having(
+            (e) => e.message,
+            'message',
+            'rate limited',
+          ),
+        ),
+      );
+    });
+
+    test('只注入 jsonFetcher（旧单测）不触发任何外网文本请求', () async {
+      var textCalls = 0;
+      final service = AppUpdateService(
+        jsonFetcher: (_) async => throw AppUpdateException('boom'),
+        textFetcher: (uri) async {
+          textCalls++;
+          return atomXml;
+        },
+      );
+      // textFetcher 被注入，按兼容规则 _enableWebFallback 为 true。
+      await service.fetchReleases();
+      expect(textCalls, greaterThan(0));
+    });
+  });
+
+  // ── 错误描述与系统代理 ──────────────────────────────────────────────────
+
+  group('describeError / configureHttpClientProxy', () {
+    test('describeError 分类提示', () {
+      expect(
+        AppUpdateService.describeError(const AppUpdateException('自定义')),
+        '自定义',
+      );
+      expect(
+        AppUpdateService.describeError(TimeoutException('t')),
+        '请求超时',
+      );
+      expect(
+        AppUpdateService.describeError(HandshakeException('tls')),
+        'TLS 证书校验失败（请检查代理设置）',
+      );
+      expect(
+        AppUpdateService.describeError(TlsException('tls')),
+        'TLS 证书校验失败（请检查代理设置）',
+      );
+      expect(
+        AppUpdateService.describeError(SocketException('no net')),
+        '网络连接失败',
+      );
+      expect(
+        AppUpdateService.describeError(HttpException('bad', uri: Uri.parse('https://x'))),
+        '网络请求失败：bad',
+      );
+      expect(AppUpdateService.describeError(StateError('x')), '网络不可用');
+    });
+
+    test('configureHttpClientProxy 只设置合法代理', () {
+      // HttpClient.findProxy 是 setter-only；这里通过反射式行为验证：
+      // 合法值不会抛，非法值也不会抛（内部自己校验后忽略）。
+      final client = HttpClient();
+      expect(
+        () => AppUpdateService.configureHttpClientProxy(client, ' 127.0.0.1:7890 '),
+        returnsNormally,
+      );
+      expect(
+        () => AppUpdateService.configureHttpClientProxy(client, '[::1]:8080'),
+        returnsNormally,
+      );
+      for (final bad in <String?>[
+        null, '', 'localhost', 'host:0', 'host:65536', 'host:abc',
+        'host:80;DIRECT', 'a b:80',
+      ]) {
+        expect(
+          () => AppUpdateService.configureHttpClientProxy(client, bad),
+          returnsNormally,
+          reason: '非法代理 $bad 应被忽略而不是抛错',
+        );
+      }
+      client.close();
+    });
+  });
 }

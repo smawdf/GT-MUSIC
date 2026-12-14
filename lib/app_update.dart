@@ -30,6 +30,13 @@ const String kAppUpdateReleasesPageUrl =
 const String kAppUpdateReleasesApi =
     'https://api.github.com/repos/smawdf/GT-MUSIC/releases?per_page=15';
 
+/// 免 API 限流的备用通道：GitHub 自己发布的 Atom feed + 展开后的附件片段。
+/// 两者都是普通网页，不占 api.github.com 的 60 次/小时配额。
+const String kAppUpdateReleasesAtom =
+    'https://github.com/smawdf/GT-MUSIC/releases.atom';
+const String kAppUpdateExpandedAssetsPrefix =
+    'https://github.com/smawdf/GT-MUSIC/releases/expanded_assets/';
+
 /// 直连 GitHub 的下载在部分网络下会被重置。失败后换这个公共代理再试一次，
 /// 仍然失败就只剩「浏览器打开」这条兜底（见 UI 层）。
 const String kAppUpdateProxyPrefix = 'https://gh-proxy.com/';
@@ -144,6 +151,7 @@ class AppReleaseVersion implements Comparable<AppReleaseVersion> {
 class AppRelease {
   const AppRelease({
     required this.tag,
+    this.tagName,
     required this.version,
     required this.title,
     required this.notes,
@@ -155,6 +163,10 @@ class AppRelease {
   });
 
   final String tag;
+
+  /// 发布标签的「原始」写法，兼容需求里使用的 `tagName` 名称。
+  /// 未显式提供时与 [tag] 相同。
+  final String? tagName;
   final AppReleaseVersion version;
 
   /// Release 标题；为空时退回 tag。
@@ -248,6 +260,7 @@ class AppRelease {
     }
     return AppRelease(
       tag: tag,
+      tagName: tag,
       version: version,
       title: '${json['name'] ?? ''}',
       notes: '${json['body'] ?? ''}',
@@ -283,9 +296,133 @@ class AppRelease {
     });
     return List<AppRelease>.unmodifiable(out);
   }
+
+  /// 解析 GitHub `releases.atom` feed（免 API 限流的备用通道）。
+  ///
+  /// 只依赖字符串/正则，不引任何 XML 包：feed 的 `<entry>` 结构是 GitHub 固定
+  /// 输出的。取 tag（优先 release tag 链接，其次 `<id>`）、标题、发布时间、
+  /// 把 `<content>` 里的 HTML 转成整洁纯文本作更新说明。按 version 倒序，
+  /// 与 [parseList] 的排序口径一致。
+  static List<AppRelease> parseAtomFeed(String xml) {
+    final out = <AppRelease>[];
+    final entryPattern = RegExp(
+      r'<entry\b[^>]*>(.*?)</entry\s*>',
+      dotAll: true,
+      caseSensitive: false,
+    );
+    for (final entry in entryPattern.allMatches(xml)) {
+      final block = entry.group(1) ?? '';
+      final tag = _atomTag(block);
+      if (tag.isEmpty || AppReleaseVersion.tryParse(tag) == null) continue;
+      final title = _atomText(block, 'title');
+      final updated = _atomText(block, 'updated');
+      final contentMatch = RegExp(
+        r'<content\b[^>]*>(.*?)</content\s*>',
+        dotAll: true,
+        caseSensitive: false,
+      ).firstMatch(block);
+      final notes = contentMatch == null
+          ? ''
+          : _htmlToPlainText(contentMatch.group(1) ?? '');
+      final htmlUrl =
+          '$kAppUpdateRepoUrl/releases/tag/${Uri.encodeComponent(tag)}';
+      out.add(AppRelease(
+        tag: tag,
+        tagName: tag,
+        version: AppReleaseVersion.parse(tag),
+        title: title.isEmpty ? tag : title,
+        notes: notes,
+        publishedAt: DateTime.tryParse(updated.trim()),
+        htmlUrl: htmlUrl,
+        prerelease: false,
+        draft: false,
+        assets: const <AppAsset>[],
+      ));
+    }
+    out.sort((a, b) => b.version.compareTo(a.version));
+    return List<AppRelease>.unmodifiable(out);
+  }
+
+  static String _atomTag(String block) {
+    // 优先 <link ... href=".../releases/tag/<tag>" .../>，其次 <id>.../<tag></id>。
+    // Match href=".../releases/tag/<tag>" (single or double quotes).
+    final hrefPattern = RegExp(
+      r'''href\s*=\s*["']([^"']*?/releases/tag/([^"'/ #?]+))["']''',
+      caseSensitive: false,
+    );
+    for (final m in hrefPattern.allMatches(block)) {
+      final tag = _decodeHtmlEntities(m.group(2) ?? '').trim();
+      if (tag.isNotEmpty) return tag;
+    }
+    final id = _atomText(block, 'id');
+    if (id.isEmpty) return '';
+    final marker = '/releases/tag/';
+    final idx = id.lastIndexOf(marker);
+    if (idx >= 0) return id.substring(idx + marker.length).trim();
+    // Atom 的 <id> 也可能是 tag:github.com,2008:Repository/.../<tag>。
+    final parts = id.split('/');
+    if (parts.isNotEmpty) return parts.last.trim();
+    return '';
+  }
+
+  static String _atomText(String block, String name) {
+    final m = RegExp(
+      '<$name\\b[^>]*>(.*?)</$name\\s*>',
+      dotAll: true,
+      caseSensitive: false,
+    ).firstMatch(block);
+    if (m == null) return '';
+    return _decodeHtmlEntities(m.group(1) ?? '').trim();
+  }
+
+  /// 把 Atom `<content>` 里的 HTML 转成整洁换行文本：
+  /// - `<h2>/<h3>/<p>/<li>` 起新行；`<br>` 换行；
+  /// - 其余标签直接丢掉；HTML 实体反转义。
+  static String _htmlToPlainText(String html) {
+    var s = _decodeHtmlEntities(html);
+    s = s.replaceAll(
+      RegExp(r'<\s*br\s*/?\s*>', caseSensitive: false),
+      '\n',
+    );
+    s = s.replaceAll(
+      RegExp(r'</?\s*(?:h[1-6]|p|li|ul|ol|div|tr)\b[^>]*>',
+          caseSensitive: false),
+      '\n',
+    );
+    s = s.replaceAll(RegExp(r'<[^>]+>'), '');
+    final lines = s
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    return lines.join('\n');
+  }
+
+  static String _decodeHtmlEntities(String s) => s
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&#039;', "'")
+      .replaceAll('&apos;', "'")
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('&amp;', '&');
 }
 
 /// 一个可下载附件（Release asset）。
+///
+/// 需求里把附件解析器的入口命名为 `AppReleaseAsset.parseExpandedAssetsHtml`；
+/// 这里保留 [AppAsset] 作为唯一实现类，用 [AppReleaseAsset] 做兼容 façade。
+class AppReleaseAsset {
+  const AppReleaseAsset._();
+
+  static List<AppAsset> parseExpandedAssetsHtml(
+    String html, {
+    required String tagName,
+  }) =>
+      AppAsset.parseExpandedAssetsHtml(html, tagName: tagName);
+}
+
 class AppAsset {
   const AppAsset({
     required this.name,
@@ -348,6 +485,72 @@ class AppAsset {
       sizeBytes: (json['size'] as num?)?.toInt() ?? 0,
       contentType: '${json['content_type'] ?? ''}',
     );
+  }
+
+  /// 解析 GitHub `expanded_assets/<tag>` HTML 片段里的下载链接。
+  ///
+  /// 按 `<li ...>...</li>` 分块，只取指向
+  /// `/smawdf/GT-MUSIC/releases/download/<tag>/<filename>` 的链接（Source code
+  /// zip/tar.gz 指向的是 `/archive/`，自然被排除），文件名做 URI 解码；
+  /// 同块里的 `29.1 MB` / `512 KB` / `1.2 GB` 文本估算成近似字节数。
+  static List<AppAsset> parseExpandedAssetsHtml(
+    String html, {
+    required String tagName,
+  }) {
+    final out = <AppAsset>[];
+    final prefix = '/$kAppUpdateRepo/releases/download/$tagName/';
+    final liPattern = RegExp(
+      r'<li\b[^>]*>(.*?)</li\s*>',
+      dotAll: true,
+      caseSensitive: false,
+    );
+    for (final li in liPattern.allMatches(html)) {
+      final block = li.group(1) ?? '';
+      final hrefMatch = RegExp(
+        r'href\s*=\s*["'']([^"'']+)["'']',
+        caseSensitive: false,
+      ).firstMatch(block);
+      if (hrefMatch == null) continue;
+      final href = hrefMatch.group(1) ?? '';
+      final idx = href.indexOf(prefix);
+      if (idx < 0) continue;
+      String encodedName;
+      try {
+        encodedName = Uri.decodeComponent(href.substring(idx + prefix.length));
+      } catch (_) {
+        encodedName = href.substring(idx + prefix.length);
+      }
+      encodedName = encodedName.trim();
+      if (encodedName.isEmpty) continue;
+      final size = _estimateAssetSize(block);
+      out.add(AppAsset(
+        name: encodedName,
+        downloadUrl: '$kAppUpdateRepoUrl/releases/download/'
+            '${Uri.encodeComponent(tagName)}/${Uri.encodeComponent(encodedName)}',
+        sizeBytes: size,
+        contentType: encodedName.toLowerCase().endsWith('.apk')
+            ? 'application/vnd.android.package-archive'
+            : '',
+      ));
+    }
+    return List<AppAsset>.unmodifiable(out);
+  }
+
+  static int _estimateAssetSize(String block) {
+    final m = RegExp(
+      r'(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|KiB|MiB|GiB)\b',
+      caseSensitive: false,
+    ).firstMatch(block);
+    if (m == null) return 0;
+    final value = double.tryParse(m.group(1) ?? '') ?? 0;
+    final unit = (m.group(2) ?? '').toUpperCase();
+    final multiplier = switch (unit) {
+      'GB' || 'GIB' => 1024 * 1024 * 1024,
+      'MB' || 'MIB' => 1024 * 1024,
+      'KB' || 'KIB' => 1024,
+      _ => 1,
+    };
+    return (value * multiplier).round();
   }
 }
 
@@ -446,6 +649,8 @@ class AppDownloadStream {
 typedef AppUpdateJsonFetcher = Future<String> Function(Uri url);
 typedef AppUpdateDownloadOpener = Future<AppDownloadStream> Function(Uri url);
 typedef AppUpdateUpdatesDirProvider = Future<String> Function();
+typedef AppUpdateTextFetcher = Future<String> Function(Uri url);
+typedef AppUpdateSystemProxyProvider = Future<String?> Function();
 
 // ── 服务 ──────────────────────────────────────────────────────────────────
 
@@ -458,10 +663,27 @@ class AppUpdateService {
     AppUpdateUpdatesDirProvider? updatesDir,
     String currentVersion = kAppVersion,
     String currentBuild = kAppBuild,
-  }) : _jsonFetcher = jsonFetcher ?? _httpJsonFetcher,
-       _downloadOpener = downloadOpener ?? _httpDownloadOpener,
-       _channel = channel ?? kAppUpdateChannel,
+    AppUpdateSystemProxyProvider? systemProxyProvider,
+    AppUpdateTextFetcher? textFetcher,
+    bool? enableWebFallback,
+  })  : _channel = channel ?? kAppUpdateChannel,
+       _jsonFetcher = jsonFetcher ??
+           ((uri) async => _httpJsonFetcher(uri,
+               await (systemProxyProvider ??
+                   (() => _channelSystemProxy(channel ?? kAppUpdateChannel)))())),
+       _downloadOpener = downloadOpener ??
+           ((uri) async => _httpDownloadOpener(uri,
+               await (systemProxyProvider ??
+                   (() => _channelSystemProxy(channel ?? kAppUpdateChannel)))())),
        _updatesDirProvider = updatesDir ?? _channelUpdatesDir,
+       _textFetcher = textFetcher ??
+           ((uri) async => _httpTextFetcher(uri,
+               await (systemProxyProvider ??
+                   (() => _channelSystemProxy(channel ?? kAppUpdateChannel)))())),
+       // 兼容规则：生产默认（未注入 jsonFetcher）自动开备用通道；只注入了
+       // jsonFetcher 的旧单测不显式开，保持原来的「只打一次 API」行为。
+       _enableWebFallback = enableWebFallback ??
+           (jsonFetcher == null || textFetcher != null),
        localVersion =
            AppReleaseVersion.tryParse('$currentVersion+$currentBuild') ??
            AppReleaseVersion.tryParse(currentVersion) ??
@@ -471,6 +693,18 @@ class AppUpdateService {
   final AppUpdateDownloadOpener _downloadOpener;
   final MethodChannel _channel;
   final AppUpdateUpdatesDirProvider _updatesDirProvider;
+  final AppUpdateTextFetcher _textFetcher;
+  final bool _enableWebFallback;
+
+  static Future<String?> _channelSystemProxy(MethodChannel channel) async {
+    try {
+      return await channel.invokeMethod<String>('systemProxy');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
 
   /// 本机版本（`kAppVersion` + `kAppBuild`）。
   final AppReleaseVersion localVersion;
@@ -487,17 +721,101 @@ class AppUpdateService {
   Future<List<AppRelease>> fetchReleases({bool refresh = false}) async {
     final cached = _cachedReleases;
     if (!refresh && cached != null) return cached;
-    final body = await _jsonFetcher(Uri.parse(kAppUpdateReleasesApi))
-        .timeout(const Duration(seconds: 20));
-    final decoded = jsonDecode(body);
-    if (decoded is Map) {
-      // GitHub 限流时返回的是对象而不是数组，把 message 原样带出来。
-      final message = '${decoded['message'] ?? '接口返回了对象而不是列表'}';
-      throw AppUpdateException(message);
+    Object? primaryError;
+    try {
+      final body = await _jsonFetcher(Uri.parse(kAppUpdateReleasesApi))
+          .timeout(const Duration(seconds: 15));
+      final decoded = jsonDecode(body);
+      if (decoded is Map) {
+        // GitHub 限流时返回的是对象而不是数组，把 message 原样带出来。
+        final message =
+            '${decoded['message'] ?? '接口返回了对象而不是列表'}';
+        throw AppUpdateException(message);
+      }
+      final releases = AppRelease.parseList(decoded);
+      _cachedReleases = releases;
+      return releases;
+    } catch (e) {
+      primaryError = e;
     }
-    final releases = AppRelease.parseList(decoded);
+    if (!_enableWebFallback) throw _asUpdateException(primaryError);
+
+    // 备用通道 1：GitHub 自己的 releases.atom（不占 api.github.com 配额）。
+    // Atom 与镜像都失败时同样吞掉，最后统一抛主通道错误。
+    final parsed = await (() async {
+      try {
+        final xml = await _fetchTextWithProxyFallback(
+          Uri.parse(kAppUpdateReleasesAtom),
+        );
+        return AppRelease.parseAtomFeed(xml);
+      } catch (_) {
+        return <AppRelease>[];
+      }
+    })();
+    if (parsed.isEmpty) throw _asUpdateException(primaryError);
+    final releases = List<AppRelease>.from(parsed);
+    // 首条（最新）正式版的附件：expanded_assets 页面同样不占 API 配额。
+    final latest = releases.first;
+    final latestTag = latest.tagName ?? latest.tag;
+    try {
+      final fragment = await _fetchTextWithProxyFallback(
+        Uri.parse('$kAppUpdateExpandedAssetsPrefix'
+            '${Uri.encodeComponent(latestTag)}'),
+      );
+      final assets =
+          AppAsset.parseExpandedAssetsHtml(fragment, tagName: latestTag);
+      if (assets.isNotEmpty) {
+        releases[0] = AppRelease(
+          tag: latest.tag,
+          tagName: latestTag,
+          version: latest.version,
+          title: latest.title,
+          notes: latest.notes,
+          publishedAt: latest.publishedAt,
+          htmlUrl: latest.htmlUrl,
+          prerelease: latest.prerelease,
+          draft: latest.draft,
+          assets: assets,
+        );
+      }
+    } catch (_) {
+      // 资产页面失败但 tag 已知：补一条兜底 APK，用户仍可下载或跳浏览器。
+    }
+    if (releases.first.apk == null) {
+      final fallback = AppAsset(
+        name: 'GTMusic-1.0.0-arm64-release.apk',
+        downloadUrl: '$kAppUpdateRepoUrl/releases/download/'
+            '$latestTag/GTMusic-1.0.0-arm64-release.apk',
+        sizeBytes: 0,
+        contentType: 'application/vnd.android.package-archive',
+      );
+        releases[0] = AppRelease(
+          tag: latest.tag,
+          tagName: latestTag,
+          version: latest.version,
+        title: latest.title,
+        notes: latest.notes,
+        publishedAt: latest.publishedAt,
+        htmlUrl: latest.htmlUrl,
+        prerelease: latest.prerelease,
+        draft: latest.draft,
+        assets: <AppAsset>[fallback],
+      );
+    }
     _cachedReleases = releases;
     return releases;
+  }
+
+  /// 文本请求：直连失败再走 [kAppUpdateProxyPrefix] 镜像。两条路都失败时抛回
+  /// 后一个错误，由 [fetchReleases] 转换为对主通道错误的可读描述。
+  Future<String> _fetchTextWithProxyFallback(Uri url) async {
+    try {
+      return await _textFetcher(url).timeout(const Duration(seconds: 15));
+    } catch (_) {
+      if (_looksLikeProxyUrl(url.toString())) rethrow;
+      return _textFetcher(Uri.parse('$kAppUpdateProxyPrefix$url'))
+          .timeout(const Duration(seconds: 15));
+    }
   }
 
   /// 更新日志时间线：所有非 draft 的 release（含预发布，界面上会标出来）。
@@ -768,11 +1086,29 @@ class AppUpdateService {
     return path;
   }
 
-  /// GitHub API 请求：带需求点名的两个头。
-  static Future<String> _httpJsonFetcher(Uri url) async {
+  /// 把系统代理字符串套用到 [client]。
+  ///
+  /// 仅接受 `host:port`（或 `[ipv6]:port`）；端口必须是 1..65535。非法输入一律
+  /// 忽略（保持直连），避免把用户偏好里的脏字符串变成无效代理指令。
+  static void configureHttpClientProxy(HttpClient client, String? proxySpec) {
+    final trimmed = proxySpec?.trim() ?? '';
+    if (trimmed.isEmpty) return;
+    if (!RegExp(r'^[^\s;:/]+:\d{1,5}$').hasMatch(trimmed) &&
+        !RegExp(r'^\[[0-9A-Fa-f:]+\]:\d{1,5}$').hasMatch(trimmed)) {
+      return;
+    }
+    final colon = trimmed.lastIndexOf(':');
+    final port = int.tryParse(trimmed.substring(colon + 1));
+    if (port == null || port < 1 || port > 65535) return;
+    client.findProxy = (_) => 'PROXY $trimmed; DIRECT';
+  }
+
+  static Future<String> _httpJsonFetcher(Uri url,
+      [String? proxySpec]) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     try {
+      configureHttpClientProxy(client, proxySpec);
       final req = await client.getUrl(url);
       req.headers
         ..set(HttpHeaders.acceptHeader, 'application/vnd.github+json')
@@ -780,32 +1116,26 @@ class AppUpdateService {
       final resp = await req.close();
       final body = await utf8.decodeStream(resp);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        // 限流时 GitHub 会给 `{"message": "API rate limit exceeded …"}`：
-        // 把这句原样带给用户，比只报状态码有用得多。
         var detail = 'GitHub 接口返回 ${resp.statusCode}';
         try {
           final decoded = jsonDecode(body);
           if (decoded is Map && decoded['message'] != null) {
             detail = '${decoded['message']}';
           }
-        } catch (_) {
-          // 不是 JSON：就用状态码。
-        }
+        } catch (_) {}
         throw AppUpdateException(detail);
       }
       return body;
     } finally {
-      try {
-        client.close(force: true);
-      } catch (_) {
-        // flutter_test 的 mock client 不接受带参数的 close。
-      }
+      try { client.close(force: true); } catch (_) {}
     }
   }
 
-  static Future<AppDownloadStream> _httpDownloadOpener(Uri url) async {
+  static Future<AppDownloadStream> _httpDownloadOpener(Uri url,
+      [String? proxySpec]) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
+    configureHttpClientProxy(client, proxySpec);
     final req = await client.getUrl(url);
     req.headers.set(HttpHeaders.userAgentHeader, 'GT-Music/$kAppVersion');
     final resp = await req.close();
@@ -834,14 +1164,41 @@ class AppUpdateService {
   static bool _looksLikeProxyUrl(String url) =>
       url.startsWith(kAppUpdateProxyPrefix);
 
+  /// 把底层网络异常转成给 UI 看的人话（永远返回非空字符串）。
+  static String describeError(Object? error) {
+    if (error is AppUpdateException) return error.message;
+    if (error is TimeoutException) return '请求超时';
+    if (error is HandshakeException || error is TlsException) {
+      return 'TLS 证书校验失败（请检查代理设置）';
+    }
+    if (error is SocketException) return '网络连接失败';
+    if (error is HttpException) return '网络请求失败：${error.message}';
+    return '网络不可用';
+  }
+
   static AppUpdateException _asUpdateException(Object? error) {
     if (error is AppUpdateException) return error;
-    if (error is TimeoutException) return const AppUpdateException('请求超时');
-    if (error is SocketException) return const AppUpdateException('网络连接失败');
-    if (error is HttpException) {
-      return AppUpdateException('网络请求失败：${error.message}');
+    return AppUpdateException(describeError(error));
+  }
+
+  /// Atom / expanded_assets 文本请求（系统代理 + UA）。
+  static Future<String> _httpTextFetcher(Uri url,
+      [String? proxySpec]) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
+    try {
+      configureHttpClientProxy(client, proxySpec);
+      final req = await client.getUrl(url);
+      req.headers.set(HttpHeaders.userAgentHeader, 'GT-Music/$kAppVersion');
+      final resp = await req.close();
+      final body = await utf8.decodeStream(resp);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw AppUpdateException('GitHub 页面返回 ${resp.statusCode}');
+      }
+      return body;
+    } finally {
+      try { client.close(force: true); } catch (_) {}
     }
-    return AppUpdateException('$error');
   }
 
   static Future<void> _deleteQuietly(File file) async {

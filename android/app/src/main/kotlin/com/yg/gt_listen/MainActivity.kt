@@ -692,6 +692,9 @@ class MainActivity : AudioServiceActivity() {
                         result.success(installApk(call.argument<String>("path") ?: ""))
                     "openUrl" ->
                         result.success(openUrl(call.argument<String>("url") ?: ""))
+                    // 系统代理：Dart 侧据此给 HttpClient 配 findProxy，绕开部分
+                    // 网络的 GitHub 限流 / TLS 拦截。无代理返回空串。
+                    "systemProxy" -> result.success(readSystemHttpProxy())
                     else -> result.notImplemented()
                 }
             }
@@ -860,6 +863,38 @@ class MainActivity : AudioServiceActivity() {
         }
     } catch (e: Exception) {
         false
+    }
+
+    /// 读取当前系统 HTTP/HTTPS 代理，格式 "host:port"；无代理返回空串。
+    /// 优先用 ConnectivityManager 的 LinkProperties.httpProxy（Android M+），
+    /// 取不到再回退 JVM 系统属性。整段吞异常，探测失败绝不让 App 崩掉。
+    private fun readSystemHttpProxy(): String {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val proxy = cm?.defaultProxy
+                    ?: cm?.activeNetwork?.let { cm.getLinkProperties(it) }?.httpProxy
+                val host = proxy?.host
+                val port = proxy?.port
+                if (!host.isNullOrBlank() && port != null && port in 1..65535) {
+                    return if (host.contains(':')) "[$host]:$port" else "$host:$port"
+                }
+            }
+        } catch (e: Exception) {
+            // 系统服务不可用 / ROM 不实现：继续走系统属性兜底。
+        }
+        try {
+            for (scheme in arrayOf("https", "http")) {
+                val host = System.getProperty("$scheme.proxyHost")
+                val port = System.getProperty("$scheme.proxyPort")?.toIntOrNull()
+                if (!host.isNullOrBlank() && port != null && port in 1..65535) {
+                    return if (host.contains(':')) "[$host]:$port" else "$host:$port"
+                }
+            }
+        } catch (e: Exception) {
+            // 属性读取失败：按无代理处理。
+        }
+        return ""
     }
 
     /// 把 PNG 字节写进 MediaStore.Pictures/GTListen（Q+）或 cacheDir +
