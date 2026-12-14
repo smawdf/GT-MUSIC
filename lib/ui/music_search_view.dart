@@ -1110,7 +1110,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
                       title: _keyword.isEmpty ? null : _keyword,
                       dark: dark,
                       leading: IosBackButton(
-                        onPressed: widget.onClose,
+                        onPressed: () {
+                          _dismissIme();
+                          widget.onClose();
+                        },
                         color: MeiloSkin.text(dark),
                       ),
                       actions: const <Widget>[],
@@ -1170,7 +1173,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) widget.onClose();
+        if (!didPop) {
+          _dismissIme();
+          widget.onClose();
+        }
       },
       child: page,
     );
@@ -1193,45 +1199,19 @@ class MusicSearchViewState extends State<MusicSearchView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         AnimatedCrossFade(
+          duration: Motion.of(context, Motion.base),
+          sizeCurve: Motion.standard,
+          firstCurve: Curves.easeOutCubic,
+          secondCurve: Curves.easeOutCubic,
+          // 标题与筛选共用同一顶部槽位：首帧即可点选，高度在 50 <-> 96 间
+          // 单调滑行，不再经过 146dp / 0dp 的叠加态。
+          // layoutBuilder omitted: the default keeps topChild non-positioned so
+          // the Stack receives bounded height; both old children were
+          // Positioned(top/left/right), which caused unbounded Stack height.
           // 浏览态：大标题（ValueKey 挂在 Opacity 上，滚动淡出与单测断言不变）。
           firstChild: title,
-          // 聚焦 / 有词：紧凑头，不给大标题留高度。
-          secondChild: const SizedBox(
-            key: ValueKey('search-large-title-collapsed'),
-            height: 0,
-          ),
-          crossFadeState: _isBrowseState
-              ? CrossFadeState.showFirst
-              : CrossFadeState.showSecond,
-          duration: Motion.fast,
-        ),
-        // 悬浮搜索栏占据底部，顶部不再摆搜索框；这是激活/结果态的精简筛选区。
-        // 纯 GPU 的淡入微落（transform + opacity）配合上方 AnimatedCrossFade，
-        // 避免 AnimatedSize 首帧把横向药丸条裁成 0 宽/0 高导致无法立即点选。
-        // 内部所有 ValueKey（search-kind-* / search-scope-* 等）原样保留。
-        TweenAnimationBuilder<double>(
-          key: ValueKey<String>(
-            _isBrowseState
-                ? 'search-filter-anim-hidden'
-                : 'search-filter-anim-visible',
-          ),
-          tween: Tween<double>(begin: 0, end: 1),
-          duration: Motion.of(context, Motion.base),
-          curve: Motion.enter,
-          builder: (context, t, child) {
-            final content = child ?? const SizedBox.shrink();
-            if (Motion.reduced(context) || _isBrowseState || t >= 0.999) {
-              return content;
-            }
-            return Opacity(
-              opacity: t.clamp(0.0, 1.0),
-              child: Transform.translate(
-                offset: Offset(0, -6 * (1 - t)),
-                child: content,
-              ),
-            );
-          },
-          child: _isBrowseState
+          // 聚焦 / 有词：筛选区顶到同一槽位；浏览态用零尺寸占位保持 Key 契约。
+          secondChild: _isBrowseState
               ? const SizedBox.shrink(key: ValueKey('search-filter-hidden'))
               : Column(
                   key: const ValueKey('search-filter-visible'),
@@ -1272,11 +1252,14 @@ class MusicSearchViewState extends State<MusicSearchView> {
                       ),
                     // 输入中的即时联想：防抖等待 / 首屏加载期间贴在头部下面，点一条直接搜。
                     if (_showSuggestions) _suggestionBar(dark, tracking),
+                    // 与第一块内容之间保留呼吸缝。
+                    const SizedBox(height: 4),
                   ],
                 ),
+          crossFadeState: _isBrowseState
+              ? CrossFadeState.showFirst
+              : CrossFadeState.showSecond,
         ),
-        // 浏览态、聚焦空词态、结果态共用的高度节奏：给第一块内容留呼吸缝。
-        SizedBox(height: _isBrowseState ? 0 : 4),
       ],
     );
   }
@@ -1338,7 +1321,9 @@ class MusicSearchViewState extends State<MusicSearchView> {
       builder: (context, pressed) => AnimatedContainer(
         duration: Motion.fast,
         curve: Curves.easeOut,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        height: 34,
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
         decoration: BoxDecoration(
           color: selected
               ? (dark ? const Color(0xFFF5F5F7) : const Color(0xFF1D1D1F))
@@ -1353,8 +1338,23 @@ class MusicSearchViewState extends State<MusicSearchView> {
                 ? (dark ? const Color(0xFF090A0E) : Colors.white)
                 : MeiloSkin.sub(dark),
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            leadingDistribution: TextLeadingDistribution.even,
           ),
-          child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            strutStyle: const StrutStyle(
+              fontSize: 13,
+              height: 1.2,
+              leadingDistribution: TextLeadingDistribution.even,
+              forceStrutHeight: true,
+            ),
+            textHeightBehavior: const TextHeightBehavior(
+              leadingDistribution: TextLeadingDistribution.even,
+            ),
+          ),
         ),
       ),
     );
@@ -1373,15 +1373,26 @@ class MusicSearchViewState extends State<MusicSearchView> {
       key: const ValueKey('search-source-picker'),
       dark: dark,
       height: 32,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       quality: GlassQuality.standard,
       semanticLabel: '$_currentSourceLabel ▾',
       onTap: () => _showSourcePicker(dark, tracking),
       child: Text(
         '$_currentSourceLabel ▾',
+        textAlign: TextAlign.center,
         style: MeiloType.footnote(tracking).copyWith(
           color: filtered ? brandAccent : MeiloSkin.text(dark),
           fontWeight: FontWeight.w600,
+          leadingDistribution: TextLeadingDistribution.even,
+        ),
+        strutStyle: const StrutStyle(
+          fontSize: 13,
+          height: 1.2,
+          leadingDistribution: TextLeadingDistribution.even,
+          forceStrutHeight: true,
+        ),
+        textHeightBehavior: const TextHeightBehavior(
+          leadingDistribution: TextLeadingDistribution.even,
         ),
       ),
     );
@@ -1536,6 +1547,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
       final labelStyle = MeiloType.footnote(tracking).copyWith(
         color: labelColor,
         fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+        leadingDistribution: TextLeadingDistribution.even,
       );
       return Expanded(
         child: Pressable(
@@ -1550,7 +1562,17 @@ class MusicSearchViewState extends State<MusicSearchView> {
                 text,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
                 style: labelStyle,
+                strutStyle: const StrutStyle(
+                  fontSize: 13,
+                  height: 1.2,
+                  leadingDistribution: TextLeadingDistribution.even,
+                  forceStrutHeight: true,
+                ),
+                textHeightBehavior: const TextHeightBehavior(
+                  leadingDistribution: TextLeadingDistribution.even,
+                ),
               ),
             ),
           ),
@@ -1663,6 +1685,11 @@ class MusicSearchViewState extends State<MusicSearchView> {
       IosFloatingSearchDock.dockHeight +
       20;
 
+  /// AnimatedSwitcher 中当前态的 Key：用它区分进/出两态的淡入与淡出。
+  ValueKey<String> get _bodySwitchKey => ValueKey<String>(
+        _isBrowseState ? 'search-body-browse' : 'search-body-idle',
+      );
+
   /// 空态 / 报错态统一让出常驻底栏与悬浮搜索栏。
   Widget _aboveDock(Widget child) {
     return Padding(
@@ -1683,9 +1710,70 @@ class MusicSearchViewState extends State<MusicSearchView> {
     if (_scope == _SearchScope.library) {
       return _librarySlivers(dark, tracking);
     }
-    // 浏览落地态：没有筛选控件，浏览分类的 2 列 vibrant 网格直接顶到屏幕上方。
-    if (_isBrowseState) return _browseSlivers(dark, tracking);
-    if (_keyword.isEmpty) return _idleSlivers(dark, tracking);
+    // 浏览 <-> 输入空词态：两态都装进同一个 AnimatedSwitcher，标题与筛选在
+    // 头部同步换位的同时，内容也从分类网格淡出成历史/热词，不再各自跳动。
+    if (_keyword.isEmpty && _scope == _SearchScope.online) {
+      return <Widget>[
+        SliverToBoxAdapter(
+          child: AnimatedSwitcher(
+            duration: Motion.of(context, Motion.base),
+            reverseDuration: Motion.of(context, Motion.base),
+            switchInCurve: Motion.enter,
+            switchOutCurve: Curves.easeOutCubic,
+            layoutBuilder: (
+              Widget? currentChild,
+              List<Widget> previousChildren,
+            ) =>
+                Stack(
+              alignment: Alignment.topCenter,
+              children: <Widget>[
+                ...previousChildren,
+                ?currentChild,
+              ],
+            ),
+            transitionBuilder: (child, animation) {
+              if (Motion.reduced(context)) return child;
+              if (child.key != _bodySwitchKey) {
+                return IgnorePointer(
+                  child: FadeTransition(opacity: animation, child: child),
+                );
+              }
+              return FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.025),
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: child,
+                ),
+              );
+            },
+            child: _isBrowseState
+                ? Column(
+                    key: const ValueKey('search-body-browse'),
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      _sectionHeading('浏览分类', dark, tracking),
+                      SliverCategoryGrid(
+                        labels: kMusicGenreTiles.keys.toList(growable: false),
+                        onTap: _pickQuery,
+                        asBox: true,
+                      ),
+                      SizedBox(height: _searchBottomInset),
+                    ],
+                  )
+                : Column(
+                    key: const ValueKey('search-body-idle'),
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: _idleBodyChildren(dark, tracking),
+                  ),
+          ),
+        ),
+      ];
+    }
     final bool debouncing = _debounce?.isActive ?? false;
     // 选中 B 站：这一屏就只有它那一段，不画五家的表头、也不摆「没有找到」。
     if (_src is _BiliPick) return _biliOnlySlivers(dark, tracking);
@@ -3023,24 +3111,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
     );
   }
 
-  /// 浏览落地态（State 1）：顶部只有大标题，2 列 vibrant 分类网格直接顶到
-  /// 屏幕最上方，没有任何筛选控件。点一张分类色块即把它当关键词搜索。
-  List<Widget> _browseSlivers(bool dark, double tracking) {
-    return <Widget>[
-      SliverToBoxAdapter(
-        child: _sectionHeading('浏览分类', dark, tracking),
-      ),
-      SliverCategoryGrid(
-        labels: kMusicGenreTiles.keys.toList(growable: false),
-        onTap: _pickQuery,
-      ),
-      SliverToBoxAdapter(child: SizedBox(height: _searchBottomInset)),
-    ];
-  }
-
   /// 聚焦 / 主动搜索态（State 2）：历史在上（含品牌色「清空」），
   /// 热门在下（右侧紧凑来源药丸），全部走统一 Title-3 标题。
-  List<Widget> _idleSlivers(bool dark, double tracking) {
+  /// 这一份是无 Sliver 包装的 box 版本，供 AnimatedSwitcher 两态共用。
+  List<Widget> _idleBodyChildren(bool dark, double tracking) {
     final board = _hotForSurface();
     final brandAccent = MeiloSkin.musicBrandAccent(
       context,
@@ -3049,60 +3123,52 @@ class MusicSearchViewState extends State<MusicSearchView> {
     return <Widget>[
       // 历史搜索：近的在前，逐条可删，整组可清空。
       if (_history.isNotEmpty) ...[
-        SliverToBoxAdapter(
-          child: _sectionHeading(
-            '历史搜索',
-            dark,
-            tracking,
-            trailing: Pressable(
-              onTap: _clearHistory,
-              builder: (context, pressed) => Text(
-                '清空',
-                style: MeiloType.subheadline(tracking).copyWith(
-                  color: brandAccent,
-                  fontWeight: FontWeight.w500,
-                ),
+        _sectionHeading(
+          '历史搜索',
+          dark,
+          tracking,
+          trailing: Pressable(
+            onTap: _clearHistory,
+            builder: (context, pressed) => Text(
+              '清空',
+              style: MeiloType.subheadline(tracking).copyWith(
+                color: brandAccent,
+                fontWeight: FontWeight.w500,
               ),
             ),
           ),
         ),
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
-            child: IosGroupedCard(
-              dark: dark,
-              children: <Widget>[
-                for (final q in _history) _historyRow(q, dark, tracking),
-              ],
-            ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+          child: IosGroupedCard(
+            dark: dark,
+            children: <Widget>[
+              for (final q in _history) _historyRow(q, dark, tracking),
+            ],
           ),
         ),
       ],
       // 热门搜索：统一标题 + 右对齐紧凑来源药丸；下面是 frosted 热词胶囊。
-      SliverToBoxAdapter(
-        child: _sectionHeading(
-          board.$1,
-          dark,
-          tracking,
-          trailing: _surface == _Surface.music
-              ? _sourcePickerPill(dark, tracking)
-              : null,
+      _sectionHeading(
+        board.$1,
+        dark,
+        tracking,
+        trailing: _surface == _Surface.music
+            ? _sourcePickerPill(dark, tracking)
+            : null,
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final q in board.$2)
+              _hotWordPill(q, board.$2.indexOf(q), dark, tracking),
+          ],
         ),
       ),
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              for (final q in board.$2)
-                _hotWordPill(q, board.$2.indexOf(q), dark, tracking),
-            ],
-          ),
-        ),
-      ),
-      SliverToBoxAdapter(child: SizedBox(height: _searchBottomInset)),
+      SizedBox(height: _searchBottomInset),
     ];
   }
 
@@ -3128,6 +3194,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: <Widget>[
               if (rank < 3)
                 Container(
@@ -3147,9 +3214,20 @@ class MusicSearchViewState extends State<MusicSearchView> {
               const SizedBox(width: 5),
               Text(
                 word,
+                textAlign: TextAlign.center,
                 style: MeiloType.footnote(tracking).copyWith(
                   color: MeiloSkin.text(dark),
                   fontWeight: FontWeight.w500,
+                  leadingDistribution: TextLeadingDistribution.even,
+                ),
+                strutStyle: const StrutStyle(
+                  fontSize: 13,
+                  height: 1.2,
+                  leadingDistribution: TextLeadingDistribution.even,
+                  forceStrutHeight: true,
+                ),
+                textHeightBehavior: const TextHeightBehavior(
+                  leadingDistribution: TextLeadingDistribution.even,
                 ),
               ),
             ],

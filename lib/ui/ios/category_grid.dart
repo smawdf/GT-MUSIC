@@ -217,35 +217,40 @@ class SliverCategoryGrid extends StatelessWidget {
     required this.labels,
     required this.onTap,
     this.padding = const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+    this.asBox = false,
   });
 
   final List<String> labels;
   final ValueChanged<String> onTap;
   final EdgeInsetsGeometry padding;
 
+  /// 默认作为 sliver 用在 CustomScrollView；开启后返回同类型的 box 变体，
+  /// 供 AnimatedSwitcher 等基于 RenderBox 的过渡直接使用。
+  final bool asBox;
+
   @override
   Widget build(BuildContext context) {
     // 12 块全部建出来：懒加载的 SliverGrid 只会建视口内那两行，
     // 首屏看不到的题材既不在无障碍树里，也不利于「一眼看全」的初衷。
+    final grid = GridView.count(
+      crossAxisCount: 2,
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      mainAxisSpacing: 12,
+      crossAxisSpacing: 12,
+      childAspectRatio: 1.55,
+      children: [
+        for (final label in labels)
+          _CategoryCard(
+            tile: categoryTileOf(label),
+            onTap: () => onTap(label),
+          ),
+      ],
+    );
+    if (asBox) return Padding(padding: padding, child: grid);
     return SliverPadding(
       padding: padding,
-      sliver: SliverToBoxAdapter(
-        child: GridView.count(
-          crossAxisCount: 2,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
-          childAspectRatio: 1.55,
-          children: [
-            for (final label in labels)
-              _CategoryCard(
-                tile: categoryTileOf(label),
-                onTap: () => onTap(label),
-              ),
-          ],
-        ),
-      ),
+      sliver: SliverToBoxAdapter(child: grid),
     );
   }
 }

@@ -222,4 +222,121 @@ void main() {
     expect(tester.widget<CupertinoTextField>(find.byType(CupertinoTextField))
         .controller!.text, '晴天');
   });
+
+  testWidgets('type pills: text is vertically and horizontally centered',
+      (tester) async {
+    await pumpShell(tester);
+    await tester.tap(find.byKey(const Key('dock-lightweight-search')));
+    await settle(tester);
+
+    await tester.tap(find.byType(CupertinoTextField));
+    await settle(tester);
+
+    for (final kind in ['song', 'playlist']) {
+      final pillKey = ValueKey('search-kind-$kind');
+      final pillRect = tester.getRect(find.byKey(pillKey));
+      final textRect = tester.getRect(
+        find.descendant(of: find.byKey(pillKey), matching: find.byType(Text)),
+      );
+      expect(textRect.center.dy, closeTo(pillRect.center.dy, 1.0),
+          reason: '$kind pill text must be vertically centered');
+      expect(textRect.center.dx, closeTo(pillRect.center.dx, 1.0),
+          reason: '$kind pill text must be horizontally centered');
+    }
+  });
+
+  testWidgets('browse → input → browse crossfades without layout jump',
+      (tester) async {
+    await pumpShell(tester);
+    await tester.tap(find.byKey(const Key('dock-lightweight-search')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('search-body-browse')), findsOneWidget);
+
+    await tester.tap(find.byType(CupertinoTextField));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+
+    expect(find.byKey(const ValueKey('search-body-idle')), findsOneWidget,
+        reason: 'idle body must mount during browse→input crossfade');
+    final midHeight = tester
+        .getRect(find.ancestor(
+          of: find.byKey(const ValueKey('search-body-idle')),
+          matching: find.byType(AnimatedSwitcher),
+        ))
+        .height;
+    expect(midHeight, greaterThan(0),
+        reason: 'crossfade stack must keep finite height mid-transition');
+
+    await settle(tester);
+    expect(find.byKey(const ValueKey('search-body-browse')), findsNothing,
+        reason: 'browse body must be gone after input settles');
+    expect(find.byKey(const ValueKey('search-body-idle')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('search-cancel-btn')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('search-body-browse')), findsOneWidget,
+        reason: 'cancel must restore browse body');
+  });
+
+  testWidgets('keyboard hide tracks viewInsets immediately, no dip or lag',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    Widget buildDock(EdgeInsets viewInsets) {
+      final media = MediaQueryData.fromView(tester.view).copyWith(
+        padding: const EdgeInsets.only(bottom: 24),
+        viewInsets: viewInsets,
+      );
+      return MediaQuery(
+        data: media,
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: SizedBox.expand(
+            child: Stack(
+              children: <Widget>[
+                const Positioned.fill(child: ColoredBox(color: Colors.white)),
+                Positioned.fill(
+                  child: LiquidGlassWidgets.wrap(
+                    child: IosFloatingSearchDock(
+                      controller: TextEditingController(),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(
+        buildDock(const EdgeInsets.only(bottom: 300)));
+    await tester.pump();
+
+    expect(find.byType(AnimatedPadding), findsNothing,
+        reason: 'dock must not animate keyboard-driven padding');
+    expect(844.0 - tester.getBottomLeft(find.byType(IosSearchField)).dy,
+        closeTo(310.0, 1.0),
+        reason: 'keyboard open: dock field sits at 300 + 10 = 310dp from bottom');
+
+    await tester.pumpWidget(buildDock(const EdgeInsets.only(bottom: 10)));
+    await tester.pump();
+
+    final afterShrink = 844.0 -
+        tester.getBottomLeft(find.byType(IosSearchField)).dy;
+    expect(afterShrink, closeTo(40.0, 1.0),
+        reason: 'small viewInsets must clamp immediately to resting 40dp');
+    expect(afterShrink, greaterThanOrEqualTo(40.0),
+        reason: 'dock must never dip below resting 40dp');
+
+    await tester.pumpWidget(buildDock(EdgeInsets.zero));
+    await tester.pump();
+
+    expect(844.0 - tester.getBottomLeft(find.byType(IosSearchField)).dy,
+        closeTo(40.0, 1.0),
+        reason: 'hidden keyboard must land at resting 40dp in one frame');
+  });
 }

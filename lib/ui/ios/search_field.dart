@@ -5,6 +5,8 @@
 /// 受控 controller、可选 focusNode、autofocus、回车走 search。
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show Alignment, BorderRadius, Colors, Curves;
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart'
@@ -359,9 +361,10 @@ class IosFloatingSearchDock extends StatelessWidget {
     // 所以这里不再为它额外让出 68dp —— hasActiveTrack 仅留作调用兼容。
     final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
     final safeBottom = MediaQuery.paddingOf(context).bottom;
+    final double restBottom = safeBottom + MeiloSkin.dockBottom;
     final double bottomPad = viewInsetsBottom > 0
-        ? viewInsetsBottom + 10
-        : safeBottom + MeiloSkin.dockBottom;
+        ? math.max(restBottom, viewInsetsBottom + 10)
+        : restBottom;
 
     // 不铺任何不透明 scrim：玻璃背后保留原样内容，Liquid Glass 折射透镜
     // 才有 vibrant 的背景可采样。搜索胶囊与动作键共享一次背景读取。
@@ -369,9 +372,7 @@ class IosFloatingSearchDock extends StatelessWidget {
       child: Stack(
         alignment: Alignment.bottomCenter,
         children: <Widget>[
-          AnimatedPadding(
-            duration: Motion.of(context, Motion.base),
-            curve: Motion.standard,
+          Padding(
             padding: EdgeInsets.fromLTRB(
               MeiloSkin.dockSide,
               10,
