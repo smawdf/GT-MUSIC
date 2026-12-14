@@ -46,6 +46,7 @@ import 'lyric_share_sheet.dart';
 import 'lyrics_view.dart';
 import 'more_actions.dart';
 import 'music_queue_page.dart';
+import 'song_share_sheet.dart';
 // 旧版「模糊封面」底图已不再挂在播放页上（改由 mesh_backdrop.dart 的
 // NowPlayingBackdrop 按 PlayerBackground 统一出图），这里只借用它的取色兜底
 // 公式，所以把同名 widget 藏掉，避免与新的 NowPlayingBackdrop 撞名。
@@ -2340,6 +2341,25 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       trackArtist: _subtitle,
       trackCoverUrl: _cover,
       onShareLyrics: _loadedLyricLines.isNotEmpty ? _openLyricShareSheet : null,
+      onShareSong: () {
+        final rid = _ep?.rid ?? '';
+        final platform = MusicPlatform.fromRid(rid);
+        final quality = widget.player.qualityFor(rid)?.label ??
+            (platform == null ? '' : _qualityChipLabel(platform));
+        unawaited(
+          showSongShareSheet(
+            context: context,
+            title: _title,
+            artist: _artist,
+            coverUrl: _cover,
+            rid: rid,
+            qualityLabel: quality,
+            platformLabel: _sourceLabel(),
+            palette: widget.palette,
+            dark: _dark,
+          ),
+        );
+      },
       onOpenArtist: _artistTap,
       // 歌词自动转简体（默认开）：与设置页「播放页 · 歌词」那一格同一份状态，
       // 改完播放条与播放页当场一起换字（ActiveLyricController.setSimplified）。

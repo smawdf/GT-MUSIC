@@ -5,11 +5,12 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart'
     show CupertinoActivityIndicator, CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter/services.dart' show ClipboardData, HapticFeedback;
 
 import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/share_bridge.dart' show ShareBridge;
 import '../listening_stats.dart';
 import '../music_search_rows.dart';
 import '../player.dart';
@@ -19,6 +20,7 @@ import 'common.dart';
 import 'ios/app_icons.dart';
 import 'ios/kit.dart';
 import 'ios/nav.dart';
+import 'replay_share_sheet.dart' show showReplayShareSheet;
 import 'surface.dart';
 import 'toast.dart';
 
@@ -233,7 +235,7 @@ class _ReplayPageState extends State<ReplayPage> {
                     // 账本还在读、或这一期一次都没播时没有可分享的内容：
                     // 按钮置灰（onTap: null），别让它复制出一段空的「0 次」。
                     onTap: _loaded && _error == null && !summary.isEmpty
-                        ? () => _copyReport(summary)
+                        ? _openShareSheet
                         : null,
                     child: Icon(
                       AppIcons.share,
@@ -481,23 +483,58 @@ class _ReplayPageState extends State<ReplayPage> {
                       ),
                       child: SizedBox(
                         width: double.infinity,
-                        child: FilledButton(
-                          key: const ValueKey<String>('replay-copy-btn'),
-                          onPressed: () => _copyReport(summary),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: accent,
-                            foregroundColor: MeiloAccent.content(accent),
-                            // iOS 胶囊按钮：整全圆角 + 50dp 高，与本页其余
-                            // 「填色主按钮」保持同一套观感。
-                            minimumSize: const Size.fromHeight(50),
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                            shape: const StadiumBorder(),
-                          ),
-                          child: Text(
-                            '复制音乐回忆战报',
-                            style: MeiloType.body(tracking)
-                                .copyWith(fontWeight: FontWeight.w600),
-                          ),
+                        child: Column(
+                          children: [
+                            SizedBox(
+                              width: double.infinity,
+                              child: FilledButton(
+                                key: const ValueKey<String>(
+                                  'replay-share-sheet-btn',
+                                ),
+                                onPressed: _openShareSheet,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: accent,
+                                  foregroundColor: MeiloAccent.content(accent),
+                                  minimumSize: const Size.fromHeight(50),
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 14,
+                                  ),
+                                  shape: const StadiumBorder(),
+                                ),
+                                child: Text(
+                                  '分享我的音乐回忆',
+                                  style: MeiloType.body(tracking).copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            SizedBox(
+                              width: double.infinity,
+                              child: FilledButton(
+                                key: const ValueKey<String>('replay-copy-btn'),
+                                onPressed: () => _copyReport(summary),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: accent,
+                                  foregroundColor: MeiloAccent.content(accent),
+                                  // iOS 胶囊按钮：整全圆角 + 50dp 高，与本页其余
+                                  // 「填色主按钮」保持同一套观感。
+                                  minimumSize: const Size.fromHeight(50),
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 14,
+                                  ),
+                                  shape: const StadiumBorder(),
+                                ),
+                                child: Text(
+                                  '复制音乐回忆战报',
+                                  style: MeiloType.body(tracking).copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     );
@@ -545,9 +582,26 @@ class _ReplayPageState extends State<ReplayPage> {
     return '$playCount 次 · $minutes 分钟';
   }
 
+  /// 打开海报分享弹层：三种风格预览 + 图片/相册/文字/复制四种出口。
+  Future<void> _openShareSheet() async {
+    final summary = _summary;
+    HapticFeedback.selectionClick();
+    await showReplayShareSheet(
+      context: context,
+      summary: summary,
+      periodLabel: summary.period.label,
+      reportText: summary.toShareText(),
+      dark: iosIsDark(context),
+    );
+  }
+
+  /// 底部按钮的既有「一键复制战报」契约仍保留，分享弹层由顶栏入口承载。
   Future<void> _copyReport(ReplaySummary summary) async {
     HapticFeedback.selectionClick();
-    await Clipboard.setData(ClipboardData(text: summary.toShareText()));
+    // ignore: invalid_use_of_visible_for_testing_member
+    await ShareBridge.clipboardWriter(
+      ClipboardData(text: summary.toShareText()),
+    );
     if (!mounted) return;
     showToast('音乐回忆已复制');
   }

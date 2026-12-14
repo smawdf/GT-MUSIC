@@ -734,6 +734,38 @@ class MainActivity : AudioServiceActivity() {
                             result.success(false)
                         }
                     }
+                    "saveImage" -> {
+                        val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
+                        try {
+                            backgroundExecutor.execute {
+                                val uri = writePngToMediaStore(bytes)
+                                runOnUiThread {
+                                    result.success(uri != null)
+                                }
+                            }
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "shareText" -> {
+                        val title = call.argument<String>("title") ?: "gt_music"
+                        val text = call.argument<String>("text") ?: ""
+                        if (text.isBlank()) {
+                            result.success(false)
+                        } else {
+                            try {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, title)
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                }
+                                startActivity(Intent.createChooser(sendIntent, title))
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.success(false)
+                            }
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }

@@ -32,6 +32,7 @@ import 'ios/nav.dart';
 import 'ios/swipe_track_row.dart';
 import 'tint_face.dart';
 import 'toast.dart';
+import 'song_share_sheet.dart';
 
 /// 把专辑封面换成大图尺寸。
 @visibleForTesting
@@ -1068,6 +1069,26 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
     }
   }
 
+  /// 单曲分享：打开海报抽屉。
+  Future<void> _shareSong(MusicSong song) {
+    final cover = song.cover.isNotEmpty
+        ? song.cover
+        : (_detail?.profile.cover.isNotEmpty == true
+              ? _detail!.profile.cover
+              : widget.playlist.cover);
+    return showSongShareSheet(
+      context: context,
+      title: song.name,
+      artist: song.artist,
+      coverUrl: cover,
+      rid: song.rid.isNotEmpty ? song.rid : song.playRid,
+      qualityLabel: song.quality,
+      platformLabel: song.source.label,
+      palette: null,
+      dark: true,
+    );
+  }
+
   /// 曲目行长按：Apple 风格的悬浮预览 + 毛玻璃菜单，动作与行尾 ⋯ 同源。
   Future<void> _showSongContextMenu(BuildContext anchor, MusicSong song) async {
     final RenderBox? box = anchor.findRenderObject() as RenderBox?;
@@ -1096,6 +1117,11 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
             ? AppIcons.heartFilled
             : AppIcons.heartOutline,
         onTap: () => _toggleSongFavorite(song, musicBook(song)),
+      ),
+      IosContextAction(
+        label: '分享歌曲',
+        icon: AppIcons.share,
+        onTap: () => unawaited(_shareSong(song)),
       ),
     ];
     if (widget.onDownloadAll != null) {

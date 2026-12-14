@@ -28,6 +28,7 @@ import '../queue.dart';
 import '../state.dart';
 import 'common.dart';
 import 'ios/kit.dart';
+import 'song_share_sheet.dart';
 import 'playlist_filter_bar.dart';
 import 'tint_face.dart';
 import 'toast.dart';
@@ -938,6 +939,21 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
     }
   }
 
+  /// 单曲分享：打开海报抽屉，参数全部取自这一行曲目。
+  Future<void> _shareSong(MusicSong song) {
+    return showSongShareSheet(
+      context: context,
+      title: song.name,
+      artist: song.artist,
+      coverUrl: song.cover,
+      rid: song.rid.isNotEmpty ? song.rid : song.playRid,
+      qualityLabel: song.quality,
+      platformLabel: song.source.label,
+      palette: null,
+      dark: true,
+    );
+  }
+
   /// 曲目行长按：Apple 风格的悬浮预览 + 毛玻璃菜单，动作与行尾 ⋯ 同源。
   Future<void> _showSongContextMenu(BuildContext anchor, MusicSong song) async {
     final RenderBox? box = anchor.findRenderObject() as RenderBox?;
@@ -967,6 +983,11 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
             ? AppIcons.heartFilled
             : AppIcons.heartOutline,
         onTap: () => _toggleSongFavorite(song, musicBook(song)),
+      ),
+      IosContextAction(
+        label: '分享歌曲',
+        icon: AppIcons.share,
+        onTap: () => unawaited(_shareSong(song)),
       ),
     ];
     if (widget.onDownloadAll != null) {

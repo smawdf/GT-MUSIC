@@ -138,6 +138,7 @@ Future<void> showMoreActionsSheet({
   String? trackArtist,
   String? trackCoverUrl,
   VoidCallback? onShareLyrics,
+  VoidCallback? onShareSong,
   VoidCallback? onOpenArtist,
   // ── 歌词显示 ──────────────────────────────────────────────────────────
   // 非空才摆「歌词自动转简体」开关（播放条与播放页共用同一份持久化状态）。
@@ -182,6 +183,7 @@ Future<void> showMoreActionsSheet({
               trackArtist: trackArtist,
               trackCoverUrl: trackCoverUrl,
               onShareLyrics: onShareLyrics,
+              onShareSong: onShareSong,
               onOpenArtist: onOpenArtist,
               lyricSimplified: lyricSimplified,
               onToggleLyricSimplified: onToggleLyricSimplified,
@@ -220,6 +222,7 @@ class MoreActionsSheet extends StatefulWidget {
     this.trackArtist,
     this.trackCoverUrl,
     this.onShareLyrics,
+    this.onShareSong,
     this.onOpenArtist,
     this.lyricSimplified = true,
     this.onToggleLyricSimplified,
@@ -269,6 +272,7 @@ class MoreActionsSheet extends StatefulWidget {
   final String? trackArtist;
   final String? trackCoverUrl;
   final VoidCallback? onShareLyrics;
+  final VoidCallback? onShareSong;
   final VoidCallback? onOpenArtist;
 
   /// 歌词是否自动转简体（与设置页那一格同一份 `AppState.lyricSimplified`）。
@@ -580,6 +584,17 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
                 widget.onShareLyrics!.call();
               },
       ),
+      if (widget.onShareSong != null)
+        _QuickTile(
+          key: const ValueKey<String>('more-tile-share-song'),
+          icon: AppIcons.share,
+          label: '分享歌曲',
+          dark: _dark,
+          onTap: () {
+            Navigator.of(context).pop();
+            widget.onShareSong!.call();
+          },
+        ),
       _QuickTile(
         key: const ValueKey<String>('more-tile-open-artist'),
         icon: AppIcons.account,

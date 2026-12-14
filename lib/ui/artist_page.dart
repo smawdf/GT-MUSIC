@@ -35,6 +35,7 @@ import 'ios/sheet.dart';
 import 'ios/swipe_track_row.dart';
 import 'tint_face.dart';
 import 'toast.dart';
+import 'song_share_sheet.dart';
 
 /// 把歌手头像换成能当整页底图的大图。
 ///
@@ -2361,6 +2362,24 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     );
   }
 
+  /// 单曲分享：打开海报抽屉。
+  Future<void> _shareSong(MusicSong song) {
+    final fallback = _detail?.profile.cover.isNotEmpty == true
+        ? _detail!.profile.cover
+        : widget.row.cover;
+    return showSongShareSheet(
+      context: context,
+      title: song.name,
+      artist: song.artist,
+      coverUrl: song.cover.isNotEmpty ? song.cover : fallback,
+      rid: song.rid.isNotEmpty ? song.rid : song.playRid,
+      qualityLabel: song.quality,
+      platformLabel: song.source.label,
+      palette: null,
+      dark: true,
+    );
+  }
+
   /// 歌手页曲目行的 iOS 上下文菜单：下一首播放 / 加入队列 / 收藏或取消收藏 /
   /// 添加到歌单。与专辑页 / 歌单页保持同一套动作口径。
   Future<void> _showSongContextMenu(BuildContext anchor, MusicSong song) async {
@@ -2406,6 +2425,11 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           label: '添加到歌单',
           icon: AppIcons.playlistAdd,
           onTap: () => showAddToPlaylistSheet(context: context, song: song),
+        ),
+        IosContextAction(
+          label: '分享歌曲',
+          icon: AppIcons.share,
+          onTap: () => unawaited(_shareSong(song)),
         ),
         if (widget.onDownloadAll != null)
           IosContextAction(
