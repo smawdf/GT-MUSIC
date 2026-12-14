@@ -498,5 +498,73 @@ void main() {
       await tester.pump();
       expect(tester.element(find.byKey(pageKey)), same(originalElement));
     });
+
+    testWidgets('音乐模式收起末段只淡出底图，共享封面/页面不受外层 Opacity 影响', (
+      tester,
+    ) async {
+      // 曲线边界校验：<=0.02 彻底让位给真实液态玻璃，>=0.16 满不透明零 saveLayer。
+      expect(playerBackdropHandoffAlpha(0.0), 0.0);
+      expect(playerBackdropHandoffAlpha(0.02), 0.0);
+      expect(playerBackdropHandoffAlpha(0.08), greaterThan(0.0));
+      expect(playerBackdropHandoffAlpha(0.08), lessThan(0.5));
+      expect(playerBackdropHandoffAlpha(kPlayerMiniShellFadeEnd), 1.0);
+      expect(playerBackdropHandoffAlpha(0.5), 1.0);
+
+      final controller = AnimationController(
+        vsync: const TestVSync(),
+        value: 0.2,
+      );
+      addTearDown(controller.dispose);
+      const bgKey = ValueKey<String>('music-bg');
+      const pageKey = ValueKey<String>('music-page');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlayerSheetTransition(
+            progress: controller,
+            source: const Rect.fromLTWH(20, 700, 350, 44),
+            target: const Rect.fromLTWH(0, 0, 390, 844),
+            backdrop: const Color(0xFF141822),
+            background: const SizedBox.expand(key: bgKey),
+            childOwnsContentFade: true,
+            reduced: false,
+            child: const SizedBox.expand(key: pageKey),
+          ),
+        ),
+      );
+
+      double bgOpacity() => tester
+          .widget<Opacity>(
+            find
+                .ancestor(
+                  of: find.byKey(bgKey),
+                  matching: find.byType(Opacity),
+                )
+                .first,
+          )
+          .opacity;
+
+      // p=0.20：底图满不透明，页面外无 Opacity。
+      expect(bgOpacity(), 1.0);
+      expect(
+        find.ancestor(of: find.byKey(pageKey), matching: find.byType(Opacity)),
+        findsNothing,
+      );
+
+      // p=0.08：底图平滑融化，真实玻璃条透出。
+      controller.value = 0.08;
+      await tester.pump();
+      expect(bgOpacity(), closeTo(playerBackdropHandoffAlpha(0.08), 0.0001));
+      expect(bgOpacity(), lessThan(0.3));
+
+      // p=0.02：落位尾段底图归零，彻底消除灰空白胶囊；页面（含飞行封面）仍无外层 Opacity。
+      controller.value = 0.02;
+      await tester.pump();
+      expect(bgOpacity(), 0.0);
+      expect(
+        find.ancestor(of: find.byKey(pageKey), matching: find.byType(Opacity)),
+        findsNothing,
+      );
+    });
   });
 }

@@ -138,6 +138,21 @@ double playerFlightArtworkAlpha(double sheet, double headerOpacity) {
 double playerSurfaceAlpha(double progress) =>
     easeOutCubic(progress / kPlayerContentAppearStart);
 
+/// 音乐模式（`childOwnsContentFade`）收起/展开末段，背景层让位给底下真实液态玻璃
+/// 迷你条的不透明度曲线。
+///
+/// - `p >= kPlayerMiniShellFadeEnd (0.16)` 时恒为 `1.0`：`RenderOpacity` 短路零
+///   `saveLayer`，并严丝合缝盖住底下真实玻璃壳在 `p = 0.16` 处的显隐交接点。
+/// - `0.16 → 0.02` 按二次缓入迅速融化为 `0.0`，让真实液态玻璃胶囊、歌名和按钮在
+///   弹簧减速尾段清晰浮现；同时外层不套 `Opacity`，共享飞行封面仍全程 100% 不透明。
+double playerBackdropHandoffAlpha(double progress) {
+  const double fadeStart = 0.02;
+  final double t =
+      ((progress - fadeStart) / (kPlayerMiniShellFadeEnd - fadeStart))
+          .clamp(0.0, 1.0);
+  return t * t;
+}
+
 /// 播放页内容（PlayerSheetMotion.kt:62-64）：0.2 起淡入，0.8 全显。
 ///
 /// 曲线是 **easeOutCubic**，不是源码的 easeInCubic。源码的 easeIn 把 0.3–0.9
@@ -520,6 +535,7 @@ class PlayerSheetTransition extends StatelessWidget {
         ).clamp(0.0, rect.shortestSide / 2);
         final content = playerContentAlpha(p);
         final surface = playerSurfaceAlpha(p);
+        final backdropHandoff = playerBackdropHandoffAlpha(p);
         return Stack(
           fit: StackFit.expand,
           children: [
@@ -545,14 +561,18 @@ class PlayerSheetTransition extends StatelessWidget {
                     // 淡入（歌词 / 标题 / 控制区都挂 playerContentAlpha），
                     // 外层的 `Opacity(surface)` 只会把共享飞行封面一起做成
                     // 半透明：p=0.02 时封面才 27% 不透明，起飞/落地明显闪一下。
-                    // 于是这一档**不套**外层 Opacity，让封面从 p=0 起 100%
-                    // 连续飞行；其余模式仍按 surface 淡入。
+                    // 于是这一档**不套**外层 Opacity，只给下层 background 单独乘
+                    // backdropHandoff，既让封面从 p=0 起 100% 连续飞行，又在收起
+                    // 末段把背景平滑融化回真实液态玻璃迷你条，不再闪纯灰空白胶囊。
                     opacity: childOwnsContentFade ? null : surface,
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
                         if (background != null && childOwnsContentFade)
-                          RepaintBoundary(child: background!)
+                          Opacity(
+                            opacity: backdropHandoff,
+                            child: RepaintBoundary(child: background!),
+                          )
                         else if (background != null)
                           // 同一个 p 直接算 alpha，不再每帧新建 Animation
                           // （旧写法在 builder 里 `_PlayerAlpha(...).animate`
@@ -564,7 +584,13 @@ class PlayerSheetTransition extends StatelessWidget {
                             child: RepaintBoundary(child: background!),
                           )
                         else
-                          ColoredBox(color: backdrop),
+                          ColoredBox(
+                            color: childOwnsContentFade
+                                ? backdrop.withValues(
+                                    alpha: backdrop.a * backdropHandoff,
+                                  )
+                                : backdrop,
+                          ),
                         if (background != null && !childOwnsContentFade)
                           Opacity(
                             opacity: content.clamp(0.0, 1.0),
