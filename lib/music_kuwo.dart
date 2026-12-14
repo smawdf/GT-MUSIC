@@ -54,7 +54,10 @@ class KuwoMusicClient implements MusicClient {
     req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
     req.headers.set(HttpHeaders.refererHeader, 'https://m.kuwo.cn/');
     final resp = await req.close().timeout(timeout);
-    final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+    final body = await resp
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join()
+        .timeout(timeout);
     if (resp.statusCode != HttpStatus.ok) return Lrc.empty;
     final lrc = LyricParser.normalize(parseKuwoLrcBody(body));
     if (lrc.isNotEmpty) {
@@ -157,7 +160,10 @@ class KuwoMusicClient implements MusicClient {
         '(KHTML, like Gecko) Chrome/120.0 Safari/537.36',
       );
       final resp = await req.close().timeout(timeout);
-      final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+      final body = await resp
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join()
+          .timeout(timeout);
       if (resp.statusCode != HttpStatus.ok) {
         throw MusicFeedException('酷我 HTTP ${resp.statusCode}');
       }

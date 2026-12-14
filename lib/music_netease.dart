@@ -508,7 +508,10 @@ class NeteaseClient {
     // 完整字段（详情接口连 album.picUrl 都只在带标识时给）。
     req.headers.set(HttpHeaders.cookieHeader, _cookie);
     final resp = await req.close().timeout(_timeout);
-    final body = await resp.transform(utf8.decoder).join().timeout(_timeout);
+    final body = await resp
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join()
+        .timeout(_timeout);
     if (resp.statusCode != HttpStatus.ok) {
       throw SourceException(
         '网易云 HTTP ${resp.statusCode}',
@@ -528,7 +531,10 @@ class NeteaseClient {
     req.headers.set(HttpHeaders.userAgentHeader, 'lx-music-mobile/1.9.1');
     req.write(jsonEncode(body));
     final resp = await req.close().timeout(_timeout);
-    final text = await resp.transform(utf8.decoder).join().timeout(_timeout);
+    final text = await resp
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join()
+        .timeout(_timeout);
     if (resp.statusCode != HttpStatus.ok) {
       throw SourceException(
         'ikun HTTP ${resp.statusCode}',

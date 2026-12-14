@@ -55,7 +55,10 @@ class KuwoEndpoints {
     if (resp.statusCode != 200) {
       throw SourceException('HTTP ${resp.statusCode}');
     }
-    final url = (await resp.transform(utf8.decoder).join()).trim();
+    final url = (await resp
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .join())
+        .trim();
     if (url.startsWith('http')) {
       return url;
     }
@@ -69,7 +72,8 @@ class KuwoEndpoints {
     if (resp.statusCode != 200) {
       throw SourceException('HTTP ${resp.statusCode}');
     }
-    final body = await resp.transform(utf8.decoder).join();
+    final body =
+        await resp.transform(const Utf8Decoder(allowMalformed: true)).join();
     final j = jsonDecode(body);
     final u = (j is Map && j['data'] is Map) ? j['data']['url'] : null;
     if (u is! String || u.isEmpty) {

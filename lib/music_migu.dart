@@ -75,7 +75,10 @@ class MiguMusicClient implements MusicClient {
       final req = await _client.getUrl(uri).timeout(timeout);
       req.headers.set(HttpHeaders.userAgentHeader, 'Android_migu');
       final resp = await req.close().timeout(timeout);
-      final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+      final body = await resp
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join()
+          .timeout(timeout);
       if (resp.statusCode != HttpStatus.ok) {
         throw MusicFeedException('咪咕 HTTP ${resp.statusCode}');
       }

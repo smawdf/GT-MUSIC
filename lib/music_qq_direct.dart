@@ -171,7 +171,10 @@ class QqDirectClient {
     req.headers.contentType = ContentType.json;
     req.write(body);
     final resp = await req.close().timeout(timeout);
-    final text = await resp.transform(utf8.decoder).join().timeout(timeout);
+    final text = await resp
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join()
+        .timeout(timeout);
     if (resp.statusCode != HttpStatus.ok) {
       throw SourceException(
         'QQ 详情 HTTP ${resp.statusCode}',

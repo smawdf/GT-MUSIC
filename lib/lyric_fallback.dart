@@ -174,7 +174,10 @@ class LrclibFetcher implements LyricFetcher {
     final req = await _client.getUrl(uri).timeout(timeout);
     req.headers.set(HttpHeaders.userAgentHeader, 'GTListen/1.0 lyric');
     final resp = await req.close().timeout(timeout);
-    final text = await resp.transform(utf8.decoder).join().timeout(timeout);
+    final text = await resp
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join()
+        .timeout(timeout);
     // 404 / 204 = 没收录；其余非 2xx（尤其 5xx）与网络异常一律抛出。
     if (isLyricMissingStatus(resp.statusCode)) return null;
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
@@ -410,7 +413,10 @@ class KugouFetcher implements LyricFetcher {
     final req = await _client.getUrl(uri).timeout(timeout);
     req.headers.set(HttpHeaders.userAgentHeader, 'GTListen/1.0 lyric');
     final resp = await req.close().timeout(timeout);
-    final text = await resp.transform(utf8.decoder).join().timeout(timeout);
+    final text = await resp
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join()
+        .timeout(timeout);
     if (isLyricMissingStatus(resp.statusCode)) return null;
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw HttpException('HTTP ${resp.statusCode}', uri: uri);
@@ -443,7 +449,10 @@ class HttpTextTransport implements TextTransport {
     final req = await _client.getUrl(uri).timeout(timeout);
     req.headers.set(HttpHeaders.userAgentHeader, 'GTListen/1.0 lyric');
     final resp = await req.close().timeout(timeout);
-    final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+    final body = await resp
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join()
+        .timeout(timeout);
     // 404 / 204 是真「没这个文件」；5xx 与超时是没连上，必须抛出去。
     if (isLyricMissingStatus(resp.statusCode)) return null;
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
@@ -674,7 +683,10 @@ class QqFetcher implements LyricFetcher {
     req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
     req.headers.set(HttpHeaders.refererHeader, 'https://y.qq.com/');
     final resp = await req.close().timeout(timeout);
-    final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+    final body = await resp
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join()
+        .timeout(timeout);
     if (isLyricMissingStatus(resp.statusCode)) return null;
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw HttpException('HTTP ${resp.statusCode}', uri: uri);

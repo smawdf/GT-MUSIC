@@ -574,7 +574,10 @@ class KuwoCatalog {
     if (resp.statusCode != 200) {
       throw RemoteCatalogException('HTTP ${resp.statusCode}');
     }
-    return utf8.decodeStream(resp).timeout(_timeout);
+    return resp
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join()
+        .timeout(_timeout);
   }
 
   /// 宽松 JSON：先按标准解析，失败则把单引号字符串翻成双引号再解析。

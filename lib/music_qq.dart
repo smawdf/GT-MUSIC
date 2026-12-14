@@ -614,7 +614,10 @@ class QqMusicClient implements MusicClient {
     req.headers.set(HttpHeaders.userAgentHeader, _ua);
     req.headers.set(HttpHeaders.refererHeader, 'https://y.qq.com/');
     final resp = await req.close().timeout(timeout);
-    final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+    final body = await resp
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join()
+        .timeout(timeout);
     if (resp.statusCode != HttpStatus.ok) {
       final int code = resp.statusCode;
       throw MusicFeedException('QQ HTTP $code');

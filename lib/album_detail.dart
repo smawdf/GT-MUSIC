@@ -198,6 +198,7 @@ class AlbumDetailService {
       ),
       headers: const <String, String>{'Referer': 'https://y.qq.com/'},
     );
+    if (d['code'] is int && d['code'] != 0) return _fallback(playlist);
     final data = d['data'] is Map
         ? (d['data'] as Map).cast<String, dynamic>()
         : const <String, dynamic>{};
@@ -235,7 +236,7 @@ class AlbumDetailService {
     final req = await _client.getUrl(uri);
     req.headers.set(HttpHeaders.userAgentHeader, _ua);
     final res = await req.close().timeout(const Duration(seconds: 10));
-    final raw = await res.transform(utf8.decoder).join();
+    final raw = await res.transform(const Utf8Decoder(allowMalformed: true)).join();
     final decoded = json.decode(raw.replaceAll("'", '"'));
     final d = decoded is Map
         ? decoded.cast<String, dynamic>()
@@ -305,7 +306,7 @@ class AlbumDetailService {
     req.headers.set(HttpHeaders.userAgentHeader, _ua);
     headers.forEach(req.headers.set);
     final res = await req.close().timeout(const Duration(seconds: 10));
-    final body = await res.transform(utf8.decoder).join();
+    final body = await res.transform(const Utf8Decoder(allowMalformed: true)).join();
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw HttpException('HTTP ${res.statusCode}', uri: uri);
     }

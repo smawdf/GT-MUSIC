@@ -1068,7 +1068,7 @@ class ArtistDetailService {
     final req = await _client.getUrl(uri);
     req.headers.set(HttpHeaders.userAgentHeader, _ua);
     final res = await req.close().timeout(const Duration(seconds: 10));
-    final body = await res.transform(utf8.decoder).join();
+    final body = await res.transform(const Utf8Decoder(allowMalformed: true)).join();
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw HttpException('HTTP ${res.statusCode}', uri: uri);
     }
@@ -1096,7 +1096,7 @@ class ArtistDetailService {
     req.headers.set(HttpHeaders.userAgentHeader, _ua);
     headers.forEach(req.headers.set);
     final res = await req.close().timeout(const Duration(seconds: 10));
-    final body = await res.transform(utf8.decoder).join();
+    final body = await res.transform(const Utf8Decoder(allowMalformed: true)).join();
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw HttpException('HTTP ${res.statusCode}', uri: uri);
     }

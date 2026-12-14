@@ -390,7 +390,10 @@ class KugouMusicClient implements MusicClient {
       req.headers.set(e.key, e.value);
     }
     final resp = await req.close().timeout(timeout);
-    final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+    final body = await resp
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join()
+        .timeout(timeout);
     if (resp.statusCode != HttpStatus.ok) {
       final int code = resp.statusCode;
       throw MusicFeedException('酷狗 HTTP $code');
@@ -907,7 +910,10 @@ Future<Map<String, Object?>> _kugouJson(
       final int code = resp.statusCode;
       throw SourceException('酷狗 HTTP $code', kind: _kindOf(code));
     }
-    body = await resp.transform(utf8.decoder).join().timeout(timeout);
+    body = await resp
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join()
+        .timeout(timeout);
   } on SourceException {
     rethrow;
   } on TimeoutException {
