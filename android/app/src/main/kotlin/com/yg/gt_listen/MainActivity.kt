@@ -1,15 +1,18 @@
 package com.yg.gt_listen
 
 import android.Manifest
+import android.content.ClipData
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.AssetFileDescriptor
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.database.Cursor
+import android.provider.OpenableColumns
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -29,8 +32,13 @@ import io.flutter.embedding.engine.FlutterEngine
 import android.net.Uri as AndroidUri
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+
+/// 一条待分享文件的原生快照（Dart 侧 name/bytes/mime 的强类型副本）。
+private data class ShareItem(val name: String, val bytes: ByteArray, val mime: String?)
 
 // 媒体会话要求宿主 Activity 继承 AudioServiceActivity（而非 FlutterActivity）：
 // 它把同一个 FlutterEngine 共享给 AudioService，通知点击、媒体键、耳机线控
@@ -44,6 +52,13 @@ class MainActivity : AudioServiceActivity() {
     // 互相覆盖；结果经 runOnUiThread 回到主线程再 result.success。onDestroy
     // 里 shutdown，Activity 走了就不再有新任务。
     private val backgroundExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+
+    // 外部“用 GT Music 打开 / 分享到 GT Music”的入站文件桥：Dart 侧
+    // listen 之前先按 ACTION 读一次 pending，再注册 consumePending；引擎还没
+    // 起来时收到的 intent 先攒在这里，不丢。
+    private var incomingImportChannel: MethodChannel? = null
+    private var incomingImportReady: Boolean = false
+    private val pendingImportFiles = mutableListOf<Map<String, Any>>()
 
     // 原生音效实例按 audio session id 复用。越界/设备异常一律吞掉，绝不让
     // 音效设置把播放页带崩。Equalizer 与 LoudnessEnhancer 在 onDestroy 释放。
@@ -170,6 +185,14 @@ class MainActivity : AudioServiceActivity() {
         super.onCreate(savedInstanceState)
         requestNotificationPermission()
         requestAudioReadPermissionIfNeeded()
+        // launchMode=singleTop，冷启动由这里接；热启动走 onNewIntent。
+        handleIncomingImportIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingImportIntent(intent)
     }
 
     private fun audioReadPermission(): String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -340,6 +363,24 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // 入站导入：Dart 侧先 consumePending 拿到冷启动期间攒下的文件，
+        // 之后原生侧才向 onFiles 推。重复调用只 drain 一次，绝不重复导入。
+        incomingImportChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            INCOMING_IMPORT_CHANNEL,
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "consumePending" -> {
+                        incomingImportReady = true
+                        val copy = pendingImportFiles.toList()
+                        pendingImportFiles.clear()
+                        result.success(copy)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
         val widgetChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             HOME_WIDGET_CHANNEL,
@@ -769,9 +810,290 @@ class MainActivity : AudioServiceActivity() {
                             }
                         }
                     }
+                    "shareFiles" -> {
+                        // 参数只在这里（主线程）读；MethodCall 不能跨线程使用。
+                        @Suppress("UNCHECKED_CAST")
+                        val rawFiles = (call.arguments as? Map<*, *>)?.get("files") as? List<Map<*, *>>
+                            ?: emptyList()
+                        val title = call.argument<String>("title") ?: "gt_music"
+                        val text = call.argument<String>("text") ?: ""
+                        if (rawFiles.isEmpty()) {
+                            result.success(false)
+                        } else {
+                            // 每个条目按 Dart 侧约定取 name/bytes/mime，先拷成强类型快照：
+                            // 后台线程不再碰 MethodCall，也不必重复做 unchecked cast。
+                            val files = rawFiles.mapNotNull { raw ->
+                                val bytes = raw["bytes"] as? ByteArray ?: return@mapNotNull null
+                                val name = (raw["name"] as? String)?.ifBlank { null } ?: return@mapNotNull null
+                                ShareItem(name, bytes, raw["mime"] as? String)
+                            }
+                            try {
+                                backgroundExecutor.execute {
+                                    val uris = writeShareFiles(files)
+                                    runOnUiThread {
+                                        if (uris.isEmpty()) {
+                                            result.success(false)
+                                            return@runOnUiThread
+                                        }
+                                        try {
+                                            // Android 10+ 只给 ClipData 里的 URI 授权：
+                                            // 多文件分享必须把每个 URI 都塞进 ClipData，
+                                            // 否则接收方只能读第一个，其余全是 SecurityException。
+                                            val sendIntent = if (uris.size == 1) {
+                                                Intent(Intent.ACTION_SEND).apply {
+                                                    type = files[0].mime?.takeIf { it.isNotBlank() } ?: "*/*"
+                                                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                                                    clipData = ClipData.newUri(contentResolver, title, uris[0])
+                                                }
+                                            } else {
+                                                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                                    type = "*/*"
+                                                    putParcelableArrayListExtra(
+                                                        Intent.EXTRA_STREAM,
+                                                        ArrayList(uris),
+                                                    )
+                                                    val clip = ClipData.newUri(contentResolver, title, uris[0])
+                                                    for (i in 1 until uris.size) {
+                                                        clip.addItem(ClipData.Item(uris[i]))
+                                                    }
+                                                    clipData = clip
+                                                }
+                                            }
+                                            if (text.isNotBlank()) {
+                                                sendIntent.putExtra(Intent.EXTRA_TEXT, text)
+                                            }
+                                            sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            startActivity(Intent.createChooser(sendIntent, title))
+                                            result.success(true)
+                                        } catch (e: Exception) {
+                                            result.success(false)
+                                        }
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                // 线程池已 shutdown（Activity 正在销毁）：如实回报失败。
+                                result.success(false)
+                            }
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    // ── 多文件分享 / 外部文件导入 ───────────────────────────────────────────
+
+    /// 把待分享文件写到 cacheDir/shared_sources，返回可供 FileProvider 分享的
+    /// content:// URI。文件名按分量防路径穿越，重名自动加 -2/-3 后缀；整段吞
+    /// 异常，任一文件写失败即整体失败（调用方回 false 给 Dart 侧回落）。
+    private fun writeShareFiles(files: List<ShareItem>): List<AndroidUri> {
+        val dir = File(cacheDir, "shared_sources")
+        try {
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { runCatching { if (it.isFile) it.delete() } }
+            }
+            if (!dir.exists() && !dir.mkdirs()) return emptyList()
+        } catch (e: Exception) {
+            return emptyList()
+        }
+        val uris = mutableListOf<AndroidUri>()
+        val used = mutableSetOf<String>()
+        for (file in files) {
+            val safe = sanitizeFileName(file.name)
+            var candidate = safe
+            var suffix = 2
+            while (!used.add(candidate)) {
+                val dot = safe.lastIndexOf('.')
+                candidate = if (dot > 0) {
+                    "${safe.substring(0, dot)}-$suffix${safe.substring(dot)}"
+                } else {
+                    "$safe-$suffix"
+                }
+                suffix++
+            }
+            val out = File(dir, candidate)
+            try {
+                out.outputStream().use { it.write(file.bytes) }
+                uris += androidx.core.content.FileProvider.getUriForFile(
+                    this, "$packageName.fileprovider", out
+                )
+            } catch (e: Exception) {
+                return emptyList()
+            }
+        }
+        return uris
+    }
+
+    /// 文件名防穿越：剥掉目录分量，空白/纯 "." ".." 回落到通用名，剩余
+    /// 控制字符也剔掉，绝不让外部传入的 name 写到 cache 目录之外。
+    private fun sanitizeFileName(raw: String): String {
+        var name = raw.trim()
+        // 不能只去目录前缀：WeChat 等来源会把 "../x.js" 整个塞进 DISPLAY_NAME，
+        // Android 的 File(dir, "../x.js") 会照着 .. 往上跳。先按分隔符切成
+        // 分量，逐个丢掉 "." / ".."，最后只保留最后一段正常文件名。
+        name = name.split('/', '\\')
+            .filter { it.isNotBlank() && it != "." && it != ".." }
+            .lastOrNull() ?: ""
+        name = name.replace(Regex("[\\u0000-\\u001F\\u007F]"), "")
+        if (name.isBlank() || name == "." || name == "..") name = "shared_file"
+        return name.take(120)
+    }
+
+    /// 冷/热启动接到的 VIEW / SEND / SEND_MULTIPLE intent：先在这里同步收集
+    /// URI（intent 不能跨线程），标记 consumed 防 onNewIntent 重复导入；真正
+    /// 的 I/O 丢到 backgroundExecutor，不堵首帧。
+    private fun handleIncomingImportIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action ?: return
+        if (action != Intent.ACTION_VIEW &&
+            action != Intent.ACTION_SEND &&
+            action != Intent.ACTION_SEND_MULTIPLE
+        ) return
+        if (intent.getBooleanExtra(IMPORT_CONSUMED_EXTRA, false)) return
+        try {
+            intent.putExtra(IMPORT_CONSUMED_EXTRA, true)
+        } catch (e: Exception) {
+            return
+        }
+        val uris = mutableListOf<AndroidUri>()
+        try {
+            when (action) {
+                Intent.ACTION_VIEW -> intent.data?.let { uris += it }
+                Intent.ACTION_SEND -> {
+                    val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM, AndroidUri::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                    }
+                    uri?.let { uris += it }
+                }
+                Intent.ACTION_SEND_MULTIPLE -> {
+                    val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, AndroidUri::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                    }
+                    if (list != null) uris += list
+                }
+            }
+        } catch (e: Exception) {
+            return // 畸形 extras 直接丢弃，绝不让启动崩掉。
+        }
+        // 只接本地内容：http(s) 交给浏览器，别在这里乱下载。
+        val localUris = uris.filter { uri ->
+            val scheme = try { uri.scheme } catch (e: Exception) { null }
+            // 只认小写 content/file；"FILE"/"Content" 之类混合大小写来自
+            // 不规范的 intent，交给系统处理，别在这里误读本地文件。
+            scheme == "content" || scheme == "file"
+        }
+        if (localUris.isEmpty()) return
+        try {
+            backgroundExecutor.execute {
+                val items = localUris.mapNotNull { readIncomingFile(it) }
+                runOnUiThread { deliverIncomingFiles(items) }
+            }
+        } catch (e: Exception) {
+            // 线程池已 shutdown（Activity 正在销毁）：静默丢弃。
+        }
+    }
+
+    /// 读取单个 URI：文件名走 OpenableColumns.DISPLAY_NAME，失败再退回
+    /// lastPathSegment / "shared_file"。按 32KB 分块读，最多读满 cap（8MB+
+    /// 1KB）：超限时不额外把这 8MB 塞进 Dart，只回一个超限标记，让 Dart 侧
+    /// 直接报干净的大小限制提示，而不是在这边 OOM 或者读爆内存。
+    private fun readIncomingFile(uri: AndroidUri): Map<String, Any>? {
+        var name = "shared_file"
+        var fd: AssetFileDescriptor? = null
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst()) {
+                    name = cursor.getString(idx)?.takeIf { it.isNotBlank() } ?: name
+                }
+            }
+        } catch (e: Exception) {
+            // 撤销授权 / 畸形 URI：下面继续用 lastPathSegment 兜底。
+        }
+        if (name == "shared_file") {
+            name = try {
+                uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "shared_file"
+            } catch (e: Exception) {
+                "shared_file"
+            }
+        }
+        name = sanitizeFileName(name)
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(32 * 1024)
+        var total = 0
+        var overLimit = false
+        // file:// 和部分 ROM 的 content provider 不支持 openAssetFileDescriptor，
+        // 拿不到就退回 openInputStream，两者都失败才放弃这个 URI。
+        try {
+            fd = contentResolver.openAssetFileDescriptor(uri, "r")
+        } catch (e: Exception) {
+            fd = null
+        }
+        try {
+            val input = fd?.createInputStream()
+                ?: contentResolver.openInputStream(uri)
+                ?: return null
+            input.use { stream ->
+                while (true) {
+                    val room = MAX_INCOMING_IMPORT_BYTES - total
+                    if (room <= 0) {
+                        overLimit = true
+                        break
+                    }
+                    val read = stream.read(buffer, 0, minOf(buffer.size, room))
+                    if (read < 0) break
+                    if (read > 0) {
+                        out.write(buffer, 0, read)
+                        total += read
+                    }
+                }
+            }
+            // 再探一个字节判断是否恰好卡在 cap：超限就把标记带回去。
+            if (!overLimit && total == MAX_INCOMING_IMPORT_BYTES) {
+                try {
+                    contentResolver.openInputStream(uri)?.use { probe ->
+                        if (probe.skip(MAX_INCOMING_IMPORT_BYTES.toLong()) == MAX_INCOMING_IMPORT_BYTES.toLong() &&
+                            probe.read() != -1
+                        ) overLimit = true
+                    }
+                } catch (e: Exception) {
+                    // 探不到就按未超限处理，已读的字节照常导入。
+                }
+            }
+        } catch (e: Exception) {
+            return null
+        } finally {
+            try { fd?.close() } catch (e: Exception) {}
+        }
+        val map = mutableMapOf<String, Any>(
+            "name" to name,
+            "bytes" to out.toByteArray(),
+            "size" to total,
+        )
+        if (overLimit) map["oversized"] = true
+        return map
+    }
+
+    /// 引擎就绪就立刻推 onFiles；否则攒着，等 Dart 调 consumePending 来取。
+    private fun deliverIncomingFiles(items: List<Map<String, Any>>) {
+        if (items.isEmpty()) return
+        val channel = incomingImportChannel
+        if (incomingImportReady && channel != null) {
+            try {
+                channel.invokeMethod("onFiles", items)
+            } catch (e: Exception) {
+                // 引擎已经不在了：转存待下次 consumePending。
+                pendingImportFiles.addAll(items)
+            }
+        } else {
+            pendingImportFiles.addAll(items)
+        }
     }
 
     // ── 应用内更新（GitHub Releases → APK → 系统安装器）────────────────────
@@ -1345,6 +1667,9 @@ class MainActivity : AudioServiceActivity() {
     }
 
     private companion object {
+        const val INCOMING_IMPORT_CHANNEL = "com.yg.gt_listen/incoming_import"
+        const val MAX_INCOMING_IMPORT_BYTES = 8 * 1024 * 1024 + 1024
+        const val IMPORT_CONSUMED_EXTRA = "gt_listen_import_consumed"
         const val NETWORK_CHANNEL = "com.yg.gt_listen/network"
         const val LOCAL_MUSIC_CHANNEL = "com.yg.gt_listen/local_music"
         const val HOME_WIDGET_CHANNEL = "com.yg.gt_listen/home_widget"

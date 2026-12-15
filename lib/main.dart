@@ -17,6 +17,7 @@ import 'audio_cache.dart';
 import 'cover_cache.dart';
 import 'queue.dart';
 import 'core/anim_scope.dart';
+import 'core/incoming_import_bridge.dart';
 import 'core/dock_compact.dart';
 import 'core/liquid_reveal_path.dart';
 import 'core/liquid_theme_audio.dart';
@@ -40,7 +41,7 @@ import 'home_feed.dart';
 import 'home_widget_bridge.dart';
 import 'local_music.dart';
 import 'kuwo_catalog.dart';
-import 'lx_seed.dart';
+import 'lx_script_file.dart';
 import 'lx_source.dart';
 import 'models.dart';
 import 'music_feed.dart';
@@ -1086,6 +1087,9 @@ class _ShellState extends State<Shell>
     _state = widget.testState ?? AppState();
     // 退后台要强存断点（见 didChangeAppLifecycleState）。
     WidgetsBinding.instance.addObserver(this);
+    // 外部「打开方式 / 分享到 GT Music」的文件回调：热启动由原生直接推 onFiles，
+    // 冷启动暂存的文件等 load 完成后再 consumePending（见 _boot）。
+    IncomingImportBridge.setHandler(_handleIncomingImportFiles);
     // 形变在进行时把大半径模糊收掉（订阅方见 lib/core/anim_scope.dart）。
     _playEnter.addListener(_syncSheetAnimating);
     // 形变起止各重建一次：中途首页要留着可见（见 build 里的 hideUnder），
@@ -1234,9 +1238,41 @@ class _ShellState extends State<Shell>
     }
   }
 
+  /// 外部应用分享 / 打开方式送进来的音源文件。
+  ///
+  /// 只做并表与提示：不碰文件选择器，也不碰播放队列。所有异常都吞掉，
+  /// 外部文件永远不能把 App 弄崩。
+  void _handleIncomingImportFiles(List<LxScannedFile> files) {
+    if (!mounted || files.isEmpty) return;
+    try {
+      final result = LxScriptImport.run(
+        files: files,
+        existing: _state.lxScripts,
+      );
+      if (result.changed > 0) {
+        _state.markLxScripts(result.scripts);
+      }
+      final added = result.added.length;
+      final updated = result.updated.length;
+      final skipped = result.skipped.length;
+      if (result.changed > 0) {
+        final parts = <String>[
+          if (added > 0) '新增 $added 条',
+          if (updated > 0) '更新 $updated 条',
+        ];
+        final suffix = skipped > 0 ? '（跳过 $skipped 条）' : '';
+        showToast('已导入：${parts.join('、')}$suffix');
+      } else if (skipped > 0) {
+        showToast('未导入：${result.skipped.first.reason}');
+      }
+    } on Object {
+      // 分享进来的文件是外部输入，解析失败只提示，不让 App 崩。
+      if (mounted) showToast('外部音源文件导入失败');
+    }
+  }
+
   Future<void> _boot() async {
-    // 彼此无依赖的初始加载并发进行；loadSettings 必须等 LxSeed 播完，
-    // 所以它和播放器初始化仍留在后面按序执行。
+    // 彼此无依赖的初始加载并发进行；播放器初始化仍留在后面按序执行。
     await Future.wait<void>(<Future<void>>[
       _state.load(),
       // 预热账号落盘的 raw-keyed 缓存：启动后首次读登录态零 Keystore IPC。
@@ -1246,10 +1282,6 @@ class _ShellState extends State<Shell>
           await const AccountStore().load();
         } catch (_) {}
       }(),
-      // 随包的社区音源脚本只在首次启动播一次；必须排在 loadSettings 之前 ——
-      // 脚本表是 loadSettings 从 prefs 读回来塞进 state 的（见 state.dart 的
-      // savedScripts 分支），播完再读才有内容。
-      LxSeed.seedIfNeeded(),
       _localMusic.load(),
     ]);
     if (!mounted) return;
@@ -1260,6 +1292,15 @@ class _ShellState extends State<Shell>
     // 监听只在下一次 notify 时才触发；冷启动必须先同步一次，否则脚本表 /
     // 脚本优先 / 主题开关在 init 甚至用户点 Play 之前都还是旧值（空表）。
     _onState();
+    // 冷启动时原生把分享文件攒在队列里；必须在 load/loadSettings 都完成、
+    // lxScripts 已经从盘上恢复之后再取，绝不能让空表覆盖已保存的脚本。
+    try {
+      final pending = await IncomingImportBridge.consumePending();
+      _handleIncomingImportFiles(pending);
+    } on Object {
+      // 桥接失败只影响这一次外部导入，不能拦住启动。
+    }
+    if (!mounted) return;
     // 预热已启用脚本的沙箱：冷启动第一次换源不必等 sandbox 冷初始化超时。
     if (_state.lxScripts.any((s) => s.enabled)) {
       unawaited(_lxHub.warmUpEnabled());
@@ -3103,6 +3144,7 @@ class _ShellState extends State<Shell>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    IncomingImportBridge.setHandler(null);
     _state.structuralChanges.removeListener(_onState);
     kCoverSeedChanges.removeListener(_onCoverSeedChange);
     _skinListened?.removeListener(_onSkinChanged);

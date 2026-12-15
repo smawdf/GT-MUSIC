@@ -10,6 +10,7 @@ import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
+import '../core/share_bridge.dart';
 import '../lx_catalog.dart';
 import '../lx_script.dart';
 import '../lx_script_file.dart';
@@ -20,6 +21,7 @@ import '../lx_source.dart';
 import '../state.dart';
 import 'confirm_sheet.dart';
 import 'ios/app_icons.dart';
+import 'ios/sheet.dart';
 import 'lx_test_sheet.dart';
 import 'ios/kit.dart';
 import 'pressable.dart';
@@ -79,6 +81,11 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
   bool _pasting = false;
   bool _urlOpen = false;
   bool _importingUrl = false;
+
+  /// 批量分享：选择模式、已勾选的脚本 id、是否正在调起分享。
+  bool _selecting = false;
+  final Set<String> _selectedIds = <String>{};
+  bool _sharing = false;
 
   /// 打开链接框时收起粘贴框（反之亦然），保证页面上始终只有一个「导入」按钮。
   void _openUrl() {
@@ -165,6 +172,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
     final after = <String, String>{for (final s in next) s.id: s.raw};
     _probes.removeWhere((id, _) => before[id] != after[id]);
     _updates.removeWhere((id, _) => before[id] != after[id]);
+    _syncSelection(next);
     widget.state.markLxScripts(next);
     setState(() {});
   }
@@ -753,6 +761,159 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
     );
   }
 
+  /// 进入/退出批量选择。进入时默认勾选启用的脚本；一条都没启用就全选。
+  void _toggleSelection() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (_selecting) {
+        _selecting = false;
+        _selectedIds.clear();
+        return;
+      }
+      final enabled = _scripts.where((s) => s.enabled).toList();
+      final targets = enabled.isNotEmpty ? enabled : _scripts;
+      _selectedIds
+        ..clear()
+        ..addAll(targets.map((s) => s.id));
+      _selecting = true;
+    });
+  }
+
+  /// 脚本表变化时同步选中集合：已删的 id 立即剔除，表空了直接退出选择模式。
+  void _syncSelection(List<LxScript> next) {
+    final ids = <String>{for (final s in next) s.id};
+    _selectedIds.retainWhere(ids.contains);
+    if (next.isEmpty) _selecting = false;
+  }
+
+  /// 已在 _apply / _fromFiles 等变更脚本表的地方调用此处不方便时，在 build 里
+  /// 统一兜一次：以当前 state 为准剔除陈旧 id，避免分享不存在的脚本。
+  void _pruneSelection() {
+    final ids = <String>{for (final s in _scripts) s.id};
+    if (_selectedIds.any((id) => !ids.contains(id)) ||
+        (_scripts.isEmpty && _selecting)) {
+      // build 期间不能 setState；直接改集合即可，下一次绘制就是干净的。
+      _selectedIds.retainWhere(ids.contains);
+      if (_scripts.isEmpty) _selecting = false;
+    }
+  }
+
+  /// 弹出批量分享动作表。三种出口：合集包 / 原始 .js / 保存到本地。
+  Future<void> _showShareSheet() async {
+    final selected = _scripts
+        .where((s) => _selectedIds.contains(s.id))
+        .toList(growable: false);
+    if (selected.isEmpty || _sharing) return;
+    HapticFeedback.selectionClick();
+    final choice = await showIosModalSheet<int>(
+      context: context,
+      isScrollControlled: false,
+      barrierColor: Colors.black.withValues(alpha: 0.35),
+      builder: (ctx) => _BatchShareSheet(count: selected.length),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 0) {
+      await _shareBundle(selected);
+    } else if (choice == 1) {
+      await _shareRawScripts(selected);
+    } else if (choice == 2) {
+      await _saveBundle(selected);
+    }
+  }
+
+  Future<void> _shareBundle(List<LxScript> selected) async {
+    setState(() => _sharing = true);
+    try {
+      final bytes = Uint8List.fromList(
+        utf8.encode(LxScriptBundle.encode(selected)),
+      );
+      final payload = ShareFilePayload(
+        name: LxScriptBundle.suggestedBundleFileName(selected),
+        bytes: bytes,
+        mimeType: 'application/json',
+      );
+      final ok = await ShareBridge.shareFiles(
+        files: <ShareFilePayload>[payload],
+        title: '分享音源合集包',
+      );
+      if (!mounted) return;
+      if (ok) {
+        setState(() {
+          _selecting = false;
+          _selectedIds.clear();
+        });
+        showToast('已调起分享（${selected.length} 条音源包）');
+      } else {
+        showToast('当前环境不支持系统分享，可改用“保存到本地”');
+      }
+    } on Object {
+      if (mounted) showToast('分享失败，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _sharing = false);
+    }
+  }
+
+  Future<void> _shareRawScripts(List<LxScript> selected) async {
+    setState(() => _sharing = true);
+    try {
+      final used = <String>{};
+      final payloads = <ShareFilePayload>[
+        for (final s in selected)
+          ShareFilePayload(
+            name: LxScriptBundle.suggestedScriptFileName(s, used: used),
+            bytes: Uint8List.fromList(utf8.encode(s.raw)),
+            mimeType: 'text/plain',
+          ),
+      ];
+      final ok = await ShareBridge.shareFiles(
+        files: payloads,
+        title: '分享音源脚本',
+      );
+      if (!mounted) return;
+      if (ok) {
+        setState(() {
+          _selecting = false;
+          _selectedIds.clear();
+        });
+        showToast('已调起分享（${selected.length} 个脚本文件）');
+      } else {
+        showToast('当前环境不支持系统分享，可改用“保存到本地”');
+      }
+    } on Object {
+      if (mounted) showToast('分享失败，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _sharing = false);
+    }
+  }
+
+  Future<void> _saveBundle(List<LxScript> selected) async {
+    setState(() => _sharing = true);
+    try {
+      final fileName = LxScriptBundle.suggestedBundleFileName(selected);
+      final bytes = Uint8List.fromList(
+        utf8.encode(LxScriptBundle.encode(selected)),
+      );
+      final uri = await FilePicker.saveFile(
+        dialogTitle: '保存音源合集包',
+        fileName: fileName,
+        mimeType: 'application/json',
+        bytes: bytes,
+      );
+      if (!mounted) return;
+      if (uri != null) {
+        setState(() {
+          _selecting = false;
+          _selectedIds.clear();
+        });
+        showToast('已保存音源合集包（${selected.length} 条）');
+      }
+    } on Object {
+      if (mounted) showToast('保存失败，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _sharing = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // 监听外部对脚本表的修改（如音源体检的「按结果排序 / 清理死链」、
@@ -772,6 +933,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
     // 若外部（体检清理等）删掉了脚本，及时剔除不再有效的待更新条目。
     final liveIds = <String>{for (final s in _scripts) s.id};
     _updates.removeWhere((id, _) => !liveIds.contains(id));
+    _pruneSelection();
 
     Widget importRow({
       required IconData icon,
@@ -878,12 +1040,36 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
       }
 
       final unhealthy = health != null && !health.ok;
+      final selected = _selectedIds.contains(script.id);
       return IosListRow(
+        onTap: _selecting
+            ? () {
+                HapticFeedback.selectionClick();
+                setState(() {
+                  if (selected) {
+                    _selectedIds.remove(script.id);
+                  } else {
+                    _selectedIds.add(script.id);
+                  }
+                });
+              }
+            : null,
+        leading: _selecting
+            ? Icon(
+                selected
+                    ? AppIcons.selectCircleFilled
+                    : AppIcons.selectCircle,
+                size: 22,
+                color: selected ? accent : MeiloSkin.faint(dark),
+              )
+            : null,
         title: script.name,
         titleMaxLines: 1,
         titleColor: unhealthy ? MeiloSkin.sub(dark) : null,
         subtitle: bits.isEmpty ? script.description : bits.join(' · '),
-        trailing: Row(
+        trailing: _selecting
+            ? null
+            : Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (hasUpdate) ...[
@@ -1093,7 +1279,7 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
             importRow(
               icon: AppIcons.upload,
               title: '从文件导入',
-              subtitle: '一次可以选多个 .js / .txt，单条上限 512 KB。',
+              subtitle: '长按可多选 .js / .txt，也支持导入 .json 音源合集包。',
               onTap: _fromFiles,
             ),
             importRow(
@@ -1132,6 +1318,14 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
               subtitle: '逐条检测当前音源的可用性与解析速度',
               onTap: _openTest,
             ),
+            if (_scripts.isNotEmpty)
+              importRow(
+                icon: AppIcons.share,
+                title: _selecting ? '退出批量分享' : '批量分享音源',
+                subtitle: '勾选多条音源，打包发给好友或导出原始脚本',
+                onTap: _toggleSelection,
+                color: _selecting ? accent : null,
+              ),
             importRow(
               icon: AppIcons.refresh,
               title: _checkingUpdates ? '检查中…' : '检查更新',
@@ -1213,6 +1407,79 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
         // 已导入清单也要有个标题：紧挨着上面两组动作，没有它的话第一行脚本
         // 看起来像是「测试与维护」里的又一项操作。
         _sectionHeader('已导入脚本（$enabledCount/${_scripts.length}）'),
+        if (_selecting)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(0, 0, 0, 8),
+            child: IosGroupedCard(
+              dark: dark,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: IosKit.rowInset,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          '已选 ${_selectedIds.length} / ${_scripts.length} 条',
+                          style: MeiloType.body(tracking).copyWith(
+                            color: MeiloSkin.text(dark),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 64,
+                        child: _pasteAction(
+                          label: _selectedIds.length == _scripts.length
+                              ? '全不选'
+                              : '全选',
+                          color: accent,
+                          filled: false,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              if (_selectedIds.length == _scripts.length) {
+                                _selectedIds.clear();
+                              } else {
+                                _selectedIds.addAll(
+                                  _scripts.map((s) => s.id),
+                                );
+                              }
+                            });
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 52,
+                        child: _pasteAction(
+                          label: '分享',
+                          color: accent,
+                          filled: true,
+                          onTap: (_selectedIds.isEmpty || _sharing)
+                              ? null
+                              : _showShareSheet,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 52,
+                        child: _pasteAction(
+                          label: '取消',
+                          color: MeiloSkin.sub(dark),
+                          filled: false,
+                          onTap: _toggleSelection,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         if (_scripts.isEmpty)
           IosEmpty(
             icon: AppIcons.hub,
@@ -1224,6 +1491,162 @@ class _LxScriptsPageState extends State<LxScriptsPage> {
             children: [for (final script in _scripts) scriptRow(script)],
           ),
       ],
+    );
+  }
+}
+
+/// 批量分享动作表：跟 [confirmDestructive] 同一套毛玻璃抽屉 + 分组卡样式。
+/// 返回 0 = 合集包，1 = 原始 .js，2 = 保存到本地。
+class _BatchShareSheet extends StatelessWidget {
+  const _BatchShareSheet({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = iosIsDark(context);
+    final tracking = iosTracking(context);
+    final accent = iosAccent(context);
+
+    Widget option({
+      required IconData icon,
+      required String title,
+      required String subtitle,
+      required int index,
+    }) =>
+        Pressable(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            Navigator.of(context).pop(index);
+          },
+          builder: (context, pressed) => Container(
+            color: pressed
+                ? MeiloSkin.hairline(dark).withValues(alpha: 0.5)
+                : null,
+            padding: const EdgeInsets.symmetric(
+              horizontal: IosKit.rowInset,
+              vertical: 12,
+            ),
+            child: Row(
+              children: <Widget>[
+                Icon(icon, size: 22, color: accent),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        title,
+                        style: MeiloType.body(tracking).copyWith(
+                          color: MeiloSkin.text(dark),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitle,
+                        style: MeiloType.footnote(tracking).copyWith(
+                          color: MeiloSkin.sub(dark),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          MeiloSkin.pagePad,
+          0,
+          MeiloSkin.pagePad,
+          10,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 36,
+              height: 5,
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(
+                color: MeiloSkin.hairline(dark),
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+            IosGroupedCard(
+              dark: dark,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    IosKit.rowInset,
+                    16,
+                    IosKit.rowInset,
+                    14,
+                  ),
+                  child: Text(
+                    '分享 $count 条音源',
+                    textAlign: TextAlign.center,
+                    style: MeiloType.headline(tracking),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            IosGroupedCard(
+              dark: dark,
+              children: <Widget>[
+                option(
+                  icon: AppIcons.share,
+                  title: '分享音源合集包（推荐）',
+                  subtitle: '打包为 1 个 .json 文件，微信发送更稳，好友可一键批量导入',
+                  index: 0,
+                ),
+                option(
+                  icon: AppIcons.data,
+                  title: '分享原始脚本（.js）',
+                  subtitle: '分别导出 $count 个 .js 文件，兼容洛雪等其他播放器',
+                  index: 1,
+                ),
+                option(
+                  icon: AppIcons.download,
+                  title: '保存音源合集包到本地',
+                  subtitle: '导出 .json 文件到手机存储，方便发群文件或备份',
+                  index: 2,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            IosGroupedCard(
+              dark: dark,
+              children: <Widget>[
+                Pressable(
+                  onTap: () => Navigator.of(context).pop(),
+                  builder: (context, pressed) => Container(
+                    height: 52,
+                    alignment: Alignment.center,
+                    color: pressed
+                        ? MeiloSkin.hairline(dark).withValues(alpha: 0.5)
+                        : null,
+                    child: Text(
+                      '取消',
+                      style: MeiloType.body(tracking).copyWith(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                        color: MeiloSkin.text(dark),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

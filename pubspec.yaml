@@ -109,7 +109,3 @@ flutter:
     # LX 音源脚本的运行时 preload（洛雪脚本契约的 JS 实现，纯算力，无依赖）。
     # 单文件、约 27KB，跟着 app 走，不做远程热更。
     - assets/lx/
-    # 随包播下的社区音源脚本（六个，首次启动导入一次，见 lib/lx_seed.dart）。
-    # 目录级声明不会递归，assets/lx/ 只含 lx-preload.js，脚本要单独列。
-    - assets/lx/scripts/
-

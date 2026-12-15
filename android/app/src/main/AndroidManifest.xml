@@ -47,6 +47,54 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- “用 GT Music 打开”：脚本 / JSON / 文本文件。content/file scheme
+                 覆盖微信、QQ、文件管理器以及第三方文件选择器的分享。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="content"/>
+                <data android:scheme="file"/>
+                <data android:mimeType="application/json"/>
+                <data android:mimeType="text/javascript"/>
+                <data android:mimeType="application/javascript"/>
+                <data android:mimeType="application/x-javascript"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
+            <!-- octet-stream 兜底：只接脚本 / JSON / 文本文件名，绝不抢 APK/PDF/ZIP。
+                 有些来源（含微信的缓存目录）拿不到真实 MIME，只能靠文件名兜底；
+                 pathPattern 前半段用于匹配带点前缀的路径（如 1.js 被命名成 a.1.js）。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="content"/>
+                <data android:scheme="file"/>
+                <data android:host="*"/>
+                <data android:mimeType="application/octet-stream"/>
+                <data android:pathPattern=".*\\.js"/>
+                <data android:pathPattern=".*\\..*\\.js"/>
+                <data android:pathPattern=".*\\.mjs"/>
+                <data android:pathPattern=".*\\..*\\.mjs"/>
+                <data android:pathPattern=".*\\.json"/>
+                <data android:pathPattern=".*\\..*\\.json"/>
+                <data android:pathPattern=".*\\.txt"/>
+                <data android:pathPattern=".*\\..*\\.txt"/>
+            </intent-filter>
+            <!-- “分享到 GT Music”：单文件和多文件，微信/QQ/文件管理器都能把
+                 源码、配置、文本丢进来。octet-stream 只为兜底，文件名仍由
+                 MainActivity 侧截断到 8MB 并做类型校验。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="application/json"/>
+                <data android:mimeType="text/javascript"/>
+                <data android:mimeType="application/javascript"/>
+                <data android:mimeType="application/x-javascript"/>
+                <data android:mimeType="text/plain"/>
+                <data android:mimeType="application/octet-stream"/>
+            </intent-filter>
         </activity>
         <!-- 媒体会话前台服务：通知栏播放控制 / 锁屏 / 蓝牙按键 由它承载。
              foregroundServiceType 必须是 mediaPlayback，否则 Android 14 起

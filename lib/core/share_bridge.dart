@@ -17,7 +17,12 @@ import 'dart:ui' show ImageByteFormat;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart'
-    show Clipboard, ClipboardData, MethodChannel, MissingPluginException;
+    show
+        Clipboard,
+        ClipboardData,
+        MethodChannel,
+        MissingPluginException,
+        PlatformException;
 import 'package:flutter/widgets.dart' show GlobalKey;
 
 import '../music_platform.dart';
@@ -26,6 +31,19 @@ typedef ShareImageHandler =
     Future<bool> Function(Uint8List pngBytes, String title, String text);
 typedef SaveImageHandler = Future<bool> Function(Uint8List pngBytes);
 typedef ShareTextHandler = Future<bool> Function(String title, String text);
+
+/// 一个待分享给系统/其它应用的文件。
+final class ShareFilePayload {
+  const ShareFilePayload({
+    required this.name,
+    required this.bytes,
+    this.mimeType = 'application/octet-stream',
+  });
+
+  final String name;
+  final Uint8List bytes;
+  final String mimeType;
+}
 
 abstract final class ShareBridge {
   static const MethodChannel _channel = MethodChannel('com.yg.gt_listen/share');
@@ -98,6 +116,39 @@ abstract final class ShareBridge {
       });
       return ok ?? false;
     } on MissingPluginException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 把多个文件一次性交给原生分享面板（音源合集 / 批量导出）。
+  static Future<bool> shareFiles({
+    required List<ShareFilePayload> files,
+    String title = '分享音源',
+    String text = '',
+  }) async {
+    if (files.isEmpty) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>(
+        'shareFiles',
+        <String, Object>{
+          'files': [
+            for (final f in files)
+              <String, Object>{
+                'name': f.name,
+                'bytes': f.bytes,
+                'mime': f.mimeType,
+              },
+          ],
+          'title': title,
+          'text': text,
+        },
+      );
+      return ok ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
       return false;
     } catch (_) {
       return false;

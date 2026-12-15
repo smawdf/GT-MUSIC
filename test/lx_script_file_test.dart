@@ -47,7 +47,10 @@ void main() {
       expect(LxScriptImport.acceptsName('甲源.JS'), isTrue);
       expect(LxScriptImport.acceptsName('甲源.mjs'), isTrue);
       expect(LxScriptImport.acceptsName('甲源.txt'), isTrue);
-      expect(LxScriptImport.acceptsName('甲源.json'), isFalse);
+      expect(LxScriptImport.acceptsName('甲源.json'), isTrue);
+      expect(LxScriptImport.acceptsName('甲源.JSON'), isTrue);
+      expect(LxScriptImport.acceptsName('甲源.mp3'), isFalse);
+      expect(LxScriptImport.acceptsName('甲源.pdf'), isFalse);
       expect(LxScriptImport.acceptsName('甲源'), isFalse);
       expect(LxScriptImport.acceptsName('甲源.'), isFalse);
     });
@@ -56,13 +59,17 @@ void main() {
       final r = LxScriptImport.run(
         files: [
           const LxScannedFile('封面.png', <int>[1, 2, 3]),
+          const LxScannedFile('手册.pdf', <int>[1, 2, 3]),
         ],
         existing: const <LxScript>[],
       );
       expect(r.changed, 0);
-      expect(r.total, 1);
-      expect(r.skipped.single.fileName, '封面.png');
-      expect(r.skipped.single.reason, contains('不是脚本文件'));
+      expect(r.total, 2);
+      expect(r.skipped.map((e) => e.fileName), <String>['封面.png', '手册.pdf']);
+      for (final s in r.skipped) {
+        expect(s.reason, contains('不是脚本文件'));
+        expect(s.reason, contains('.json'));
+      }
     });
 
     test('空文件与读不出来的文件都算跳过', () {
@@ -178,6 +185,200 @@ void main() {
       expect(r.changed, 0);
       expect(r.skipped, isEmpty);
       expect(r.scripts, isEmpty);
+    });
+  });
+
+  group('JSON 音源包', () {
+    test('普通非 bundle JSON 被明确拒收', () {
+      final r = LxScriptImport.run(
+        files: [fileOf('随便.json', '{"hello": 1}')],
+        existing: const <LxScript>[],
+      );
+      expect(r.changed, 0);
+      expect(r.total, 1);
+      expect(r.skipped.single.reason, contains('不是 GT Music 音源包'));
+    });
+
+    test('encode -> run 单条往返，sourceUrl 与元数据被保留', () {
+      final source = LxScript.parse(
+        scriptA,
+        sourceUrl: 'https://example.com/a.js',
+      )!;
+      final json = LxScriptBundle.encode(
+        [source],
+        exportedAt: DateTime.utc(2024, 1, 2, 3, 4, 5),
+      );
+      final decoded = jsonDecode(json) as Map<String, Object?>;
+      expect(decoded['format'], kLxBundleFormat);
+      expect(decoded['version'], kLxBundleVersion);
+      expect(decoded['exportedAt'], '2024-01-02T03:04:05.000Z');
+
+      final r = LxScriptImport.run(
+        files: [fileOf('包.json', json)],
+        existing: const <LxScript>[],
+      );
+      expect(r.total, 1);
+      expect(r.added, <String>['甲源']);
+      expect(r.skipped, isEmpty);
+      expect(r.scripts.single.sourceUrl, 'https://example.com/a.js');
+      expect(r.scripts.single.raw, scriptA);
+      expect(r.scripts.single.version, '1.0.0');
+    });
+
+    test('多条往返；已有 enabled=false 在更新时保留', () {
+      final a = LxScript.parse(scriptA)!;
+      final existing = LxScriptStore.setEnabled(
+        LxScriptStore.upsert(const <LxScript>[], a),
+        a.id,
+        false,
+      );
+      final json = LxScriptBundle.encode([
+        LxScript.parse(scriptA2)!,
+        LxScript.parse(scriptB)!,
+      ]);
+      final r = LxScriptImport.run(
+        files: [fileOf('包.json', json)],
+        existing: existing,
+      );
+      expect(r.total, 2);
+      expect(r.added, <String>['乙源']);
+      expect(r.updated, <String>['甲源']);
+      expect(r.skipped, isEmpty);
+      expect(r.scripts.length, 2);
+      expect(
+        r.scripts.firstWhere((s) => s.id == a.id).enabled,
+        isFalse,
+      );
+      expect(r.scripts.firstWhere((s) => s.id == a.id).version, '2.0.0');
+    });
+
+    test('合集包与独立 .js 混在同一批导入', () {
+      final json = LxScriptBundle.encode([LxScript.parse(scriptA)!]);
+      final r = LxScriptImport.run(
+        files: [
+          fileOf('包.json', json),
+          fileOf('b.js', scriptB),
+        ],
+        existing: const <LxScript>[],
+      );
+      expect(r.total, 2);
+      expect(r.added, <String>['甲源', '乙源']);
+      expect(r.skipped, isEmpty);
+      expect(r.scripts.length, 2);
+    });
+
+    test('包内一条合法 + 一条超 512KB：合法入库，坏的进 skipped', () {
+      final huge = '/*!\n * @name 巨源\n * @author x\n */\n' +
+          List<String>.filled(kLxScriptMaxBytes, ' ').join();
+      final json = LxScriptBundle.encode([
+        LxScript.parse(scriptB)!,
+        LxScript(
+          id: 'huge',
+          name: '巨源',
+          author: 'x',
+          raw: huge,
+        ),
+      ]);
+      final r = LxScriptImport.run(
+        files: [fileOf('包.json', json)],
+        existing: const <LxScript>[],
+      );
+      expect(r.total, 2);
+      expect(r.added, <String>['乙源']);
+      expect(r.skipped, hasLength(1));
+      expect(r.skipped.single.fileName, contains('第 2 条'));
+      expect(r.skipped.single.reason, contains('512 KB'));
+      expect(r.scripts.length, 1);
+    });
+
+    test('包内条目没有正文也被跳过，其余条目照常导入', () {
+      final json = jsonEncode(<String, Object?>{
+        'format': kLxBundleFormat,
+        'version': kLxBundleVersion,
+        'scripts': <Object?>[
+          <String, Object?>{'name': '空条目'},
+          <String, Object?>{
+            'name': '乙源',
+            'raw': scriptB,
+          },
+        ],
+      });
+      final r = LxScriptImport.run(
+        files: [fileOf('包.json', json)],
+        existing: const <LxScript>[],
+      );
+      expect(r.total, 2);
+      expect(r.added, <String>['乙源']);
+      expect(r.skipped.single.reason, contains('缺少脚本正文'));
+    });
+
+    test('超过 8 MB 的包、空包、非 UTF-8 的 JSON 都干净拒收', () {
+      final big = LxScannedFile(
+        '巨大.json',
+        List<int>.filled(kLxBundleMaxBytes + 1, 0x20),
+      );
+      final empty = fileOf(
+        '空包.json',
+        jsonEncode(<String, Object?>{
+          'format': kLxBundleFormat,
+          'version': kLxBundleVersion,
+          'scripts': <Object?>[],
+        }),
+      );
+      final badBytes = LxScannedFile('坏字节.json', <int>[0xFF, 0xFE]);
+      final r = LxScriptImport.run(
+        files: [big, empty, badBytes],
+        existing: const <LxScript>[],
+      );
+      expect(r.total, 3);
+      expect(r.changed, 0);
+      expect(r.skipped, hasLength(3));
+      expect(r.skipped[0].reason, contains('8 MB'));
+      expect(r.skipped[1].reason, contains('没有可导入的脚本'));
+      expect(r.skipped[2].reason, contains('不是合法的 UTF-8 JSON'));
+    });
+
+    test('空 .json 文件按空文件处理', () {
+      const f = LxScannedFile('空.json', <int>[]);
+      final r = LxScriptImport.run(
+        files: const [f],
+        existing: const <LxScript>[],
+      );
+      expect(r.total, 1);
+      expect(r.skipped.single.reason, contains('空文件'));
+    });
+
+    test('建议文件名：清洗非法字符、单条带 .gtlx、多条按条数命名', () {
+      final weird = LxScript(
+        id: 'weird',
+        name: 'a/b\\c:*d?"e<f>g|h\x01',
+        raw: scriptA,
+      );
+      expect(
+        LxScriptBundle.suggestedBundleFileName([weird]),
+        'a_b_c__d__e_f_g_h_.gtlx.json',
+      );
+      expect(
+        LxScriptBundle.suggestedBundleFileName([
+          LxScript.parse(scriptA)!,
+          LxScript.parse(scriptB)!,
+        ]),
+        'GT音乐音源包_2条.json',
+      );
+    });
+
+    test('单文件建议名去重大小写不敏感，并回填 used', () {
+      final a = LxScript.parse(scriptA)!;
+      final used = <String>{'甲源.JS'};
+      expect(
+        LxScriptBundle.suggestedScriptFileName(a, used: used),
+        '甲源_2.js',
+      );
+      expect(
+        LxScriptBundle.suggestedScriptFileName(a, used: used),
+        '甲源_3.js',
+      );
+      expect(used, contains('甲源_3.js'));
     });
   });
 }
