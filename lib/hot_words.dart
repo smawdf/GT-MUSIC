@@ -173,7 +173,22 @@ class HotWords {
         continue;
       }
       final key = take.toLowerCase().replaceAll(RegExp(r'\s+'), '');
-      if (key.isNotEmpty && seen.add(key)) out.add(take);
+      if (key.isEmpty || !seen.add(key)) {
+        index++;
+        continue;
+      }
+      // 「我不难过李荣浩」这类把歌名和歌手黏在一起的词条丢掉，
+      // 保留先出现的干净短词；长词必须含短词且短词不架空长词语义。
+      if (key.length >= 6 &&
+          out.any(
+            (String kept) =>
+                kept.length >= 3 &&
+                key.contains(kept.toLowerCase().replaceAll(RegExp(r'\s+'), '')),
+          )) {
+        index++;
+        continue;
+      }
+      out.add(take);
       index++;
     }
     return out;

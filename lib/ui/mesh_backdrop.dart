@@ -75,12 +75,12 @@ double effectiveMeshBrightness(double baseBrightness, double averageLuminance) {
   return baseBrightness * (1.0 - 0.36 * t);
 }
 
-/// 流体背景的刷新间隔：约 30fps。
+/// 流体背景的刷新间隔：约 20fps。
 ///
-/// 背景是 0.25 rad/s 的慢流体，肉眼根本分不出 30 与 120fps；而 120Hz 手机上
-/// 每一帧都要重采样一次整屏（2 次纹理采样 + 抖动 + 暗角），白白多烧 75% 的
-/// GPU（Issue #9）。低于这个间隔的 tick 直接跳过，时间照样累加。
-const Duration kAmbientFlowFrameInterval = Duration(milliseconds: 32);
+/// 背景只有 0.25 rad/s 的慢漂移，30fps 与 120fps 肉眼无差；进一步放宽到
+/// 48ms（约 21fps）相对 32ms 又省掉 1/3 的整屏 GPU 重采样，而位移仍平滑
+/// （每帧相位变化约 0.012 rad）。低于这个间隔的 tick 直接跳过，时间照常累加。
+const Duration kAmbientFlowFrameInterval = Duration(milliseconds: 48);
 
 /// 全屏矩形的 shader 程序（进程级缓存）。
 ///

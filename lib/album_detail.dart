@@ -267,15 +267,93 @@ class AlbumDetailService {
 
   /// 咪咕专辑元信息：`MIGUM3.0/resource/album/v2.0`。
   Future<AlbumProfile> _migu(MusicPlaylist playlist) async {
+    final albumId = playlist.id > 0 ? playlist.id.toString() : playlist.mid;
     final d = await _getJson(
       Uri.parse(
         'https://app.c.nf.migu.cn/MIGUM3.0/resource/album/v2.0'
-        '?albumId=${playlist.id}',
+        '?albumId=$albumId',
       ),
     );
     final data = d['data'] is Map
         ? (d['data'] as Map).cast<String, dynamic>()
         : const <String, dynamic>{};
+    var title = _str(data['title']);
+    var artist = _str(data['singer']);
+    if (title.isEmpty && artist.isEmpty) {
+      // 数字专辑（resourceType=5）的 18 位 contentId 在 album/v2.0 里
+      // 没有元信息，得从 resourceinfo 的 resource[0] 拿，materialId 再回查
+      // album/v2.0 取干净的曲目数 / 发行日期 / 简介。
+      final info = await _getJson(
+        Uri.parse(
+          'https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do'
+          '?needSimple=00&resourceId=$albumId&resourceType=5',
+        ),
+        headers: const <String, String>{
+          HttpHeaders.userAgentHeader: 'Android_migu',
+        },
+      );
+      final resources = info['resource'];
+      Map<String, dynamic>? res;
+      if (resources is List && resources.isNotEmpty && resources.first is Map) {
+        res = (resources.first as Map).cast<String, dynamic>();
+      }
+      if (res != null) {
+        title = _str(res['title']);
+        artist = _str(res['singer']);
+        var cover = '';
+        final imgs = res['imgItem'] ?? res['imgItems'];
+        if (imgs is List) {
+          for (final item in imgs) {
+            if (item is Map) {
+              cover = _secure(_str(item['img']));
+              if (cover.isNotEmpty) break;
+            }
+          }
+        } else if (_str(imgs).isNotEmpty) {
+          cover = _secure(_str(imgs));
+        }
+        final total = _int(res['totalCount']);
+        var date = _str(res['publishDate']);
+        var desc = _str(res['summary']);
+        final materialId = _str(res['materialId']);
+        if (materialId.isNotEmpty && materialId != albumId && total <= 0) {
+          final more = await _getJson(
+            Uri.parse(
+              'https://app.c.nf.migu.cn/MIGUM3.0/resource/album/v2.0'
+              '?albumId=$materialId',
+            ),
+          );
+          final moreData = more['data'] is Map
+              ? (more['data'] as Map).cast<String, dynamic>()
+              : const <String, dynamic>{};
+          final moreTotal = _int(moreData['totalCount']);
+          if (moreTotal > 0) {
+            final moreImgs = moreData['imgItems'];
+            if (moreImgs is List) {
+              for (final item in moreImgs) {
+                if (item is Map) {
+                  final img = _secure(_str(item['img']));
+                  if (img.isNotEmpty) cover = img;
+                  break;
+                }
+              }
+            }
+          }
+          if (date.isEmpty) date = _str(moreData['publishDate']);
+          if (desc.isEmpty) desc = _str(moreData['summary']);
+        }
+        return AlbumProfile(
+          id: albumId,
+          source: MusicPlatform.migu,
+          name: title.isEmpty ? playlist.name : title,
+          artist: artist,
+          cover: cover.isNotEmpty ? cover : playlist.cover,
+          date: date,
+          trackCount: total,
+          desc: desc,
+        );
+      }
+    }
     var cover = '';
     final imgs = data['imgItems'];
     if (imgs is List) {
@@ -287,10 +365,10 @@ class AlbumDetailService {
       }
     }
     return AlbumProfile(
-      id: playlist.id.toString(),
+      id: albumId,
       source: MusicPlatform.migu,
-      name: _str(data['title']).isEmpty ? playlist.name : _str(data['title']),
-      artist: _str(data['singer']),
+      name: title.isEmpty ? playlist.name : title,
+      artist: artist,
       cover: cover.isEmpty ? playlist.cover : cover,
       date: _str(data['publishDate']),
       trackCount: _int(data['totalCount']),

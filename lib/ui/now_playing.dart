@@ -12,7 +12,6 @@ import 'package:flutter/services.dart';
 
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' as ui show ImageFilter;
 import 'dart:ui' show lerpDouble;
 
 import '../core/am_layout.dart';
@@ -405,9 +404,16 @@ String qualitySwitchResultToast({
 }
 
 class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
-  /// 错误横幅的毛玻璃核：类级缓存，避免每次 build 都新建滤镜。
-  static final ui.ImageFilter _kErrorBlur =
-      ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18);
+  /// 一次构造、长期复用的 merged listenable：动画builder 每帧重订阅会白白
+  /// 分配对象并反复走 addListener/removeListener，这里统一在 initState 备好。
+  late final Listenable _mergeFullBleed;
+  late final Listenable _mergeLyricPane;
+  late final Listenable _mergeQueuePane;
+  late final Listenable _mergeControls;
+  late final Listenable _mergeTitle;
+  late final Listenable _mergeArtwork;
+  late final Listenable _mergeVolume;
+  late final Listenable _mergeQueueHeader;
 
   /// 正在切换的目标档；非 null 时胶囊显示加载态并挡掉重复点击。
   MusicQuality? _switchingQuality;
@@ -794,6 +800,46 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    // 这些 merged listenable 只依赖 State 自己持有的 controller，一次构造即可；
+    // 放进 build/AnimatedBuilder 里会每帧新建并反复订阅/退订，动画越密越费。
+    _mergeFullBleed = Listenable.merge(<Listenable>[_lyric, _fullBleedBreath]);
+    _mergeLyricPane = Listenable.merge(<Listenable>[
+      _lyric,
+      _queue,
+      _queueHeader,
+      ?widget.sheetProgress,
+    ]);
+    _mergeQueuePane = Listenable.merge(<Listenable>[
+      _lyric,
+      _queue,
+      _queueHeader,
+      _queueHeaderOffset,
+      ?widget.sheetProgress,
+    ]);
+    _mergeControls = Listenable.merge(<Listenable>[
+      _controlsFade,
+      ?widget.sheetProgress,
+    ]);
+    _mergeTitle = Listenable.merge(<Listenable>[
+      _lyric,
+      _queueHeader,
+      _queueHeaderOffset,
+      ?widget.sheetProgress,
+    ]);
+    _mergeArtwork = Listenable.merge(<Listenable>[
+      _lyric,
+      _queue,
+      _queueHeader,
+      _queueHeaderOffset,
+      _artworkScaleSpring,
+      ?widget.sheetProgress,
+    ]);
+    _mergeVolume = Listenable.merge(<Listenable>[
+      _volume,
+      _volumePress,
+      _volumePulse,
+    ]);
+    _mergeQueueHeader = Listenable.merge(<Listenable>[_lyric, _queueHeader]);
     // 播放页三态都直接读 AppState 与队列，所以两个源都要盯住：外层 main.dart 的
     // ListenableBuilder 只盯 _state，队列（PlayQueue 是独立 ChangeNotifier）改了
     // 它不会重建 —— 「待播清单里拖一下顺序」就会看起来没反应。
@@ -1139,7 +1185,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   Widget _fullBleedLayer(double width, PlayPlan plan, double topInset) {
     final height = fullBleedArtworkHeight(width, plan);
     return AnimatedBuilder(
-      animation: Listenable.merge([_lyric, _fullBleedBreath]),
+      animation: _mergeFullBleed,
       builder: (context, child) {
         final fade = (1 - _lyric.value * 1.4).clamp(0.0, 1.0);
         if (fade <= 0.001 || _lyric.value >= 0.99) {
@@ -1279,12 +1325,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                 // 1. 歌词：比文字晚 8% 进场，从歌名行的位置往上顶。
                 Positioned.fill(
                   child: AnimatedBuilder(
-                    animation: Listenable.merge([
-                      _lyric,
-                      _queue,
-                      _queueHeader,
-                      ?sheetAnim,
-                    ]),
+                    animation: _mergeLyricPane,
                     builder: (context, child) {
                       final p = _lyric.value;
                       final q = _queue.value;
@@ -1343,13 +1384,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                 //    那半秒空白就是用户说的「切一下卡一下、历史还闪一下」。
                 Positioned.fill(
                   child: AnimatedBuilder(
-                    animation: Listenable.merge([
-                      _lyric,
-                      _queue,
-                      _queueHeader,
-                      _queueHeaderOffset,
-                      ?sheetAnim,
-                    ]),
+                    animation: _mergeQueuePane,
                     builder: (context, child) {
                       // 没打开过队列页时连子树都不挂：首次进入才 initState。
                       if (!_queuePrepared) return const SizedBox.shrink();
@@ -1404,10 +1439,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                 //    展开时错峰从下方轻柔上浮并微幅舒展（0.965→1），歌词态收起时往下滑出。
                 Positioned.fill(
                   child: AnimatedBuilder(
-                    animation: Listenable.merge([
-                      _controlsFade,
-                      ?sheetAnim,
-                    ]),
+                    animation: _mergeControls,
                     builder: (context, child) {
                       final p = _controlsFade.value;
                       final sheet = sheetAnim?.value ?? 1.0;
@@ -1448,12 +1480,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                   left: 0,
                   right: 0,
                   child: AnimatedBuilder(
-                    animation: Listenable.merge([
-                      _lyric,
-                      _queueHeader,
-                      _queueHeaderOffset,
-                      ?sheetAnim,
-                    ]),
+                    animation: _mergeTitle,
                     builder: (context, _) {
                       final p = _lyric.value.clamp(0.0, 1.0);
                       final sheet = sheetAnim?.value ?? 1.0;
@@ -1582,14 +1609,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
             builder: (context, _, _) => AnimatedBuilder(
               // 封面播放/暂停的弹簧也并进这一格：松手后那 300ms 只重跑这层
               // 封面（位置 / 缩放 / 投影），不再逐帧重建整页树。
-              animation: Listenable.merge([
-                _lyric,
-                _queue,
-                _queueHeader,
-                _queueHeaderOffset,
-                _artworkScaleSpring,
-                ?sheetAnim,
-              ]),
+              animation: _mergeArtwork,
               child: TrackArtworkSwitcher(
                 key: const ValueKey<String>('now-playing-artwork-switcher'),
                 trackKey: _trackKey,
@@ -1948,7 +1968,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     // 高对比度下不糊底、改用略高不透明度的实色横幅保证文字清晰。
     final highContrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
     final bannerBackground = MeiloSkin.text(!_dark).withValues(
-      alpha: highContrast ? 0.88 : 0.62,
+      alpha: highContrast ? 0.94 : 0.9,
     );
     final banner = Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -2007,12 +2027,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
         ignoring: false,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(14),
-          child: highContrast
-              ? banner
-              : BackdropFilter(
-                  filter: _kErrorBlur,
-                  child: banner,
-                ),
+          child: banner,
         ),
       ),
     );
@@ -3255,7 +3270,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     return SizedBox(
       height: AmLayout.volumeRowHeight,
       child: AnimatedBuilder(
-        animation: Listenable.merge([_volume, _volumePress, _volumePulse]),
+        animation: _mergeVolume,
         builder: (context, _) {
           final t = _volumePress.value;
           final v = _volume.volume.clamp(0.0, 1.0);
@@ -3537,7 +3552,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       if (mounted) _queueHeaderOffset.value = offset;
     },
     currentHeader: AnimatedBuilder(
-      animation: Listenable.merge([_lyric, _queueHeader]),
+      animation: _mergeQueueHeader,
       builder: (context, _) {
         // 与舞台上那行悬浮头部**共用**同一个 `_queueHeader` 进度做交叉淡入：
         // 队列打开到一半时两行各占一半不透明度，越过头就不再有 0/1 的硬切。

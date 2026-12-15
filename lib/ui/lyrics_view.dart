@@ -2245,10 +2245,17 @@ class _LyricsPaneState extends State<LyricsPane>
                 ],
               ],
             );
-            // 模糊包在每一行上、**包括当前行**（它的目标值是 0）：换行时上一行
-            // 从 0 渐糊到 22px、新行从 22px 渐清到 0，300ms 内完成。原来的写法
-            // 只给非当前行加滤镜，切行瞬间是硬切，像镜头「啪」一下换焦。
-            body = _LyricBlurLayer(sigma: sigma, child: body);
+            // 模糊只保留近处 ±2 行（换行时上一行/新行仍需 0↔目标 sigma 的
+            // 平滑过渡）。更远的行本来就靠 alpha 压暗、肉眼分不出额外模糊，
+            // 却要为每行各开一层 ImageFiltered —— 长歌词列表里这是纯浪费。
+            // browsing 态有效 sigma 为 0，也不再加层（测试另有覆盖）。
+            final blurred = sigma > 0 && offset.abs() <= 2;
+            if (blurred) {
+              body = _LyricBlurLayer(sigma: sigma, child: body);
+            } else {
+              // 不模糊的行也需要独立重绘边界：切行/点高光只脏这一行。
+              body = RepaintBoundary(child: body);
+            }
             // 行高固定（与当前行无关），所以这里用 SizedBox 而不是
             // AnimatedContainer：换行时不会因为「当前行/非当前行」的高度差
             // 触发一次 220ms 的高度动画 —— 那正是过去整页上下抽动的另一半。
@@ -2271,8 +2278,9 @@ class _LyricsPaneState extends State<LyricsPane>
               },
               child: row,
             );
-            // 圆角高光只包住视觉内容，不参与布局：alpha 为 0 时直接返回 row，
-            // 不多加一层、不改任何行高测量（_computeLineHeight / _heightFor）。
+            // 圆角高光只包住视觉内容，不参与布局。这里始终挂同一个
+            // DecoratedBox（无高光时用透明 BoxDecoration），点行不会把子树
+            // unmount/remount；透明装饰不产生绘制开销，行高测量也不变。
             Widget highlightedRow() => AnimatedBuilder(
               animation: _tapHighlight,
               child: cascaded,
@@ -2282,16 +2290,18 @@ class _LyricsPaneState extends State<LyricsPane>
                   dark: widget.dark,
                   reduced: Motion.reduced(context),
                 );
-                if (i != _tapHighlightIndex || alpha <= 0.001) {
-                  return inner!;
-                }
+                final highlight = i == _tapHighlightIndex && alpha > 0.001;
                 return DecoratedBox(
-                  key: ValueKey<String>('lyric-tap-highlight-$i'),
-                  decoration: BoxDecoration(
-                    color: (widget.dark ? Colors.white : Colors.black)
-                        .withValues(alpha: alpha),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+                  // key 只在有高光时挂：测试/语义查找不应命中透明占位层，
+                  // 但 widget 本身始终在树上，点行不触发 unmount/remount。
+                  key: highlight ? ValueKey<String>('lyric-tap-highlight-$i') : null,
+                  decoration: highlight
+                      ? BoxDecoration(
+                          color: (widget.dark ? Colors.white : Colors.black)
+                              .withValues(alpha: alpha),
+                          borderRadius: BorderRadius.circular(12),
+                        )
+                      : const BoxDecoration(),
                   child: inner!,
                 );
               },

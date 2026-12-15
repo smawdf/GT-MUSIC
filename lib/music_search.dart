@@ -1370,9 +1370,12 @@ List<MusicSearchRow> parseQqPlaylists(
     // dissid 在这个口子里是字符串（"7039749142"），_intOf 只认 num。
     final id = int.tryParse('${m['dissid'] ?? ''}') ?? _intOf(m['dissid']);
     if (name.isEmpty || id <= 0) continue;
-    final author = _strOf(_mapOrNull(m['creator'])?['name']);
+    final creator = _mapOrNull(m['creator']);
+    final author = _strOf(creator?['name']);
+    final encHostUin = _strOf(creator?['encrypt_uin']);
     final cover = _secure(_strOf(m['imgurl']));
     final count = _intOf(m['song_count']);
+    final songCount = count > 0 ? count : _intOf(m['songnum']);
     final plays = _intOf(m['listennum']);
     out.add(
       MusicSearchRow(
@@ -1382,16 +1385,19 @@ List<MusicSearchRow> parseQqPlaylists(
         title: name,
         subtitle: author,
         cover: cover,
-        meta: count > 0 ? '$count 首' : (plays > 0 ? compactCount(plays) : ''),
+        meta: songCount > 0
+            ? '$songCount 首'
+            : (plays > 0 ? compactCount(plays) : ''),
         playlist: MusicPlaylist(
           id: id,
           name: name,
           cover: cover,
           desc: author,
-          trackCount: count,
+          trackCount: songCount,
           playCount: plays,
           source: MusicPlatform.qq,
           kind: 'playlist',
+          mid: encHostUin,
         ),
       ),
     );

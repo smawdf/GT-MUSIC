@@ -615,6 +615,210 @@ void main() {
     });
   });
 
+  group('平台元数据补齐', () {
+    test('酷我 artistinfo 用 musicnum 而不是 songnum', () async {
+      final http = _FakeHttp((uri) {
+        if (uri.queryParameters['stype'] == 'artistinfo') {
+          return _Reply(
+            HttpStatus.ok,
+            "{'name':'测试歌手','musicnum':'1705','songnum':0}",
+          );
+        }
+        if (uri.queryParameters['stype'] == 'albumlist') {
+          return _Reply(HttpStatus.ok, "{'albumlist':[]}");
+        }
+        return _ok(<String, Object?>{'musiclist': <Object?>[]});
+      });
+      final svc = ArtistDetailService(
+        client: http,
+        songFetcher: (_) async => const <MusicSong>[],
+      );
+      final detail = await svc.load(
+        const MusicSearchRow(
+          kind: MusicSearchKind.artist,
+          source: MusicSearchSource.kuwo,
+          id: '99',
+          title: '测试歌手',
+        ),
+      );
+      expect(detail.profile.songCount, 1705);
+    });
+
+    test('酷我 musicnum/songnum 都缺时用曲目数兜底', () async {
+      final http = _FakeHttp((uri) {
+        if (uri.queryParameters['stype'] == 'artistinfo') {
+          return _Reply(HttpStatus.ok, "{'name':'测试歌手'}");
+        }
+        if (uri.queryParameters['stype'] == 'albumlist') {
+          return _Reply(HttpStatus.ok, "{'albumlist':[]}");
+        }
+        return _ok(<String, Object?>{
+          'musiclist': <Object?>[
+            <String, Object?>{'name': '歌一', 'id': 1, 'album': 'x'},
+          ],
+        });
+      });
+      final svc = ArtistDetailService(client: http);
+      final detail = await svc.load(
+        const MusicSearchRow(
+          kind: MusicSearchKind.artist,
+          source: MusicSearchSource.kuwo,
+          id: '7',
+          title: '测试歌手',
+        ),
+      );
+      expect(detail.profile.songCount, 1);
+    });
+
+    test('咪咕歌手档案解析 resource[0]', () {
+      final p = parseMiguArtistProfile(<String, Object?>{
+        'resource': <Object?>[
+          <String, Object?>{
+            'singer': '周杰伦',
+            'summary': '华语歌手',
+            'imgs': <Object?>[<String, Object?>{'img': '//p/1.jpg'}],
+          },
+        ],
+      });
+      expect(p.name, '周杰伦');
+      expect(p.desc, '华语歌手');
+      expect(p.cover, isNotEmpty);
+      expect(
+        parseMiguArtistProfile(<String, Object?>{'resource': <Object?>[]}).name,
+        '',
+      );
+    });
+
+    test('咪咕热门曲目解析 data.songItems[] 的 rid / 时长 / 封面', () {
+      final songs = parseMiguArtistSongs(<String, Object?>{
+        'data': <String, Object?>{
+          'songItems': <Object?>[
+            <String, Object?>{
+              'songId': '1143501713',
+              'contentId': '600927015009001083',
+              'copyrightId': '69075000319',
+              'songName': '即兴曲',
+              'singer': '周杰伦',
+              'album': '即兴曲',
+              'albumImgs': <Object?>[
+                <String, Object?>{'img': '/data/oss/a.webp'},
+              ],
+              'duration': 210,
+            },
+            <String, Object?>{
+              'songName': '无 contentId',
+              'singer': '周杰伦',
+            },
+          ],
+        },
+      });
+      expect(songs, hasLength(1));
+      expect(songs.single.source, MusicPlatform.migu);
+      expect(songs.single.rid, 'mg:600927015009001083:69075000319');
+      expect(songs.single.seconds, 210);
+      expect(songs.single.cover, contains('a.webp'));
+    });
+
+    test('咪咕歌手专辑解析按歌手过滤，空则保留全部', () {
+      final root = <String, Object?>{
+        'albumResultData': <String, Object?>{
+          'result': <Object?>[
+            <String, Object?>{
+              'albumId': '1',
+              'name': '甲',
+              'singer': '周杰伦',
+              'totalCount': '10',
+              'publishDate': '2025-01-02',
+            },
+            <String, Object?>{
+              'albumId': '2',
+              'name': '乙',
+              'singer': '别人',
+              'totalCount': '3',
+              'publishDate': '2026-03-04',
+            },
+          ],
+        },
+      };
+      final filtered = parseMiguArtistAlbums(root, name: '周杰伦');
+      expect(filtered.map((a) => a.name), orderedEquals(<String>['甲']));
+      expect(filtered.single.date, '2025.01.02');
+      final all = parseMiguArtistAlbums(root, name: '没人');
+      expect(all, hasLength(2));
+    });
+
+    test('咪咕歌手原生加载：档案 + 曲目 + 专辑', () async {
+      final http = _FakeHttp((uri) {
+        if (uri.path.contains('resourceinfo.do')) {
+          return _ok(<String, Object?>{
+            'resource': <Object?>[
+              <String, Object?>{
+                'singer': '周杰伦',
+                'miguSingerPicItems': <Object?>[
+                  <String, Object?>{'img': '//p/singer.jpg'},
+                ],
+              },
+            ],
+          });
+        }
+        if (uri.path.contains('singer/song')) {
+          return _ok(<String, Object?>{
+            'data': <String, Object?>{
+              'songItems': <Object?>[
+                <String, Object?>{
+                  'songId': '1143501713',
+                  'contentId': '600927015009001083',
+                  'songName': '即兴曲',
+                  'singer': '周杰伦',
+                  'length': 256,
+                },
+              ],
+            },
+          });
+        }
+        if (uri.path.contains('search_all.do')) {
+          return _ok(<String, Object?>{
+            'albumResultData': <String, Object?>{
+              'result': <Object?>[
+                <String, Object?>{
+                  'albumId': '1',
+                  'name': '即兴曲',
+                  'singer': '周杰伦',
+                  'totalCount': '1',
+                  'publishDate': '2025-01-02',
+                },
+              ],
+            },
+          });
+        }
+        return _ok(<String, Object?>{});
+      });
+      final svc = ArtistDetailService(client: http);
+      final detail = await svc.load(
+        const MusicSearchRow(
+          kind: MusicSearchKind.artist,
+          source: MusicSearchSource.migu,
+          id: '112',
+          title: '周杰伦',
+        ),
+      );
+      expect(detail.profile.source, MusicSearchSource.migu);
+      expect(detail.profile.name, '周杰伦');
+      expect(detail.songs.single.rid, 'mg:600927015009001083');
+      expect(detail.albums.single.name, '即兴曲');
+      expect(
+        http.calls.map((u) => u.host),
+        contains('pd.musicapp.migu.cn'),
+      );
+    });
+
+    test('咪咕档案与曲目都空时解析器回空，交给跨源兜底', () {
+      final empty = <String, Object?>{};
+      expect(parseMiguArtistProfile(empty).name, '');
+      expect(parseMiguArtistSongs(empty), isEmpty);
+    });
+  });
+
   group('动态兜底顺序（不再固定酷狗）', () {
     test('fallbackOrderFor 优先原平台，再按首选顺序，最后补齐其余平台', () {
       expect(

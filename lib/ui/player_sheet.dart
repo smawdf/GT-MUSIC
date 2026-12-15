@@ -504,12 +504,21 @@ class PlayerSheetTransition extends StatelessWidget {
                     fit: StackFit.expand,
                     children: [
                       if (background != null)
-                        // 直接读同一个 p 做 Opacity：`FadeTransition` 那种写法
-                        // 要在 builder 里每帧新建一条 `_PlayerAlpha(...).animate`
-                        // 曲线，60fps 下每帧一次 Animation 分配 + 订阅。
-                        Opacity(
-                          opacity: bgAlpha,
-                          child: RepaintBoundary(child: background!),
+                        // 背景始终以不透明度 1 绘制：这里若包 Opacity(bgAlpha)，
+                        // 全屏 shader 背景每帧都会触发一次 saveLayer。改用和
+                        // playerContentVeil 同款的不透明底色叠加：背景照常直绘，
+                        // 上面盖一层 backdrop 色的普通混合遮罩，视觉等价且
+                        // open/close 全程零全屏 Opacity 层。
+                        RepaintBoundary(child: background!),
+                      if (background != null && bgAlpha < 1)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: ColoredBox(
+                              color: backdrop.withValues(
+                                alpha: 1 - bgAlpha,
+                              ),
+                            ),
+                          ),
                         ),
                       content,
                     ],

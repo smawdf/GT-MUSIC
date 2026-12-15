@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/music_kuwo.dart';
 import 'package:gt_listen/music_platform.dart';
@@ -70,4 +74,114 @@ void main() {
       expect(parseKuwoAlbumSongs(''), isEmpty);
     });
   });
+
+  group('酷我歌词兜底', () {
+    const lrcList = '{"data":{"lrclist":['
+        '{"lineLyric":"第一句","time":"1.00"},'
+        '{"lineLyric":"第二句","time":"3.00"}]}}';
+
+    test('kw: 前缀会被剥掉，主口拿到裸 musicId', () async {
+      final http = _LyricHttp((uri) => _Reply(HttpStatus.ok, lrcList));
+      final client = KuwoMusicClient(client: http);
+
+      final lrc = await client.lyric('kw:351583919 ');
+      expect(lrc.lines, hasLength(2));
+      expect(
+        http.calls.single.queryParameters['musicId'],
+        '351583919',
+      );
+      expect(http.calls.single.host, 'm.kuwo.cn');
+    });
+
+    test('主口 status 301 或空词时退回 openapi/v1/www/lyric/getlyric', () async {
+      for (final primary in [
+        _Reply(HttpStatus.movedPermanently, '{"status":301,"msg":"音乐查询失败"}'),
+        _Reply(HttpStatus.ok, '{"status":301,"msg":"音乐查询失败"}'),
+      ]) {
+        final http = _LyricHttp((uri) => uri.host == 'm.kuwo.cn'
+            ? primary
+            : _Reply(HttpStatus.ok, lrcList));
+        // 每轮换一个 id，绕开进程内歌词缓存，真正打两次网络。
+        final id = primary.status == HttpStatus.ok ? '351583920' : '351583918';
+        final client = KuwoMusicClient(client: http);
+
+        final lrc = await client.lyric('kw:$id');
+        expect(lrc.lines, hasLength(2), reason: '主口失败必须拿到 openapi 的词');
+        expect(http.calls, hasLength(2));
+        expect(
+          http.calls.last.path,
+          '/openapi/v1/www/lyric/getlyric',
+        );
+        expect(http.calls.last.queryParameters['musicId'], id);
+      }
+    });
+  });
+}
+
+class _Reply {
+  const _Reply(this.status, this.body);
+  final int status;
+  final String body;
+}
+
+class _LyricHttp implements HttpClient {
+  _LyricHttp(this.reply, {List<Uri>? calls}) : calls = calls ?? <Uri>[];
+
+  final _Reply Function(Uri uri) reply;
+  final List<Uri> calls;
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async {
+    calls.add(url);
+    return _LyricRequest(reply(url));
+  }
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _LyricRequest implements HttpClientRequest {
+  _LyricRequest(this.reply);
+  final _Reply reply;
+
+  @override
+  HttpHeaders get headers => _LyricHeaders();
+
+  @override
+  Future<HttpClientResponse> close() async => _LyricResponse(reply);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _LyricHeaders implements HttpHeaders {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _LyricResponse extends Stream<List<int>> implements HttpClientResponse {
+  _LyricResponse(this.reply);
+  final _Reply reply;
+
+  @override
+  int get statusCode => reply.status;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => Stream<List<int>>.value(utf8.encode(reply.body)).listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

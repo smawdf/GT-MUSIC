@@ -1003,8 +1003,9 @@ class AppState extends ChangeNotifier {
   bool skipOutro = false;
 
   void markVolume(double v) {
+    if ((volume - v).abs() < 1e-4) return;
     volume = v;
-    notifyListeners();
+    super.notifyListeners();
   }
 
   /// 音量平衡开关。改动立即写盘，播放器监听到 state 变化后会重新下发原生效果。

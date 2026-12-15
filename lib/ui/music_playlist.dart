@@ -137,7 +137,20 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
 
   /// 整页底色：从歌单封面抽一颗主色，归一化后铺满整页（与专辑页、歌手页
   /// 同一配方，见 [TintFace]）。抽不到色就用兜底的中性深灰蓝。
-  Color _tint = TintFace.fallback;
+  static const Color _tint = TintFace.fallback;
+
+  /// 取色结果只推给头部渐变那一小块：绝不因为一颗颜色 setState 重建 200 行。
+  /// 另外把「取色中」推迟到进场动画之后，免得跟 320ms push 抢帧。
+  final ValueNotifier<Color?> _tintNotifier = ValueNotifier<Color?>(null);
+  Timer? _tintTimer;
+  int _tintGen = 0;
+
+  /// visibleSongs 的缓存键：列表对象/长度 + 查询 + 排序不变就直接复用结果。
+  List<MusicSong>? _visibleCache;
+  List<MusicSong>? _visibleCacheSource;
+  int _visibleCacheLength = -1;
+  String _visibleCacheQuery = '';
+  PlaylistSortMode _visibleCacheMode = PlaylistSortMode.defaultOrder;
 
   TintFace get _face => TintFace(_tint);
 
@@ -152,7 +165,17 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
     super.initState();
     _scroll.addListener(_onScroll);
     // 头图与标题是列表项里就有的已知信息：首帧先把主色采起来，别等曲目回来。
-    unawaited(_loadTint(widget.playlist));
+    // post-frame 先让首帧完成，再挂 340ms 让出进场动画；Timer 必须在 dispose
+    // 里取消，否则 widget 测试会报 "Timer is still pending"。
+    _tintGen++;
+    final gen = _tintGen;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || gen != _tintGen) return;
+      _tintTimer = Timer(const Duration(milliseconds: 340), () {
+        if (!mounted || gen != _tintGen) return;
+        unawaited(_loadTint(widget.playlist, gen));
+      });
+    });
     _load();
     _loadFavorite();
   }
@@ -170,6 +193,10 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
 
   @override
   void dispose() {
+    _tintGen++;
+    _tintTimer?.cancel();
+    _tintTimer = null;
+    _tintNotifier.dispose();
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     _scrollOffset.dispose();
@@ -177,11 +204,33 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
     super.dispose();
   }
 
-  Future<void> _loadTint(MusicPlaylist pl) async {
+  Future<void> _loadTint(MusicPlaylist pl, int gen) async {
     if (pl.cover.isEmpty) return;
     final c = await CoverSampler.dominantFromUrl(playlistArtworkUrl(pl.cover));
-    if (!mounted || c == null) return;
-    setState(() => _tint = c);
+    if (!mounted || gen != _tintGen || c == null) return;
+    // 不 setState：只有头部渐变的 ValueListenableBuilder 会重建。
+    _tintNotifier.value = c;
+  }
+
+  /// 与 (songs 身份/长度, query, mode) 绑定的纯函数缓存。
+  /// 收藏/播放状态变化等无关 setState 不再把 200 首重新过滤排序一遍。
+  List<MusicSong> _visibleFor(List<MusicSong>? songs) {
+    if (songs == null) return const <MusicSong>[];
+    final cached = _visibleCache;
+    if (cached != null &&
+        identical(songs, _visibleCacheSource) &&
+        songs.length == _visibleCacheLength &&
+        _query == _visibleCacheQuery &&
+        _sortMode == _visibleCacheMode) {
+      return cached;
+    }
+    final result = visibleSongs(songs, _query, _sortMode);
+    _visibleCache = result;
+    _visibleCacheSource = songs;
+    _visibleCacheLength = songs.length;
+    _visibleCacheQuery = _query;
+    _visibleCacheMode = _sortMode;
+    return result;
   }
 
   LibraryEntry get _entry {
@@ -383,9 +432,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
   @override
   Widget build(BuildContext context) {
     final songs = _songs;
-    final shown = songs == null
-        ? const <MusicSong>[]
-        : visibleSongs(songs, _query, _sortMode);
+    final shown = _visibleFor(songs);
     final size = MediaQuery.sizeOf(context);
     final topInset = MediaQuery.paddingOf(context).top;
     // 歌单封面比专辑封面矮一档：名字可能两三行，得给下面留位置。
@@ -402,22 +449,29 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
       data: theme,
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: overlayStyle,
-        child: TweenAnimationBuilder<Color?>(
-          tween: ColorTween(end: _tint),
-          duration: Motion.of(context, const Duration(milliseconds: 420)),
-          curve: Curves.easeOutCubic,
-          builder: (context, animatedTint, child) => DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: TintFace(animatedTint ?? _tint).page,
-                stops: const [0.0, 0.55, 1.0],
+        child: RepaintBoundary(
+          // 取色只驱动这一小块渐变：ValueListenableBuilder 重建时下面 200+ 行
+          // 作为 child 原样复用，TweenAnimationBuilder 的时长/曲线契约不变。
+          child: ValueListenableBuilder<Color?>(
+            valueListenable: _tintNotifier,
+            builder: (context, tint, child) => TweenAnimationBuilder<Color?>(
+              tween: ColorTween(end: tint ?? _tint),
+              duration: Motion.of(context, const Duration(milliseconds: 420)),
+              curve: Curves.easeOutCubic,
+              builder: (context, animatedTint, inner) => DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: TintFace(animatedTint ?? _tint).page,
+                    stops: const [0.0, 0.55, 1.0],
+                  ),
+                ),
+                child: inner,
               ),
+              child: child,
             ),
-            child: child,
-          ),
-          child: Stack(
+            child: Stack(
             children: [
               Positioned.fill(
                 child: songs == null
@@ -569,6 +623,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -866,6 +921,8 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
               child: CoverArt(
                 url: song.cover,
                 size: 44,
+                // 44dp 的小图按 44px 解码：不继承播放页大封面的 decodeSize。
+                decodeSize: 44,
                 radius: MeiloSkin.radiusRowCover,
               ),
             ),

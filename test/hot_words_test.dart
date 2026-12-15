@@ -18,6 +18,14 @@ void main() {
       ]);
       expect(out, <String>['Song', 'other']);
     });
+
+    test('包含式去重：丢掉歌名黏歌手的长词，保留干净的短标题', () {
+      final out = HotWords.merge(<List<String>>[
+        <String>['我不难过', '慌啥子嘛', '晴天'],
+        <String>['我不难过李荣浩', '慌啥子嘛赵本山'],
+      ]);
+      expect(out, <String>['我不难过', '慌啥子嘛', '晴天']);
+    });
   });
 
   group('HotWords.mergeMusic', () {

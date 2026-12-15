@@ -8,9 +8,11 @@ import 'lyric_script.dart';
 import 'music_kugou.dart';
 import 'music_kuwo.dart';
 import 'music_lyrics.dart';
+import 'music_migu.dart';
 import 'music_netease.dart';
 import 'music_platform.dart';
 import 'music_qq.dart';
+import 'subsonic.dart';
 
 /// 把 B 站视频标题洗成可用于歌词搜索 / 换源检索的歌名。
 ///
@@ -170,6 +172,7 @@ class ActiveLyricController extends ChangeNotifier {
     this.qqLyricLoader,
     this.kugouLyricLoader,
     this.kuwoLyricLoader,
+    this.miguLyricLoader,
     // ignore: prefer_initializing_formals
   }) : _simplified = simplified,
        // ignore: prefer_initializing_formals
@@ -192,6 +195,10 @@ class ActiveLyricController extends ChangeNotifier {
 
   /// 注入点：酷我直连歌词口（按 musicId）。null 时走 [KuwoMusicClient.lyric]。
   final Future<Lrc> Function(String musicId)? kuwoLyricLoader;
+
+  /// 注入点：咪咕官方歌词口（按 `mg:<contentId>[:<copyrightId>]` rid）。
+  /// null 时走 [MiguMusicClient.lyric]。
+  final Future<Lrc> Function(String rid)? miguLyricLoader;
 
   final ValueNotifier<ActiveLyricSnapshot> _snapshot =
       ValueNotifier<ActiveLyricSnapshot>(const ActiveLyricSnapshot());
@@ -340,7 +347,11 @@ class ActiveLyricController extends ChangeNotifier {
   LyricQuery? _buildQuery() {
     final platform = MusicPlatform.fromRid(_rid);
     final isBili = _rid.startsWith('bili:');
-    if (platform == null && !isBili) return null;
+    // 本地曲目与自建库（sub:）也是音乐，只是播放器不归平台枚举管；它们照样
+    // 走按歌名/歌手/时长的兜底取词。听书 rid（qtfm: / t78: / 裸数字…）依旧拒绝。
+    final musicRid =
+        _rid.startsWith('local:') || SubsonicRid.accepts(_rid);
+    if (platform == null && !isBili && !musicRid) return null;
     final id = neteaseIdOf(_rid);
     final rawTitle = _episodeCount > 1 && (_episodeTitle ?? '').isNotEmpty
         ? _episodeTitle!
@@ -483,7 +494,8 @@ class ActiveLyricController extends ChangeNotifier {
   ///   对齐时才合并逐字，否则死守 QQ 官方原词，绝不为逐字牺牲同步 → 兜底链
   /// - 酷狗 (`kg:<hash>`)：酷狗官方按音频指纹 `hash` 精确拉 KRC/LRC → 兜底链
   /// - 酷我 (`kw:<id>`)：酷我官方 `songinfoandlrc` → 兜底链
-  /// - 咪咕 / B 站 / 本地：直接走兜底链（含 QQ + 酷狗 + ttml-hub + lrclib）
+  /// - 咪咕 (`mg:<contentId>[:<copyrightId>]`)：咪咕官方歌词口 → 兜底链
+  /// - B 站 / 本地 / 自建库：直接走兜底链（含 QQ + 酷狗 + ttml-hub + lrclib）
   Future<LyricsFound> _pull(LyricQuery q) async {
     final platform = MusicPlatform.fromRid(_rid);
     final exclude = <String>{};
@@ -599,7 +611,40 @@ class ActiveLyricController extends ChangeNotifier {
       }
     }
 
-    // 4. 网易云（findLyrics 内置优先走 neteaseId 官方口）与其余平台兜底链。
+    // 4. 咪咕：官方歌词口给 lrc/trc 两条轨，拿不到原文（或时间轴对不上）
+    //    直接落到下面的兜底链，不让官方口失败变成空词。
+    if (platform == MusicPlatform.migu &&
+        (miguLyricLoader != null || chain == null)) {
+      final idOrRid = _rid.trim();
+      if (idOrRid != 'mg' && idOrRid.isNotEmpty) {
+        exclude.add('migu');
+        Lrc? direct;
+        try {
+          final loader = miguLyricLoader;
+          if (loader != null) {
+            direct = await loader(idOrRid);
+          } else {
+            final client = MiguMusicClient(
+              timeout: const Duration(seconds: 5),
+            );
+            try {
+              direct = await client.lyric(idOrRid);
+            } finally {
+              client.close();
+            }
+          }
+        } catch (_) {
+          // 取不到就走其他平台兜底链。
+        }
+        if (direct != null &&
+            direct.isNotEmpty &&
+            lyricFitsDuration(direct, _duration)) {
+          return rememberDirectLyrics(q, LyricsFound(direct, 'migu'));
+        }
+      }
+    }
+
+    // 5. 网易云（findLyrics 内置优先走 neteaseId 官方口）与其余平台兜底链。
     var found = await findLyrics(
       q,
       chain: chain,
@@ -715,6 +760,7 @@ class ActiveLyricController extends ChangeNotifier {
     'qq' => 'QQ 音乐',
     'kugou' => '酷狗音乐',
     'kuwo' => '酷我音乐',
+    'migu' => '咪咕音乐',
     'lrclib' => 'lrclib',
     'lunabeat' => 'ttml-hub',
     _ => source,

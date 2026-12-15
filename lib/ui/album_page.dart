@@ -122,6 +122,9 @@ class AlbumPage extends StatefulWidget {
 }
 
 class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
+  /// 封面进场 + 横移的合并流，initState 里构造一次，动画期间只订阅一次。
+  late final Listenable _heroMotion;
+
   late final AlbumDetailService _service =
       widget.service ?? AlbumDetailService();
 
@@ -166,6 +169,7 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    _heroMotion = Listenable.merge(<Listenable>[_enter, _pan]);
     _scroll.addListener(_onScroll);
     _load();
     // 列表项自带封面，首帧就开始取主色；详情接口可能慢几分钟（_load 已递增 _loadGen）。
@@ -679,7 +683,7 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
           alignment: Alignment.bottomCenter,
           child: Center(
             child: AnimatedBuilder(
-              animation: Listenable.merge([_enter, _pan]),
+              animation: _heroMotion,
               builder: (context, child) {
                 final artReduced =
                     Motion.reduced(context) ||

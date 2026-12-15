@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/active_lyric_controller.dart';
 import 'package:gt_listen/lyric_fallback.dart';
@@ -359,6 +361,8 @@ void main() {
   });
 
   group('分平台官方优先与同步防护', () {
+    setUp(clearLyricFallbackCache);
+
     testWidgets('酷狗曲目优先按 hash 走酷狗官方口，无词才走其他平台兜底', (tester) async {
       String? capturedHash;
       var fallbackCalls = 0;
@@ -442,6 +446,92 @@ void main() {
         const Duration(seconds: 10),
         reason: '错位 4 秒的别家逐字词必须被拦截，保留 QQ 官方时间轴',
       );
+    });
+
+    testWidgets('咪咕曲目直接命中咪咕官方歌词口，带译文', (tester) async {
+      String? capturedRid;
+      final miguLrc = LyricParser.parse(
+        '[00:01.00]Migu official line\n[00:03.00]Second line',
+        translation: '[00:01.00]咪咕官方',
+      );
+      var fallbackCalls = 0;
+      final controller = ActiveLyricController(
+        miguLyricLoader: (rid) async {
+          capturedRid = rid;
+          return miguLrc;
+        },
+        chain: <LyricFetcher>[
+          _Fetcher('qq', lrc, onQuery: (_) => fallbackCalls++),
+        ],
+      );
+      addTearDown(controller.dispose);
+
+      controller.bindTrack(
+        rid: 'mg:C1:CP2',
+        title: '晴天',
+        duration: const Duration(seconds: 200),
+      );
+      await settle(tester);
+
+      expect(capturedRid, 'mg:C1:CP2');
+      expect(fallbackCalls, 0);
+      expect(controller.value.source, 'migu');
+      expect(controller.value.lrc.lines.first.translation, '咪咕官方');
+    });
+
+    testWidgets('咪咕官方口空词或超时后走跨源兜底链', (tester) async {
+      for (final loader in <Future<Lrc> Function(String)>[
+        (_) async => Lrc.empty,
+        (_) async => throw TimeoutException('咪咕没回'),
+      ]) {
+        // 上一轮已经把 lrc 记住了，踢掉同名缓存才能看到这一轮的兜底链。
+        clearLyricFallbackCache();
+        var fallbackCalls = 0;
+        final controller = ActiveLyricController(
+          miguLyricLoader: loader,
+          chain: <LyricFetcher>[
+            _Fetcher('qq', lrc, onQuery: (_) => fallbackCalls++),
+          ],
+        );
+        addTearDown(controller.dispose);
+
+        controller.bindTrack(
+          rid: 'mg:C1:CP2',
+          title: '晴天',
+          artist: '周杰伦',
+          duration: const Duration(seconds: 200),
+        );
+        await settle(tester);
+
+        expect(fallbackCalls, 1);
+        expect(controller.value.source, 'qq');
+        expect(controller.value.lrc.isNotEmpty, isTrue);
+      }
+    });
+
+    testWidgets('本地与自建库音乐 rid 也能走兜底取词，听书 rid 仍被排除',
+        (tester) async {
+      for (final rid in ['local:song-1', 'sub:song_42']) {
+        clearLyricFallbackCache();
+        var fallbackCalls = 0;
+        final controller = ActiveLyricController(
+          chain: <LyricFetcher>[
+            _Fetcher('qq', lrc, onQuery: (_) => fallbackCalls++),
+          ],
+        );
+        addTearDown(controller.dispose);
+
+        controller.bindTrack(
+          rid: rid,
+          title: '晴天',
+          artist: '周杰伦',
+          duration: const Duration(seconds: 200),
+        );
+        await settle(tester);
+
+        expect(fallbackCalls, 1, reason: '$rid 是音乐，应该进入兜底链');
+        expect(controller.value.source, 'qq');
+      }
     });
 
     testWidgets('缓冲期间冻住切行定时器，行内 seek 立即递增 syncSeq 发布', (tester) async {

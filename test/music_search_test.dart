@@ -532,8 +532,8 @@ void main() {
         '{"code":0,"req":{"data":{"body":{"songlist":{"list":['
         '{"dissid":"7039749142","dissname":"百听不厌的周杰伦",'
         '"imgurl":"http://qpic.y.qq.com/music_cover/a/300?n=1",'
-        '"creator":{"name":"今晚月色很美"},"song_count":99,'
-        '"listennum":417505573}]}}}}}',
+        '"creator":{"name":"今晚月色很美","encrypt_uin":"encHost123"},'
+        '"songnum":99,"listennum":417505573}]}}}}}',
       );
       final row = rows.single;
       expect(row.id, '7039749142');
@@ -544,6 +544,8 @@ void main() {
       expect(row.cover, startsWith('https://qpic.y.qq.com/'));
       expect(row.playlist, isNotNull);
       expect(row.playlist!.kind, 'playlist');
+      expect(row.playlist!.mid, 'encHost123');
+      expect(row.playlist!.trackCount, 99);
       expect(row.playlist!.source, MusicPlatform.qq);
     });
 

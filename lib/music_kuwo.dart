@@ -42,24 +42,34 @@ class KuwoMusicClient implements MusicClient {
 
   /// 酷我官方歌词：`m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=<id>`（匿名可用）。
   Future<Lrc> lyric(String musicId) async {
-    final id = musicId.trim();
+    // 播放链路的 rid 带 `kw:` 前缀；歌词口只认裸 musicId。
+    final id = musicId.startsWith('kw:')
+        ? musicId.substring(3).trim()
+        : musicId.trim();
     if (id.isEmpty) return Lrc.empty;
     final cached = _kuwoLyricCache[id];
     if (cached != null) return cached;
-    final uri = Uri.parse(
-      'https://m.kuwo.cn/newh5/singles/songinfoandlrc'
-      '?musicId=$id&httpsStatus=1',
+    final primary = await _fetchLyricBody(
+      Uri.parse(
+        'http://m.kuwo.cn/newh5/singles/songinfoandlrc'
+        '?musicId=$id&httpsStatus=1',
+      ),
+      referer: 'http://m.kuwo.cn/',
     );
-    final req = await _client.getUrl(uri).timeout(timeout);
-    req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
-    req.headers.set(HttpHeaders.refererHeader, 'https://m.kuwo.cn/');
-    final resp = await req.close().timeout(timeout);
-    final body = await resp
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .join()
-        .timeout(timeout);
-    if (resp.statusCode != HttpStatus.ok) return Lrc.empty;
-    final lrc = LyricParser.normalize(parseKuwoLrcBody(body));
+    var lrc = primary.isEmpty ? Lrc.empty : LyricParser.normalize(parseKuwoLrcBody(primary));
+    if (lrc.isEmpty) {
+      // 部分曲目（如 351583919）主口回 `status: 301 音乐查询失败`；
+      // 官网 openapi 的 data.lrclist[] 形状相同，接住这一批漏掉的歌。
+      final fallback = await _fetchLyricBody(
+        Uri.parse(
+          'http://www.kuwo.cn/openapi/v1/www/lyric/getlyric?musicId=$id',
+        ),
+        referer: 'http://www.kuwo.cn/',
+      );
+      if (fallback.isNotEmpty) {
+        lrc = LyricParser.normalize(parseKuwoLrcBody(fallback));
+      }
+    }
     if (lrc.isNotEmpty) {
       if (_kuwoLyricCache.length >= 128) {
         _kuwoLyricCache.remove(_kuwoLyricCache.keys.first);
@@ -67,6 +77,25 @@ class KuwoMusicClient implements MusicClient {
       _kuwoLyricCache[id] = lrc;
     }
     return lrc;
+  }
+
+  /// 取一次歌词原文；非 200、超时、连接失败一律当作「没有」，交给上层兜底。
+  Future<String> _fetchLyricBody(Uri uri, {required String referer}) async {
+    try {
+      final req = await _client.getUrl(uri).timeout(timeout);
+      req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
+      req.headers.set(HttpHeaders.refererHeader, referer);
+      final resp = await req.close().timeout(timeout);
+      final body = await resp
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join()
+          .timeout(timeout);
+      return resp.statusCode == HttpStatus.ok ? body : '';
+    } on TimeoutException {
+      return '';
+    } on SocketException {
+      return '';
+    }
   }
 
   @override

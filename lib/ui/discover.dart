@@ -975,7 +975,7 @@ class _DiscoverViewState extends State<DiscoverView> {
               isActive: widget.state.bookId == book.id,
               playing: widget.state.playing,
               borderRadius: _kHeroCoverRadius,
-              child: _cover(context, HomeFeed.coverOf(book.id)),
+              child: _cover(context, HomeFeed.coverOf(book.id), width: width),
             ),
             DecoratedBox(
               decoration: BoxDecoration(
@@ -1215,6 +1215,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                               context,
                               dark,
                               books[r * _kGridColumns + c],
+                              cellW,
                             )
                           : const SizedBox.shrink(),
                     ),
@@ -1226,7 +1227,12 @@ class _DiscoverViewState extends State<DiscoverView> {
     );
   }
 
-  Widget _gridCell(BuildContext context, bool dark, BookMeta book) {
+  Widget _gridCell(
+    BuildContext context,
+    bool dark,
+    BookMeta book,
+    double cellW,
+  ) {
     return Semantics(
       button: true,
       label: '${book.title}，${book.artist}，${book.lengthLabel}',
@@ -1248,6 +1254,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                   context,
                   HomeFeed.coverOf(book.id),
                   radius: _kGridCoverRadius,
+                  width: cellW,
                 ),
               ),
             ),
@@ -1326,6 +1333,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                     context,
                     HomeFeed.coverOf(book.id),
                     radius: _kRowCoverRadius,
+                    width: w,
                   ),
                 ),
               ),
@@ -1454,18 +1462,21 @@ class _DiscoverViewState extends State<DiscoverView> {
     BuildContext context,
     String? url, {
     double radius = IosKit.cardRadius,
+    /// 实际显示宽度；给了就按 (width * dpr) 解码，别把 120dp 小卡按半屏解码。
+    double? width,
+    int? cacheWidth,
   }) {
     final BorderRadius corners = BorderRadius.circular(radius);
-    // memCacheWidth 按半屏宽估算：网格单元与横滑卡都不会超过它，避免整张
-    // 原图按设备全宽解码。
-    final int cacheWidth =
-        (MediaQuery.sizeOf(context).width *
-                0.5 *
+    // 没给实际宽度时才退回半屏估算：每个调用点应传自己的可见宽度，
+    // 让 120~152dp 的横滑卡不再按 screenWidth*0.5*dpr 全尺寸解码。
+    final int px =
+        cacheWidth ??
+        ((width ?? MediaQuery.sizeOf(context).width * 0.5) *
                 MediaQuery.devicePixelRatioOf(context))
             .round();
     // 封面升 https + 按显示尺寸向图床要合适大小（coverRequestUrl 内部已含
     // secureImageUrl）。
-    final String src = url == null ? '' : coverRequestUrl(url, px: cacheWidth);
+    final String src = url == null ? '' : coverRequestUrl(url, px: px);
     return ClipRRect(
       borderRadius: corners,
       child: Stack(
@@ -1477,7 +1488,7 @@ class _DiscoverViewState extends State<DiscoverView> {
             CachedNetworkImage(
               imageUrl: src,
               fit: BoxFit.cover,
-              memCacheWidth: cacheWidth,
+              memCacheWidth: px,
               fadeInDuration: const Duration(milliseconds: 180),
               placeholder: (BuildContext context, String _) =>
                   const _CoverPlaceholder(),
@@ -1994,7 +2005,12 @@ class _DiscoverViewState extends State<DiscoverView> {
               child: Stack(
                 fit: StackFit.expand,
                 children: <Widget>[
-                  _cover(context, playlist.cover, radius: _kFeatureRadius),
+                  _cover(
+                    context,
+                    playlist.cover,
+                    radius: _kFeatureRadius,
+                    width: width,
+                  ),
                   DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
@@ -2178,7 +2194,14 @@ class _DiscoverViewState extends State<DiscoverView> {
               child: Stack(
                 fit: StackFit.expand,
                 children: <Widget>[
-                  _cover(context, playlist.cover, radius: _kFeatureRadius),
+                  _cover(
+                    context,
+                    playlist.cover,
+                    radius: _kFeatureRadius,
+                    width:
+                        MediaQuery.sizeOf(context).width -
+                        MeiloSkin.pagePad * 2,
+                  ),
                   DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
@@ -2339,7 +2362,12 @@ class _DiscoverViewState extends State<DiscoverView> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: <Widget>[
-                    _cover(context, playlist.cover, radius: _kCoverRadius),
+                    _cover(
+                      context,
+                      playlist.cover,
+                      radius: _kCoverRadius,
+                      width: w,
+                    ),
                     if (_countLabel(playlist) != null)
                       Positioned(
                         right: 6,
@@ -2466,7 +2494,12 @@ class _DiscoverViewState extends State<DiscoverView> {
             children: <Widget>[
               AspectRatio(
                 aspectRatio: 1,
-                child: _cover(context, playlist.cover, radius: _kRowCoverRadius),
+                child: _cover(
+                  context,
+                  playlist.cover,
+                  radius: _kRowCoverRadius,
+                  width: w,
+                ),
               ),
               const SizedBox(height: 8),
               SizedBox(

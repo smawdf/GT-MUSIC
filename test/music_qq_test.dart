@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/music_feed.dart';
 import 'package:gt_listen/music_platform.dart';
@@ -218,7 +220,7 @@ void main() {
               'imgurl': 'http://p.qpic.cn/aaa/bbb/',
               'listennum': 123456,
               'songnum': 42,
-              'creator': {'name': '某个用户'},
+              'creator': {'name': '某个用户', 'encrypt_uin': 'creatorEncUin'},
             },
             {'dissid': '不是数字', 'dissname': '坏条目'},
           ],
@@ -229,6 +231,7 @@ void main() {
       expect(list.first.id, 7707261125);
       expect(list.first.name, '深夜书房');
       expect(list.first.desc, '某个用户');
+      expect(list.first.mid, 'creatorEncUin');
       expect(list.first.trackCount, 42);
       expect(list.first.cover.startsWith('https://'), isTrue);
       expect(list.first.isToplist, isFalse);
@@ -251,7 +254,135 @@ void main() {
       };
       final list = parsePlaylists(json);
       expect(list.first.trackCount, 0);
+      expect(list.first.mid, isEmpty);
       expect(list.first.subtitle, '181.5 万播放');
+    });
+  });
+
+  group('QQ 官方歌单 enc_host_uin', () {
+    Map<String, Object?> dissBody({
+      required int code,
+      required List<Object?> songs,
+      bool includeData = true,
+    }) {
+      return <String, Object?>{
+        'code': 0,
+        'req_1': <String, Object?>{
+          'code': code,
+          if (includeData)
+            'data': <String, Object?>{'songlist': songs},
+        },
+      };
+    }
+
+    Map<String, Object?> song() => <String, Object?>{
+      'mid': '001Qu4I30eVFYb',
+      'name': '漠河舞厅',
+      'interval': 221,
+      'singer': [
+        {'name': '柳爽'},
+      ],
+    };
+
+    Future<List<MusicSong>> fetchSongs({
+      required MusicPlaylist playlist,
+      required List<Map<String, Object?>> bodies,
+      List<Uri>? uris,
+    }) async {
+      var index = 0;
+      final client = QqMusicClient(
+        getter: (uri, headers) async {
+          uris?.add(uri);
+          return jsonEncode(bodies[index++]);
+        },
+      );
+      try {
+        return await client.songs(playlist);
+      } finally {
+        client.close();
+      }
+    }
+
+    Map<String, Object?> requestPayload(Uri uri) {
+      final data = jsonDecode(uri.queryParameters['data']!) as Map;
+      final req = data['req_1'] as Map;
+      expect(req['module'], 'music.srfDissInfo.aiDissInfo');
+      expect(req['method'], 'uniform_get_Dissinfo');
+      return req['param'] as Map<String, Object?>;
+    }
+
+    test('songs() 在 playlist.mid 非空时带 enc_host_uin', () async {
+      final uris = <Uri>[];
+      final songs = await fetchSongs(
+        playlist: const MusicPlaylist(
+          id: 211113,
+          name: '国风 | 今日私藏',
+          mid: 'fromCreator',
+        ),
+        bodies: [dissBody(code: 0, songs: [song()])],
+        uris: uris,
+      );
+      expect(songs.single.name, '漠河舞厅');
+      expect(uris, hasLength(1));
+      final param = requestPayload(uris.single);
+      expect(param['disstid'], 211113);
+      expect(param['song_begin'], 0);
+      expect(param['song_num'], 40);
+      expect(param['enc_host_uin'], 'fromCreator');
+    });
+
+    test('没 mid 且 req_1.code=80120 时重试官方 uin 并解析曲目', () async {
+      final uris = <Uri>[];
+      final songs = await fetchSongs(
+        // 未从列表带下 mid：第一发没有 enc_host_uin，正是 80120 的场景。
+        playlist: const MusicPlaylist(id: 211113, name: '国风 | 今日私藏'),
+        bodies: [
+          dissBody(code: 80120, songs: const <Object?>[]),
+          dissBody(code: 0, songs: [song()]),
+        ],
+        uris: uris,
+      );
+      expect(uris, hasLength(2));
+      expect(requestPayload(uris[0]).containsKey('enc_host_uin'), isFalse);
+      expect(
+        requestPayload(uris[1])['enc_host_uin'],
+        QqMusicClient.officialEncHostUinForTest,
+      );
+      expect(songs.single.name, '漠河舞厅');
+    });
+
+    test('已有非官方 mid 但回 80120 时，也重试官方 uin', () async {
+      final uris = <Uri>[];
+      final songs = await fetchSongs(
+        playlist: const MusicPlaylist(id: 211113, name: 'X', mid: 'stale'),
+        bodies: [
+          dissBody(code: 80120, songs: const <Object?>[]),
+          dissBody(code: 0, songs: [song()]),
+        ],
+        uris: uris,
+      );
+      expect(uris, hasLength(2));
+      expect(requestPayload(uris[0])['enc_host_uin'], 'stale');
+      expect(
+        requestPayload(uris[1])['enc_host_uin'],
+        QqMusicClient.officialEncHostUinForTest,
+      );
+      expect(songs, hasLength(1));
+    });
+
+    test('已有官方 uin 且空表时不再重试（避免死循环）', () async {
+      final uris = <Uri>[];
+      final songs = await fetchSongs(
+        playlist: MusicPlaylist(
+          id: 211113,
+          name: 'X',
+          mid: QqMusicClient.officialEncHostUinForTest,
+        ),
+        bodies: [dissBody(code: 80120, songs: const <Object?>[])],
+        uris: uris,
+      );
+      expect(songs, isEmpty);
+      expect(uris, hasLength(1));
     });
   });
 

@@ -219,21 +219,21 @@ class MeiloDock extends StatelessWidget {
       curve: Curves.easeOutCubic,
       builder: (context, animatedAccent, child) {
         final accentColor = animatedAccent ?? targetAccent;
-        final tabsSpec = <GlassTab>[
-          for (final tab in tabs)
-            GlassTab(
-              icon: Icon(tab.icon),
-              activeIcon: tab.activeIcon != null ? Icon(tab.activeIcon) : null,
-              // 关掉标签就交空串给库：库的 label 字号由
-              // `selectedLabelStyle` / `unselectedLabelStyle` 覆盖（那是本文件
-              // 传进去的 10sp 排版），所以单改 `labelFontSize` 是无效的，
-              // 真正能让文字消失的只有这一处。
-              label: showLabels ? tab.label : '',
-              // 选中态只染图标与文字：格子后面不再铺一层彩色光晕，
-              // 否则整块选中格看起来都变成了封面色。
-              glowColor: null,
-            ),
-        ];
+        // GlassTab 的静态规格（图标、标签、配色）只随这些值变化；_dockMorph
+        // 每帧只改 progress，不应重建 tab 行对象。这里用值缓存，命中时直接复用
+        // 上一帧的整个列表（Icon widget 也跟着复用）。
+        final tabsKey = Object.hash(
+          showLabels,
+          dark,
+          accentColor,
+          ink,
+          label,
+          tracking,
+          tabs.length,
+        );
+        final tabsSpec = _tabSpecsCache?.key == tabsKey
+            ? _tabSpecsCache!.specs
+            : _buildTabSpecs(tabs, tabsKey, showLabels, ink);
 
         return AnimatedBuilder(
           animation: morph,
@@ -424,12 +424,11 @@ class MeiloDock extends StatelessWidget {
   }
 }
 
-/// 形变期的交叉淡出层：**两端不挂 `Opacity`**。
+/// 形变期的交叉淡出层：恒定挂 `Opacity`，只在参数上变化。
 ///
-/// `RenderOpacity` 在 0 / 1 时本来就不开 saveLayer，但把它整棵留在树上仍意味着
-/// 每帧一次合成节点维护；`p == 0`（静止展开态，绝大多数时间）与 `p >= 1`
-/// 直接返回裸子树，只在真正交叉淡出的那 200ms 里才建一层。与直接写
-/// `Opacity(opacity: …)` 画面完全一致，省掉静止态的开销。
+/// 过去在 `opacity >= 0.999` 时直接返回裸子树，展开/紧凑两端切换树形会把
+/// GlassTabBar / 玻璃圆整棵卸载重挂。`RenderOpacity` 在 0 / 1 会自行短路绘制，
+/// 因此画面一致、静止态零 saveLayer，同时子树全程保活。
 class _MorphFade extends StatelessWidget {
   const _MorphFade({required this.opacity, required this.child});
 
@@ -438,9 +437,33 @@ class _MorphFade extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (opacity >= 0.999) return child;
+    // 恒定 Opacity 包装：端点归零/归一由 RenderOpacity 自己短路绘制，
+    // 但子树永远留在树上，形变结束不再把底栏整棵卸载重挂。
     return Opacity(opacity: opacity.clamp(0.0, 1.0), child: child);
   }
+}
+
+typedef _TabSpecsCache = ({Object key, List<GlassTab> specs});
+
+_TabSpecsCache? _tabSpecsCache;
+
+List<GlassTab> _buildTabSpecs(
+  List<MeiloDockTab> tabs,
+  Object key,
+  bool showLabels,
+  Color ink,
+) {
+  final specs = <GlassTab>[
+    for (final tab in tabs)
+      GlassTab(
+        icon: Icon(tab.icon),
+        activeIcon: tab.activeIcon != null ? Icon(tab.activeIcon) : null,
+        label: showLabels ? tab.label : '',
+        glowColor: null,
+      ),
+  ];
+  _tabSpecsCache = (key: key, specs: specs);
+  return specs;
 }
 
 /// 一颗玻璃圆（紧凑态选中 Tab / 搜索）。常驻挂载。

@@ -312,7 +312,8 @@ class _BiliPick extends _Pick {
 }
 
 @visibleForTesting
-class MusicSearchViewState extends State<MusicSearchView> {
+class MusicSearchViewState extends State<MusicSearchView>
+    with WidgetsBindingObserver {
   final ScrollController _scroll = ScrollController();
   late final IosCollapseTracker _collapse = IosCollapseTracker();
 
@@ -408,9 +409,14 @@ class MusicSearchViewState extends State<MusicSearchView> {
   /// 取消键只在输入框有内容或已聚焦时出现。
   bool _focused = false;
 
+  /// 最近一次键盘高度。只有「确实弹过键盘 → 归零」才自动收焦点，
+  /// 避免没有 IME 的 widget 测试误触。
+  double _lastBottomInset = 0;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // 先定类型再写关键词：写 text 会触发 listener 立刻发第一次请求，
     // 晚一步设 _kind 就等于先按歌曲搜一遍再按歌手搜一遍。
     final kind = widget.initialKind;
@@ -641,7 +647,22 @@ class MusicSearchViewState extends State<MusicSearchView> {
   String get _currentSourceLabel => _pickLabel(_src);
 
   @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!mounted) return;
+    final bottomInset = View.maybeOf(context)?.viewInsets.bottom ?? 0;
+    if (_lastBottomInset > 0 &&
+        bottomInset == 0 &&
+        _focusNode.hasFocus &&
+        _controller.text.isEmpty) {
+      _focusNode.unfocus();
+    }
+    _lastBottomInset = bottomInset;
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _debounce?.cancel();
     _collapse.removeListener(_mirrorProgress);
     _focusNode.removeListener(_onFocusChanged);
@@ -1133,7 +1154,10 @@ class MusicSearchViewState extends State<MusicSearchView> {
           bottom: false,
           child: Stack(
             children: <Widget>[
-              CustomScrollView(
+              // 结果区与搜索栏各自独立重绘：滚动列表不会把毛玻璃 dock 重画，
+              // 输入/焦点重画 dock 也不会把整张列表重绘。
+              RepaintBoundary(
+              child: CustomScrollView(
                 controller: _scroll,
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
@@ -1147,8 +1171,9 @@ class MusicSearchViewState extends State<MusicSearchView> {
                     pinned: true,
                     delegate: IosTopBarDelegate(
                       progress: _progress,
-                      // 折叠后才需要名字：写死「搜索」会和下面 34sp 大标题撞名。
-                      title: _keyword.isEmpty ? null : _keyword,
+                      // 折叠后才需要名字：未输入时沿用页面名，输入后显示关键词，
+                      // 避免大标题淡出后顶栏只剩一枚返回键。
+                      title: _keyword.isEmpty ? '搜索' : _keyword,
                       dark: dark,
                       leading: IosBackButton(
                         onPressed: () {
@@ -1167,11 +1192,16 @@ class MusicSearchViewState extends State<MusicSearchView> {
                   ..._bodySlivers(dark, tracking),
                 ],
               ),
+              ),
               // 悬浮在底部的 iOS 26 Liquid Glass 搜索栏：拇指可达，永不自动弹键盘。
+              // 保留底部通透画布供液态玻璃实时折射（不在背后叠雾面遮罩）；防遮挡由
+              // 列表尾部的 _searchBottomInset 留白承担。
+              // Positioned 必须直接挂在 Stack 下，RepaintBoundary 放它里面。
               Positioned(
                 left: 0,
                 right: 0,
                 bottom: 0,
+                child: RepaintBoundary(
                 child: IosFloatingSearchDock(
                   controller: _controller,
                   focusNode: _focusNode,
@@ -1182,8 +1212,14 @@ class MusicSearchViewState extends State<MusicSearchView> {
                             ? '在音乐库中搜索'
                             : '搜索歌曲、歌手或专辑'),
                   textStyle: MeiloType.body(tracking),
-                  placeholderStyle: MeiloType.subheadline(tracking),
-                  iconColor: MeiloSkin.faint(dark),
+                  placeholderStyle: MeiloType.subheadline(tracking).copyWith(
+                    color: dark
+                        ? Colors.white.withValues(alpha: 0.56)
+                        : Colors.black.withValues(alpha: 0.52),
+                  ),
+                  iconColor: dark
+                      ? Colors.white.withValues(alpha: 0.56)
+                      : Colors.black.withValues(alpha: 0.52),
                   clearSemanticLabel: '清空搜索',
                   dark: dark,
                   hasActiveTrack: widget.state.hasActiveTrack,
@@ -1207,6 +1243,7 @@ class MusicSearchViewState extends State<MusicSearchView> {
                     _run();
                   },
                 ),
+              ),
               ),
             ],
           ),
@@ -1344,44 +1381,63 @@ class MusicSearchViewState extends State<MusicSearchView> {
   /// 取代原来第二排全宽 IosSegmented：药丸按下有 0.97 缩放，选中态走品牌
   /// 强调色的「反色胶囊」，未选中是 iOS 玻璃底。稳定 ValueKey 供测试/无障碍。
   Widget _typePillStrip(bool dark, double tracking) {
-    final kinds = <MusicSearchKind>[
-      ...MusicSearchKind.values,
+    final kinds = <MusicSearchKind>[...MusicSearchKind.values];
+    final showPicker =
+        _surface == _Surface.music && _keyword.isNotEmpty;
+    final labels = <String>[
+      for (final kind in kinds) kind.label,
+      if (widget.bookSurface != null) '听书',
     ];
+    Widget pillAt(int index) {
+      if (index == kinds.length) {
+        return _typePill(
+          label: '听书',
+          keyValue: 'search-kind-book',
+          selected: _surface == _Surface.book,
+          dark: dark,
+          tracking: tracking,
+          fullWidth: !showPicker,
+          onTap: _openBookSurface,
+        );
+      }
+      final kind = kinds[index];
+      return _typePill(
+        label: kind.label,
+        keyValue: 'search-kind-${kind.name}',
+        selected: _surface == _Surface.music && _kind == kind,
+        dark: dark,
+        tracking: tracking,
+        fullWidth: !showPicker,
+        onTap: () => _pickKind(kind),
+      );
+    }
+
+    // 没有来源药丸时五格按标签宽度铺满整行，与上方「全网 | 音乐库」齐边；
+    // 有词时退回可滚列表，让「全部 ▾」在窄屏也有位置。
+    if (!showPicker) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+        child: Row(
+          children: <Widget>[
+            for (var i = 0; i < labels.length; i++) ...<Widget>[
+              if (i > 0) const SizedBox(width: 8),
+              Expanded(flex: labels[i].length + 1, child: pillAt(i)),
+            ],
+          ],
+        ),
+      );
+    }
     return SizedBox(
-      height: 34,
+      height: 32,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        // 右侧音源药丸出现时末段透明，给「听书」留出淡出空间。
         padding: const EdgeInsets.only(
           left: IosKit.rowInset,
           right: IosKit.rowInset + 20,
         ),
-        itemCount: kinds.length + (widget.bookSurface != null ? 1 : 0),
+        itemCount: labels.length,
         separatorBuilder: (context, index) => const SizedBox(width: 8),
-        itemBuilder: (context, index) {
-          if (index == kinds.length) {
-            // 听书：换的是「面」，不是类型；选中时进听书结果区。
-            final on = _surface == _Surface.book;
-            return _typePill(
-              label: '听书',
-              keyValue: 'search-kind-book',
-              selected: on,
-              dark: dark,
-              tracking: tracking,
-              onTap: _openBookSurface,
-            );
-          }
-          final kind = kinds[index];
-          final on = _surface == _Surface.music && _kind == kind;
-          return _typePill(
-            label: kind.label,
-            keyValue: 'search-kind-${kind.name}',
-            selected: on,
-            dark: dark,
-            tracking: tracking,
-            onTap: () => _pickKind(kind),
-          );
-        },
+        itemBuilder: (context, index) => pillAt(index),
       ),
     );
   }
@@ -1393,47 +1449,61 @@ class MusicSearchViewState extends State<MusicSearchView> {
     required bool dark,
     required double tracking,
     required VoidCallback onTap,
+    bool fullWidth = false,
   }) {
     final brandAccent = MeiloSkin.musicBrandAccent(
       context,
       override: SkinScope.maybeOf(context)?.accent,
     );
-    final selectedFill = selected ? brandAccent : MeiloSkin.segmentTrack(dark);
-    final selectedText = MeiloAccent.content(brandAccent);
     return Pressable(
       key: ValueKey(keyValue),
       onTap: onTap,
       builder: (context, pressed) => AnimatedContainer(
         duration: Motion.fast,
         curve: Curves.easeOut,
-        height: 34,
+        height: 32,
+        width: fullWidth ? double.infinity : null,
         alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
-          color: selectedFill,
-          borderRadius: BorderRadius.circular(17),
+          color: selected
+              ? brandAccent
+              : (dark
+                  ? Colors.white.withValues(alpha: 0.09)
+                  : Colors.white.withValues(alpha: 0.65)),
+          borderRadius: BorderRadius.circular(16),
+          border: selected
+              ? null
+              : Border.all(
+                  color: dark
+                      ? Colors.white.withValues(alpha: 0.14)
+                      : Colors.black.withValues(alpha: 0.08),
+                  width: 0.5,
+                ),
         ),
         child: AnimatedDefaultTextStyle(
           duration: Motion.fast,
           curve: Curves.easeOut,
           style: MeiloType.footnote(tracking).copyWith(
-            color: selected ? selectedText : MeiloSkin.sub(dark),
+            color: selected
+                ? MeiloAccent.content(brandAccent)
+                : (dark
+                    ? Colors.white.withValues(alpha: 0.8)
+                    : Colors.black.withValues(alpha: 0.72)),
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            height: 1.0,
             leadingDistribution: TextLeadingDistribution.even,
           ),
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            strutStyle: const StrutStyle(
-              fontSize: 13,
-              height: 1.2,
-              leadingDistribution: TextLeadingDistribution.even,
-              forceStrutHeight: true,
-            ),
-            textHeightBehavior: const TextHeightBehavior(
-              leadingDistribution: TextLeadingDistribution.even,
+          child: Align(
+            alignment: Alignment.center,
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              textHeightBehavior: const TextHeightBehavior(
+                leadingDistribution: TextLeadingDistribution.even,
+              ),
             ),
           ),
         ),
@@ -1669,7 +1739,9 @@ class MusicSearchViewState extends State<MusicSearchView> {
         curve: Motion.standard,
         height: 36,
         decoration: BoxDecoration(
-          color: MeiloSkin.segmentTrack(dark),
+          color: dark
+              ? Colors.white.withValues(alpha: 0.09)
+              : Colors.black.withValues(alpha: 0.06),
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: MeiloSkin.hairline(dark), width: 0.5),
         ),
@@ -1764,7 +1836,8 @@ class MusicSearchViewState extends State<MusicSearchView> {
         measured: widget.state.bottomClusterHeight,
       ) +
       IosFloatingSearchDock.dockHeight +
-      20;
+      (widget.state.hasActiveTrack ? 68 : 0) +
+      28;
 
   /// AnimatedSwitcher 中当前态的 Key：用它区分进/出两态的淡入与淡出。
   ValueKey<String> get _bodySwitchKey => ValueKey<String>(
@@ -3218,6 +3291,13 @@ class MusicSearchViewState extends State<MusicSearchView> {
           padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
           child: IosGroupedCard(
             dark: dark,
+            color: dark
+                ? Colors.white.withValues(alpha: 0.07)
+                : Colors.white.withValues(alpha: 0.72),
+            dividerInset: IosKit.rowInset,
+            dividerColor: dark
+                ? Colors.white.withValues(alpha: 0.08)
+                : Colors.black.withValues(alpha: 0.06),
             children: <Widget>[
               for (final q in _history) _historyRow(q, dark, tracking),
             ],
@@ -3264,9 +3344,16 @@ class MusicSearchViewState extends State<MusicSearchView> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
           decoration: BoxDecoration(
-            color: MeiloSkin.segmentTrack(dark),
+            color: dark
+                ? Colors.white.withValues(alpha: 0.09)
+                : Colors.white.withValues(alpha: 0.62),
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: MeiloSkin.hairline(dark), width: 0.5),
+            border: Border.all(
+              color: dark
+                  ? Colors.white.withValues(alpha: 0.14)
+                  : Colors.black.withValues(alpha: 0.08),
+              width: 0.5,
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -3292,15 +3379,12 @@ class MusicSearchViewState extends State<MusicSearchView> {
                 word,
                 textAlign: TextAlign.center,
                 style: MeiloType.footnote(tracking).copyWith(
-                  color: MeiloSkin.text(dark),
+                  color: dark
+                      ? Colors.white.withValues(alpha: 0.86)
+                      : Colors.black.withValues(alpha: 0.78),
                   fontWeight: FontWeight.w500,
+                  height: 1.0,
                   leadingDistribution: TextLeadingDistribution.even,
-                ),
-                strutStyle: const StrutStyle(
-                  fontSize: 13,
-                  height: 1.2,
-                  leadingDistribution: TextLeadingDistribution.even,
-                  forceStrutHeight: true,
                 ),
                 textHeightBehavior: const TextHeightBehavior(
                   leadingDistribution: TextLeadingDistribution.even,
@@ -3315,42 +3399,47 @@ class MusicSearchViewState extends State<MusicSearchView> {
 
   /// 一行可搜、可单独删除的最近搜索。删除只动这一条，整块「清空」照旧。
   Widget _historyRow(String word, bool dark, double tracking) {
-    return IosListRow(
-      leading: Icon(
-        AppIcons.clock,
-        size: 17,
-        color: MeiloSkin.sub(dark),
-      ),
-      subtitleWidget: Text(
-        word,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: MeiloType.subheadline(tracking).copyWith(
-          color: MeiloSkin.text(dark),
-          fontWeight: FontWeight.w500,
+    // 近搜条目是轻量行，不做 52/68dp 的标准列表行；整行收成 45dp，
+    // 删除热区仍保留 44dp 且可点，卡片发丝分隔由 IosGroupedCard 统一画。
+    return SizedBox(
+      height: 45,
+      child: IosListRow(
+        leading: Icon(
+          AppIcons.clock,
+          size: 17,
+          color: MeiloSkin.sub(dark),
         ),
-      ),
-      trailing: Semantics(
-        label: '删除搜索历史 $word',
-        button: true,
-        child: GestureDetector(
-          key: ValueKey('search-history-del-$word'),
-          behavior: HitTestBehavior.opaque,
-          onTap: () => _deleteHistory(word),
-          child: SizedBox(
-            width: 44,
-            height: 44,
-            child: Center(
-              child: Icon(
-                AppIcons.close,
-                size: 14,
-                color: MeiloSkin.faint(dark),
+        subtitleWidget: Text(
+          word,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: MeiloType.subheadline(tracking).copyWith(
+            color: MeiloSkin.text(dark),
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        trailing: Semantics(
+          label: '删除搜索历史 $word',
+          button: true,
+          child: GestureDetector(
+            key: ValueKey('search-history-del-$word'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _deleteHistory(word),
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: Center(
+                child: Icon(
+                  AppIcons.close,
+                  size: 14,
+                  color: MeiloSkin.faint(dark),
+                ),
               ),
             ),
           ),
         ),
+        onTap: () => _pickQuery(word),
       ),
-      onTap: () => _pickQuery(word),
     );
   }
 

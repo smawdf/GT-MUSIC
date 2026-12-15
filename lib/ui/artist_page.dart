@@ -157,6 +157,10 @@ class ArtistPage extends StatefulWidget {
 }
 
 class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
+  /// 头图进场 / 呼吸 / 横移合并流：一次构造长期复用，避免 AnimatedBuilder
+  /// 每帧新建 Listenable.merge 并反复订阅三条 controller。
+  late final Listenable _heroMotion;
+
   late final ArtistDetailService _service =
       widget.service ?? ArtistDetailService();
 
@@ -288,6 +292,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    _heroMotion = Listenable.merge(<Listenable>[_enter, _drift, _pan]);
     _scroll.addListener(_onScroll);
     _load();
     // 搜索/榜单行自带头像：首帧先把主色采起来，不等详情接口（_load 已同步递增 _loadGen）。
@@ -1322,7 +1327,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                 builder: (context, off, artwork) {
                   final t = (off / height).clamp(0.0, 1.0);
                   return AnimatedBuilder(
-                    animation: Listenable.merge([_enter, _drift, _pan]),
+                    animation: _heroMotion,
                     child: artwork,
                     builder: (context, artwork) {
                       final reduced =

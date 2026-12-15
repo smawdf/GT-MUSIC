@@ -141,7 +141,10 @@ class _IosSearchFieldState extends State<IosSearchField> {
     // 反过来没传时又要保证淡色统一走 MeiloSkin.faint（深/浅模式同一个口径）。
     // 所以在「调用方给的整体样式」上只替换颜色，没给就退回本控件的基准样式。
     final placeholderTextStyle = (widget.placeholderStyle ?? base).copyWith(
-      color: widget.placeholderStyle?.color ?? MeiloSkin.faint(isDark),
+      color: widget.placeholderStyle?.color ??
+          (isDark
+              ? Colors.white.withValues(alpha: 0.56)
+              : Colors.black.withValues(alpha: 0.52)),
     );
 
     // 发丝描边：纯中性色，聚焦只做极轻的光学提亮，绝不染品牌色。

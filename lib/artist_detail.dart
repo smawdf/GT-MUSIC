@@ -79,6 +79,149 @@ List<MusicSong> sortArtistSongsByDateFallback(
   return [for (final entry in indexed) entry.$3];
 }
 
+String _miguStr(Object? v) => v == null ? '' : v.toString().trim();
+
+int _miguInt(Object? v) {
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  return int.tryParse(_miguStr(v)) ?? 0;
+}
+
+/// 咪咕 `resourceinfo.do?resourceType=2002` 里的艺人档案（纯解析，便于单测）。
+({String name, String cover, String desc}) parseMiguArtistProfile(
+  Map<String, dynamic> root, {
+  MusicSearchRow? row,
+}) {
+  final resources = root['resource'];
+  Map<String, dynamic>? m;
+  if (resources is List && resources.isNotEmpty && resources.first is Map) {
+    m = (resources.first as Map).cast<String, dynamic>();
+  }
+  if (m == null) return (name: '', cover: '', desc: '');
+  String pickCover(Object? raw) {
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) {
+          final url = _miguStr(item['img'] ?? item['pic'] ?? item['url']);
+          if (url.isNotEmpty) return secureImageUrl(url);
+        }
+      }
+      return '';
+    }
+    return _miguStr(raw).isEmpty ? '' : secureImageUrl(_miguStr(raw));
+  }
+
+  final cover = pickCover(m['imgs'] ?? m['miguSingerPicItems'] ?? m['img']);
+  var name = _miguStr(m['singer'] ?? m['name']);
+  if (name.isEmpty) name = row?.title ?? '';
+  return (name: name, cover: cover, desc: _miguStr(m['summary'] ?? m['desc']));
+}
+
+/// 咪咕 `singer/song/v1.0` 的 `data.songItems[]`（纯解析，便于单测）。
+List<MusicSong> parseMiguArtistSongs(Map<String, dynamic> root) {
+  final data = root['data'] is Map
+      ? (root['data'] as Map).cast<String, dynamic>()
+      : const <String, dynamic>{};
+  final items = data['songItems'];
+  if (items is! List) return const <MusicSong>[];
+  final out = <MusicSong>[];
+  for (final item in items) {
+    if (item is! Map) continue;
+    final m = item.cast<String, dynamic>();
+    final name = _miguStr(m['songName'] ?? m['name']);
+    final contentId = _miguStr(m['contentId']);
+    if (name.isEmpty || contentId.isEmpty) continue;
+    final copyrightId = _miguStr(m['copyrightId']);
+    final singers = m['singerList'];
+    var artist = _miguStr(m['singer']);
+    if (singers is List) {
+      final names = <String>[
+        for (final s in singers)
+          if (s is Map && _miguStr(s['name']).isNotEmpty) _miguStr(s['name']),
+      ];
+      if (names.isNotEmpty) artist = names.join(' / ');
+    }
+    String coverOf(Object? raw) {
+      if (raw is List) {
+        for (final c in raw) {
+          if (c is Map) {
+            final url = _miguStr(c['img']);
+            if (url.isNotEmpty) return secureImageUrl(url);
+          }
+        }
+        return '';
+      }
+      final url = _miguStr(raw);
+      return url.isEmpty ? '' : secureImageUrl(url);
+    }
+
+    var cover = coverOf(m['img1'] ?? m['img2'] ?? m['img3']);
+    if (cover.isEmpty) cover = coverOf(m['albumImgs']);
+    final seconds = _miguInt(m['duration'] ?? m['length']);
+    out.add(
+      MusicSong(
+        id: _miguInt(m['songId']),
+        name: name,
+        artist: artist,
+        album: _miguStr(m['album']),
+        cover: cover,
+        seconds: seconds,
+        source: MusicPlatform.migu,
+        rid: copyrightId.isEmpty
+            ? 'mg:$contentId'
+            : 'mg:$contentId:$copyrightId',
+      ),
+    );
+  }
+  return out;
+}
+
+/// 咪咕 `search_all.do?searchSwitch={"album":1}` 的 `albumResultData.result[]`。
+List<ArtistAlbum> parseMiguArtistAlbums(
+  Map<String, dynamic> root, {
+  required String name,
+}) {
+  final data = root['albumResultData'] is Map
+      ? (root['albumResultData'] as Map).cast<String, dynamic>()
+      : const <String, dynamic>{};
+  final items = data['result'];
+  if (items is! List) return const <ArtistAlbum>[];
+  final matched = <ArtistAlbum>[];
+  final all = <ArtistAlbum>[];
+  for (final item in items) {
+    if (item is! Map) continue;
+    final m = item.cast<String, dynamic>();
+    final albumName = _miguStr(m['name'] ?? m['album']);
+    if (albumName.isEmpty) continue;
+    var cover = '';
+    final imgs = m['img'] ?? m['imgs'] ?? m['albumImgs'];
+    if (imgs is List) {
+      for (final c in imgs) {
+        if (c is Map) {
+          final url = _miguStr(c['img'] ?? c['url']);
+          if (url.isNotEmpty) {
+            cover = secureImageUrl(url);
+            break;
+          }
+        }
+      }
+    } else if (_miguStr(imgs).isNotEmpty) {
+      cover = secureImageUrl(_miguStr(imgs));
+    }
+    final album = ArtistAlbum(
+      id: _miguInt(m['albumId'] ?? m['id']),
+      name: albumName,
+      cover: cover,
+      trackCount: _miguInt(m['totalCount'] ?? m['songCount']),
+      date: normalizeReleaseDate(_miguStr(m['publishDate'] ?? m['date'])),
+    );
+    all.add(album);
+    final singer = _miguStr(m['singer'] ?? m['author']);
+    if (singer.isNotEmpty && singer == name) matched.add(album);
+  }
+  return matched.isEmpty ? all : matched;
+}
+
 /// 一位歌手的专辑卡片。
 class ArtistAlbum {
   const ArtistAlbum({
@@ -514,8 +657,8 @@ class ArtistDetailService {
       MusicSearchSource.netease => _netease(id, row),
       MusicSearchSource.kugou => _kugou(id, row),
       MusicSearchSource.kuwo => _kuwo(id, row),
-      MusicSearchSource.qq ||
-      MusicSearchSource.migu => Future<ArtistDetail?>.value(null),
+      MusicSearchSource.migu => _migu(id, row),
+      MusicSearchSource.qq => Future<ArtistDetail?>.value(null),
     };
   }
 
@@ -910,6 +1053,71 @@ class ArtistDetailService {
     return ArtistDetail(profile: profile, albums: albums, songs: coveredSongs);
   }
 
+  /// 咪咕原创歌手页：`resourceinfo.do?resourceType=2002` 拿档案，
+  /// `singer/song/v1.0` 拿热门曲目，`search_all.do` 按名字搜专辑。
+  ///
+  /// 三只口都匿名可用；档案与曲目都空时返回 null，让 [load] 走跨源兜底。
+  Future<ArtistDetail?> _migu(String id, MusicSearchRow row) async {
+    const miguUa = <String, String>{HttpHeaders.userAgentHeader: 'Android_migu'};
+    final results = await Future.wait([
+      _getJson(
+        Uri.parse(
+          'https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do'
+          '?needSimple=00&resourceId=$id&resourceType=2002',
+        ),
+        headers: miguUa,
+      ),
+      _getJson(
+        Uri.parse(
+          'https://app.c.nf.migu.cn/MIGUM3.0/resource/singer/song/v1.0'
+          '?singerId=$id&pageNo=1&pageSize=50',
+        ),
+        headers: miguUa,
+      ),
+    ]);
+    final info = parseMiguArtistProfile(results[0], row: row);
+    final songs = parseMiguArtistSongs(results[1]);
+    if (info.name.isEmpty && songs.isEmpty) return null;
+
+    List<ArtistAlbum> albums = const <ArtistAlbum>[];
+    final name = info.name.isNotEmpty ? info.name : row.title;
+    if (name.isNotEmpty) {
+      try {
+        final albumJson = await _getJson(
+          Uri.parse(
+            'https://pd.musicapp.migu.cn/MIGUM3.0/v1.0/content/search_all.do'
+            '?text=${Uri.encodeQueryComponent(name)}&pageNo=1&pageSize=$albumLimit'
+            '&searchSwitch=${Uri.encodeQueryComponent('{"album":1}')}',
+          ),
+          headers: miguUa,
+        );
+        albums = parseMiguArtistAlbums(albumJson, name: name);
+      } catch (_) {
+        // 专辑口挂了不影响档案与曲目。
+      }
+    }
+    final fallbackCover = info.cover.isNotEmpty ? info.cover : row.cover;
+    final coveredSongs = [
+      for (final s in songs)
+        s.cover.isEmpty && fallbackCover.isNotEmpty
+            ? s.copyWith(cover: fallbackCover)
+            : s,
+    ];
+    return ArtistDetail(
+      profile: ArtistProfile(
+        id: id,
+        source: MusicSearchSource.migu,
+        name: name,
+        cover: info.cover,
+        desc: info.desc,
+        songCount: songs.length,
+        albumCount: albums.length,
+      ),
+      albums: albums,
+      songs: coveredSongs,
+    );
+  }
+
   /// 酷我：三只 JS 字面量口 —— `artistinfo` 档案、`artist2music` 曲目、
   /// `albumlist` 专辑。都匿名可用；歌手不再回落酷狗（同名错人风险）。
   Future<ArtistDetail> _kuwo(String id, MusicSearchRow row) async {
@@ -936,16 +1144,6 @@ class ArtistDetailService {
       cover = _secure(row.cover)
           .replaceAll(RegExp(r'/starheads/\d+/'), '/starheads/1000/');
     }
-    final profile = ArtistProfile(
-      id: id,
-      source: MusicSearchSource.kuwo,
-      name: name,
-      aliases: _str(info['aartist']),
-      cover: cover,
-      desc: _str(info['desc']),
-      songCount: _int(info['songnum']),
-      albumCount: _int(info['albumnum']),
-    );
     final albumRaw = await _getText(
       Uri.parse(
         'http://search.kuwo.cn/r.s?stype=albumlist&artistid=$id&pn=0'
@@ -974,6 +1172,21 @@ class ArtistDetailService {
             offset: 0,
             limit: 50,
           );
+    // 酷我 artistinfo 给的是 musicnum（如 '1705'），不是 songnum；
+    // 老数据 / 别家同名口才用 songnum，最后拿已到手的曲目数兜底。
+    var songCount = _int(info['musicnum']);
+    if (songCount <= 0) songCount = _int(info['songnum']);
+    if (songCount <= 0) songCount = songs.length;
+    final profile = ArtistProfile(
+      id: id,
+      source: MusicSearchSource.kuwo,
+      name: name,
+      aliases: _str(info['aartist']),
+      cover: cover,
+      desc: _str(info['desc']),
+      songCount: songCount,
+      albumCount: _int(info['albumnum']),
+    );
     final fallbackCover = profile.cover.isNotEmpty ? profile.cover : row.cover;
     final coveredSongs = [
       for (final s in songs)

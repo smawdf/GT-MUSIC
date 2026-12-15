@@ -56,6 +56,12 @@ class QqMusicClient implements MusicClient {
   static const String _fcg = 'https://c.y.qq.com';
   static const String _musicu = 'https://u.y.qq.com';
 
+  /// 官方/AI 歌单（如 dissid=211113「国风 | 今日私藏」）取曲目时必须带
+  /// `enc_host_uin`；列表接口没下发时用它兜底，否则 uniform_get_Dissinfo
+  /// 回 req_1.code=80120、歌曲列表为空。
+  static const String officialEncHostUinForTest = 'owSFoivANKnioz**';
+  static const String _officialEncHostUin = officialEncHostUinForTest;
+
   @override
   MusicPlatform get platform => MusicPlatform.qq;
 
@@ -108,7 +114,11 @@ class QqMusicClient implements MusicClient {
         ? playlist.trackCount.clamp(songLimit, 1000).toInt()
         : songLimit;
     if (playlist.isToplist) return _topSongs(playlist.id, limit: total);
-    return _dissSongs(playlist.id, limit: total);
+    return _dissSongs(
+      playlist.id,
+      limit: total,
+      encHostUin: playlist.mid,
+    );
   }
 
   /// QQ 歌词（含翻译）：musicu 的 `PlayLyricInfo.GetPlayLyricInfo`。
@@ -301,9 +311,45 @@ class QqMusicClient implements MusicClient {
     int disstid, {
     int offset = 0,
     int? limit,
+    String encHostUin = '',
   }) async {
     // 老口子 fcg_ucc_getcdinfo_byids_cp.fcg 现在回 subcode 4000
     // 「check privacy error!」（实测 2026-10-30），musicu 这个倒是匿名通。
+    Future<List<MusicSong>> fetch({required String hostUin}) async {
+      final json = await _uniformDissInfo(
+        disstid,
+        offset: offset,
+        limit: limit,
+        encHostUin: hostUin,
+      );
+      final songs = parseDissSongs(json);
+      if (songs.isNotEmpty || hostUin == _officialEncHostUin) return songs;
+
+      final req = _map(_map(json)?['req_1']);
+      if (req == null) return songs;
+      final code = _int(req['code']);
+      final needRetry =
+          code == 80120 || (hostUin.isEmpty && code != 0);
+      if (!needRetry) return songs;
+
+      final retryJson = await _uniformDissInfo(
+        disstid,
+        offset: offset,
+        limit: limit,
+        encHostUin: _officialEncHostUin,
+      );
+      return parseDissSongs(retryJson);
+    }
+
+    return fetch(hostUin: encHostUin);
+  }
+
+  Future<Object?> _uniformDissInfo(
+    int disstid, {
+    required int offset,
+    required int? limit,
+    required String encHostUin,
+  }) {
     final body = jsonEncode(<String, Object?>{
       'comm': <String, Object?>{'ct': 24, 'cv': 0},
       'req_1': <String, Object?>{
@@ -313,14 +359,14 @@ class QqMusicClient implements MusicClient {
           'disstid': disstid,
           'song_begin': offset,
           'song_num': limit ?? songLimit,
+          if (encHostUin.isNotEmpty) 'enc_host_uin': encHostUin,
         },
       },
     });
     final enc = Uri.encodeQueryComponent(body);
-    final json = await _getJson(
+    return _getJson(
       Uri.parse('$_musicu/cgi-bin/musicu.fcg?format=json&data=$enc'),
     );
-    return parseDissSongs(json);
   }
 
   /// 账号口：所有请求都走 musicu.fcg，comm 里必须带真实 uin + g_tk。
@@ -754,6 +800,7 @@ List<MusicPlaylist> parsePlaylists(Object? json, {int limit = 12}) {
     final name = _str(m['dissname']);
     if (id == null || name.isEmpty) continue;
     final creator = _map(m['creator']);
+    final encHostUin = _str(creator?['encrypt_uin']);
     final play = qqPlayCountLabel(m['listennum']);
     out.add(
       MusicPlaylist(
@@ -765,6 +812,7 @@ List<MusicPlaylist> parsePlaylists(Object? json, {int limit = 12}) {
         trackCount: _int(m['songnum']),
         source: MusicPlatform.qq,
         kind: 'playlist',
+        mid: encHostUin,
       ),
     );
     if (out.length >= limit) break;
@@ -899,6 +947,9 @@ MusicPlaylist? _qqPlaylistOf(Map<String, Object?> m) {
   if (count <= 0) count = _int(m['songnum']);
   if (count <= 0) count = _int(m['total']);
   if (count <= 0) count = _int(m['trackCount']);
+  var encHostUin = _str(m['encrypt_uin']);
+  if (encHostUin.isEmpty) encHostUin = _str(m['enc_host_uin']);
+  if (encHostUin.isEmpty) encHostUin = _str(_map(m['creator'])?['encrypt_uin']);
   return MusicPlaylist(
     id: id,
     name: name,
@@ -906,6 +957,7 @@ MusicPlaylist? _qqPlaylistOf(Map<String, Object?> m) {
     trackCount: count,
     tag: 'QQ',
     source: MusicPlatform.qq,
+    mid: encHostUin,
   );
 }
 

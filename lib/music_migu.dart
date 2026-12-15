@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'music_feed.dart';
+import 'music_lyrics.dart';
 import 'music_platform.dart';
 
 /// 咪咕的专辑 / 歌单详情（匿名，实测 2026-11-04）。
@@ -21,6 +22,10 @@ class MiguMusicClient implements MusicClient {
 
   final HttpClient _client;
   final Duration timeout;
+
+  /// 数字专辑的 `resourceId`（18 位 contentId）与曲目接口要的 `materialId`
+  /// 不同；解析一次就记住，翻页时不必再问一次 resourceinfo。
+  final Map<String, String> _digitalAlbumIdCache = <String, String>{};
 
   static const String _base = 'https://c.musicapp.migu.cn';
   static const String _api = 'https://app.c.nf.migu.cn';
@@ -53,13 +58,37 @@ class MiguMusicClient implements MusicClient {
     final size = limit <= 0 ? 50 : limit;
     final page = offset ~/ size + 1;
     if (playlist.kind == 'album') {
+      var effectiveId = _digitalAlbumIdCache[id] ?? id;
       final body = await _get(
         Uri.parse(
           '$_api/MIGUM2.0/v1.0/content/queryAlbumSong'
-          '?albumId=$id&pageNo=$page&pageSize=$size',
+          '?albumId=$effectiveId&pageNo=$page&pageSize=$size',
         ),
       );
-      return parseMiguAlbumSongs(body, limit: size);
+      var songs = parseMiguAlbumSongs(body, limit: size);
+      if (songs.isEmpty &&
+          effectiveId == id &&
+          (offset == 0 || _digitalAlbumIdCache[id] == null)) {
+        final infoBody = await _get(
+          Uri.parse(
+            '$_api/MIGUM2.0/v1.0/content/resourceinfo.do'
+            '?needSimple=00&resourceId=$id&resourceType=5',
+          ),
+        );
+        final materialId = parseMiguDigitalAlbumMaterialId(infoBody);
+        if (materialId.isNotEmpty && materialId != id) {
+          _digitalAlbumIdCache[id] = materialId;
+          effectiveId = materialId;
+          final retryBody = await _get(
+            Uri.parse(
+              '$_api/MIGUM2.0/v1.0/content/queryAlbumSong'
+              '?albumId=$effectiveId&pageNo=$page&pageSize=$size',
+            ),
+          );
+          songs = parseMiguAlbumSongs(retryBody, limit: size);
+        }
+      }
+      return songs;
     }
     final body = await _get(
       Uri.parse(
@@ -90,6 +119,44 @@ class MiguMusicClient implements MusicClient {
     }
   }
 
+  /// 咪咕官方歌词：resourceinfo.do 取 lrcUrl / trcUrl，再拉原文。
+  ///
+  /// [idOrRid] 可以是裸 contentId，也可以是播放链路的 `mg:<contentId>[:<copyrightId>]`。
+  /// 只有 copyrightId（`mg::cp`）时改走 copyrightId 参数，给只有版权的曲目兜底。
+  Future<Lrc> lyric(String idOrRid, {String copyrightId = ''}) async {
+    var contentId = idOrRid.trim();
+    var cpId = copyrightId.trim();
+    if (contentId.startsWith('mg:')) {
+      final parts = contentId.substring(3).split(':');
+      contentId = parts.isNotEmpty ? parts.first.trim() : '';
+      if (parts.length > 1 && cpId.isEmpty) cpId = parts[1].trim();
+    }
+    final idParam = contentId.isNotEmpty
+        ? 'resourceId=$contentId'
+        : 'copyrightId=$cpId';
+    if (contentId.isEmpty && cpId.isEmpty) return Lrc.empty;
+
+    final info = await _get(
+      Uri.parse(
+        '$_api/MIGUM2.0/v1.0/content/resourceinfo.do'
+        '?needSimple=00&$idParam&resourceType=2',
+      ),
+    );
+    final urls = parseMiguLyricUrls(info);
+    if (urls.lrcUrl.isEmpty) return Lrc.empty;
+
+    final lrcText = await _get(Uri.parse(urls.lrcUrl));
+    var trcText = '';
+    if (urls.trcUrl.isNotEmpty) {
+      try {
+        trcText = await _get(Uri.parse(urls.trcUrl));
+      } catch (_) {
+        // 翻译轨拿不到不影响主歌词。
+      }
+    }
+    return LyricParser.parse(lrcText, translation: trcText);
+  }
+
   @override
   void close() => _client.close(force: true);
 }
@@ -109,6 +176,35 @@ List<MusicSong> parseMiguAlbumSongs(String body, {int limit = 1000}) {
     if (song != null) out.add(song);
   }
   return out;
+}
+
+/// 数字专辑 `resourceinfo.do?...&resourceType=5` 里的真实曲目专辑 id。
+///
+/// 18 位 contentId 只是商品 id，`queryAlbumSong` 认的是 `resource[0].materialId`；
+/// 取不到/结构不对时返回空串，让调用方维持原 id 不变。
+String parseMiguDigitalAlbumMaterialId(String body) {
+  final root = _mapOf(_decode(body));
+  final resources = root?['resource'];
+  if (resources is! List || resources.isEmpty) return '';
+  final first = _mapOf(resources.first);
+  if (first == null) return '';
+  return _strOf(first['materialId']);
+}
+
+/// `resourceinfo.do?...&resourceType=2` 里的歌词 / 翻译轨地址。
+/// 咪咕有时只给 http，歌词页是 https，统一升级避免混合内容被拦。
+({String lrcUrl, String trcUrl}) parseMiguLyricUrls(String body) {
+  final root = _mapOf(_decode(body));
+  final resources = root?['resource'];
+  if (resources is! List || resources.isEmpty) {
+    return (lrcUrl: '', trcUrl: '');
+  }
+  final first = _mapOf(resources.first);
+  if (first == null) return (lrcUrl: '', trcUrl: '');
+  return (
+    lrcUrl: _secure(_strOf(first['lrcUrl'])),
+    trcUrl: _secure(_strOf(first['trcUrl'])),
+  );
 }
 
 /// 歌单曲目：data.songList[]（有 duration / audioFormats / img1）。
