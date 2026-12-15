@@ -409,6 +409,12 @@ class MusicSearchViewState extends State<MusicSearchView>
   /// 取消键只在输入框有内容或已聚焦时出现。
   bool _focused = false;
 
+  /// 来源选择模态面板正在打开；期间键盘抢焦点不代表用户离开空闲热搜页。
+  bool _sourcePickerOpen = false;
+
+  /// 从空闲热门搜索页打开来源面板后保持在该页，选完平台直接看新榜单。
+  bool _stayInIdleSearch = false;
+
   /// 最近一次键盘高度。只有「确实弹过键盘 → 归零」才自动收焦点，
   /// 避免没有 IME 的 widget 测试误触。
   double _lastBottomInset = 0;
@@ -519,10 +525,16 @@ class MusicSearchViewState extends State<MusicSearchView>
     if (_searchActive) {
       _controller.clear();
       _dismissIme();
-      if (mounted) setState(() => _focused = false);
+      if (mounted) {
+        setState(() {
+          _focused = false;
+          _stayInIdleSearch = false;
+        });
+      }
       return;
     }
     _dismissIme();
+    _stayInIdleSearch = false;
     widget.onClose();
   }
 
@@ -601,16 +613,23 @@ class MusicSearchViewState extends State<MusicSearchView>
   // iOS 26 三态：浏览落地 / 聚焦待搜 / 输入联想与结果。
   // ---------------------------------------------------------------------------
 
-  /// 浏览落地态：没聚焦、没关键词、音乐面、全网作用域。
+  /// 浏览落地态：没聚焦、没来源面板、没锁定空闲搜索、没关键词、音乐面、全网作用域。
   /// 只有这一态允许把分类网格摆在最上面，且顶部不出现任何筛选控件。
   bool get _isBrowseState =>
       !_focused &&
+      !_sourcePickerOpen &&
+      !_stayInIdleSearch &&
       _keyword.isEmpty &&
       _surface == _Surface.music &&
       _scope == _SearchScope.online;
 
-  /// 搜索动作是否已经发起（有词或已聚焦）：取消键在这一态下退回浏览态。
-  bool get _searchActive => _controller.text.isNotEmpty || _focused;
+  /// 搜索动作是否已经发起（有词、已聚焦、来源面板打开或锁定空闲搜索）：
+  /// 取消键在这一态下退回浏览态。
+  bool get _searchActive =>
+      _controller.text.isNotEmpty ||
+      _focused ||
+      _sourcePickerOpen ||
+      _stayInIdleSearch;
 
   /// 统一的小节标题：全页每一处「浏览分类 / 历史搜索 / 热门搜索 /
   /// 最佳结果 / 歌曲（N）/ B站（N）/ 音乐库分组」都走这里，字体零分叉。
@@ -649,7 +668,8 @@ class MusicSearchViewState extends State<MusicSearchView>
   @override
   void didChangeMetrics() {
     super.didChangeMetrics();
-    if (!mounted) return;
+    // 来源模态面板自身会抢走输入框焦点 / 收起 IME；这不是用户退出空闲热搜页。
+    if (!mounted || _sourcePickerOpen) return;
     final bottomInset = View.maybeOf(context)?.viewInsets.bottom ?? 0;
     if (_lastBottomInset > 0 &&
         bottomInset == 0 &&
@@ -720,6 +740,8 @@ class MusicSearchViewState extends State<MusicSearchView>
     }
     setState(() {
       _keyword = kw;
+      // 用户自己输入了词（包括清词）就不该再靠空闲搜索锁停留在热搜页。
+      if (kw.isNotEmpty) _stayInIdleSearch = false;
       _limit = kMusicSearchLimit;
       _rows = const <MusicSearchRow>[];
       _offset = 0;
@@ -961,6 +983,7 @@ class MusicSearchViewState extends State<MusicSearchView>
     }
     _controller.text = query;
     _controller.selection = TextSelection.collapsed(offset: query.length);
+    if (query.isNotEmpty && mounted) setState(() => _stayInIdleSearch = false);
     _dismissIme();
   }
 
@@ -1233,7 +1256,10 @@ class MusicSearchViewState extends State<MusicSearchView>
                   onActionTap: _onCancel,
                   onSubmitted: (value) {
                     final kw = value.trim();
-                    setState(() => _keyword = kw);
+                    setState(() {
+                      _keyword = kw;
+                      if (kw.isNotEmpty) _stayInIdleSearch = false;
+                    });
                     if (kw.isEmpty) return;
                     if (_surface == _Surface.book) {
                       unawaited(BookSearchHistory.remember(kw));
@@ -1553,48 +1579,59 @@ class MusicSearchViewState extends State<MusicSearchView>
   /// 统一走 [showIosModalSheet] + [IosSheetPlate]（毛玻璃 / 不透明纸面两条路
   /// 自动按 highContrast / reducedMotion 切换），选项键与点击行为保持不变。
   Future<void> _showSourcePicker(bool dark, double tracking) async {
+    final wasIdleHot = _keyword.isEmpty && (_focused || _stayInIdleSearch);
+    if (mounted) {
+      setState(() {
+        _sourcePickerOpen = true;
+        if (wasIdleHot) _stayInIdleSearch = true;
+      });
+    }
     HapticFeedback.selectionClick();
-    await showIosModalSheet<void>(
-      context: context,
-      builder: (sheetContext) => IosSheetPlate(
-        dark: iosIsDark(sheetContext),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              IosSheetGrip(dark: iosIsDark(sheetContext)),
-              IosGroupedCard(
-                dark: iosIsDark(sheetContext),
-                children: <Widget>[
-                  for (final label in _sourceLabels)
-                    IosListRow(
-                      key: ValueKey('search-source-option-$label'),
-                      title: label,
-                      trailing: _currentSourceLabel == label
-                          ? Icon(
-                               AppIcons.checkmarkAlt,
-                              size: 18,
-                              color: MeiloSkin.musicBrandAccent(
-                                context,
-                                override:
-                                    SkinScope.maybeOf(context)?.accent,
-                              ),
-                            )
-                          : null,
-                      onTap: () {
-                        _pickSource(_pickFromLabel(label));
-                        Navigator.of(sheetContext).pop();
-                      },
-                    ),
-                ],
-              ),
-              const SizedBox(height: 12),
-            ],
+    try {
+      await showIosModalSheet<void>(
+        context: context,
+        builder: (sheetContext) => IosSheetPlate(
+          dark: iosIsDark(sheetContext),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                IosSheetGrip(dark: iosIsDark(sheetContext)),
+                IosGroupedCard(
+                  dark: iosIsDark(sheetContext),
+                  children: <Widget>[
+                    for (final label in _sourceLabels)
+                      IosListRow(
+                        key: ValueKey('search-source-option-$label'),
+                        title: label,
+                        trailing: _currentSourceLabel == label
+                            ? Icon(
+                                 AppIcons.checkmarkAlt,
+                                size: 18,
+                                color: MeiloSkin.musicBrandAccent(
+                                  context,
+                                  override:
+                                      SkinScope.maybeOf(context)?.accent,
+                                ),
+                              )
+                            : null,
+                        onTap: () {
+                          _pickSource(_pickFromLabel(label));
+                          Navigator.of(sheetContext).pop();
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+              ],
+            ),
           ),
         ),
-      ),
-    );
+      );
+    } finally {
+      if (mounted) setState(() => _sourcePickerOpen = false);
+    }
   }
 
   /// 标签 → _Pick（null=全部，五家平台，B站）。热词/结果共用同一口径。

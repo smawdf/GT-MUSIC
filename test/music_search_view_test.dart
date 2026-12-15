@@ -681,6 +681,40 @@ void main() {
     expect(find.text('网易榜二'), findsOneWidget);
   });
 
+  testWidgets('空闲热搜页点来源面板不会弹回浏览分类，取消后干净退出', (tester) async {
+    await pumpView(
+      tester,
+      hotWords: HotWords(
+        loader: () async => <String, List<String>>{
+          'qq': <String>['QQ热榜词'],
+        },
+      ),
+    );
+    await settle(tester);
+
+    await focus(tester);
+    expect(find.text('热门搜索'), findsOneWidget);
+    expect(find.text('浏览分类'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('search-source-picker')));
+    await tester.pumpAndSettle();
+    expect(find.text('浏览分类'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('search-source-option-QQ音乐')));
+    await tester.pumpAndSettle();
+    await settle(tester);
+
+    expect(find.byType(SliverCategoryGrid), findsNothing);
+    expect(find.text('浏览分类'), findsNothing);
+    expect(find.text('QQ音乐热搜'), findsOneWidget);
+    expect(find.text('QQ热榜词'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('search-cancel-btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('浏览分类'), findsOneWidget);
+    expect(find.byType(SliverCategoryGrid), findsOneWidget);
+  });
+
   testWidgets('「全部」的综合热门不混 B 站视频热榜', (tester) async {
     await pumpView(
       tester,

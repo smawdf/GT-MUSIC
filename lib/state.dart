@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,7 +22,16 @@ import 'smart_failover.dart';
 
 /// 全局应用状态。刻意保持极简（ChangeNotifier，不引状态管理库）。
 class AppState extends ChangeNotifier {
-  AppState();
+  AppState() {
+    queue.addListener(_onQueueChanged);
+  }
+
+  static const String _kPlayQueue = 'play.queue.v1';
+  static const int _kMaxPersistedQueueItems = 500;
+
+  bool _queueLoadedFromDisk = false;
+  bool _queueModifiedBeforeLoad = false;
+  bool _restoringQueue = false;
 
   final ChangeNotifier _structuralChanges = ChangeNotifier();
 
@@ -85,6 +95,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    queue.removeListener(_onQueueChanged);
     activeLyrics.dispose();
     positionListenable.dispose();
     _structuralChanges.dispose();
@@ -378,6 +389,59 @@ class AppState extends ChangeNotifier {
   /// 播放队列。听书模式不往里塞东西（长度 ≤ 1 时播放器走「这本书的下一回」
   /// 老逻辑，一行都没改）；音乐模式的待播清单、随机与拖拽重排都落在它上面。
   final PlayQueue queue = PlayQueue();
+
+  void _onQueueChanged() {
+    if (_restoringQueue) return;
+    if (!_queueLoadedFromDisk) _queueModifiedBeforeLoad = true;
+    // 复用增量写盘通道：没有额外 Timer，测试里 flushPendingPrefs() 即可落盘。
+    _queueDirtyPrefs(<String, Object?>{_kPlayQueue: _encodePlayQueue()});
+  }
+
+  String _encodePlayQueue() {
+    if (queue.isEmpty) return '';
+    final savedIndex = queue.index;
+    var start = 0;
+    if (queue.length > _kMaxPersistedQueueItems) {
+      start = savedIndex - _kMaxPersistedQueueItems ~/ 2;
+      if (start < 0) {
+        start = 0;
+      } else if (start + _kMaxPersistedQueueItems > queue.length) {
+        start = queue.length - _kMaxPersistedQueueItems;
+      }
+    }
+    final end = math.min(queue.length, start + _kMaxPersistedQueueItems);
+    final items = <Map<String, Object?>>[];
+    for (var i = start; i < end; i++) {
+      final it = queue.items[i];
+      if (it.bookId.isEmpty || it.epIndex < 1) continue;
+      items.add({'b': it.bookId, 'e': it.epIndex});
+    }
+    if (items.isEmpty) return '';
+    final books = <String, Map<String, Object?>>{};
+    for (final it in queue.items) {
+      final book = db[it.bookId];
+      if (book == null || book.total > 1 || book.episodes.length != 1) continue;
+      if (books.containsKey(book.id)) continue;
+      final ep = book.episodes.first;
+      books[book.id] = {
+        'id': book.id,
+        'albumId': book.albumId,
+        'title': book.title,
+        'artist': book.artist,
+        'total': book.total,
+        'cover': book.cover,
+        'ep': {'i': ep.index, 'r': ep.rid, 'n': ep.name, 'd': ep.duration},
+      };
+    }
+    final savedQueueIndex = queue.index - start;
+    return jsonEncode({
+      'v': 1,
+      'index': savedQueueIndex,
+      'trimmed': queue.trimmedBookId,
+      'items': items,
+      'books': books,
+    });
+  }
 
   /// 音乐首页「继续聆听 + 每日推荐」那份列表的会话快照。
   ///
@@ -2043,6 +2107,7 @@ class AppState extends ChangeNotifier {
   /// 旧的那一份。断点不在这里处理 —— 它只影响下一次开书时的续播。
   Future<void> reloadFromPrefs() async {
     _dirtyPrefs.clear();
+    _queueModifiedBeforeLoad = false;
     _favsModifiedByUser = false;
     _meshStaticModifiedByUser = false;
     _lyricOffsetByRidModified = false;
@@ -2362,6 +2427,74 @@ class AppState extends ChangeNotifier {
           debugPrint('逐书断点载入失败: $e');
         }
       }
+
+      if (!_queueModifiedBeforeLoad) {
+        final rawQueue = p.getString(_kPlayQueue);
+        if (rawQueue != null && rawQueue.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(rawQueue);
+            if (decoded is Map && decoded['v'] == 1) {
+              final books = decoded['books'];
+              if (books is Map) {
+                for (final entry in books.entries) {
+                  final id = entry.key as String? ?? '';
+                  final j = entry.value;
+                  if (id.isEmpty || j is! Map || db.containsKey(id)) continue;
+                  final epData = j['ep'];
+                  if (epData is! Map) continue;
+                  final total = (j['total'] as num?)?.toInt() ?? 1;
+                  if (total != 1) continue;
+                  final ep = Episode(
+                    index: (epData['i'] as num?)?.toInt() ?? 1,
+                    rid: '${epData['r'] ?? ''}',
+                    name: '${epData['n'] ?? ''}',
+                    duration: (epData['d'] as num?)?.toInt() ?? 0,
+                  );
+                  db[id] = BookAudio(
+                    id: id,
+                    albumId: (j['albumId'] as num?)?.toInt() ?? 0,
+                    title: '${j['title'] ?? ''}',
+                    artist: '${j['artist'] ?? ''}',
+                    total: total,
+                    cover: '${j['cover'] ?? ''}',
+                    palette: null,
+                    episodes: [ep],
+                  );
+                }
+              }
+              final rawItems = decoded['items'];
+              if (rawItems is List) {
+                final restored = <QueueItem>[];
+                for (final raw in rawItems) {
+                  if (raw is! Map) continue;
+                  final bookId = raw['b'] as String? ?? '';
+                  final epIndex = (raw['e'] as num?)?.toInt() ?? 0;
+                  if (bookId.isEmpty || epIndex < 1) continue;
+                  restored.add(QueueItem(bookId, epIndex));
+                }
+                if (restored.isNotEmpty) {
+                  var index = (decoded['index'] as num?)?.toInt() ?? 0;
+                  if (index < 0) index = 0;
+                  if (index >= restored.length) index = restored.length - 1;
+                  _restoringQueue = true;
+                  try {
+                    queue.setList(restored, startAt: index);
+                    final trimmed = decoded['trimmed'] as String?;
+                    if (trimmed != null && trimmed.isNotEmpty) {
+                      queue.restoreTrimmedBookId(trimmed);
+                    }
+                  } finally {
+                    _restoringQueue = false;
+                  }
+                }
+              }
+            }
+          } catch (e) {
+            debugPrint('播放队列载入失败: $e');
+          }
+        }
+      }
+      _queueLoadedFromDisk = true;
 
       final b = p.getString(_kPbBook);
       final ep = p.getInt(_kPbEp) ?? 1;

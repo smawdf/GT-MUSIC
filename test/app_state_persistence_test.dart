@@ -1,10 +1,18 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/models.dart';
+import 'package:gt_listen/queue.dart';
 import 'package:gt_listen/state.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  Future<void> flushPendingPrefs() async {
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+  }
 
   group('与其他应用同时播放', () {
     test('默认关闭，修改后保存并在下次启动读回', () async {
@@ -242,6 +250,91 @@ void main() {
       expect(state.isFaved('b3'), isTrue);
       expect(state.bookId, 'b2');
       expect(state.epIndex, 3);
+    });
+  });
+
+  group('播放队列持久化与冷启动恢复', () {
+    test('多曲音乐队列冷启动完整恢复元数据与当前位置', () async {
+      SharedPreferences.setMockInitialValues({});
+      final state = AppState();
+      await state.loadSettings();
+      final songs = [
+        BookAudio(
+          id: 'm1', albumId: 1, title: '歌一', artist: '甲', total: 1,
+          cover: 'c1', palette: null,
+          episodes: [Episode(index: 1, rid: 'r1', name: '歌一', duration: 100)],
+        ),
+        BookAudio(
+          id: 'm2', albumId: 2, title: '歌二', artist: '乙', total: 1,
+          cover: 'c2', palette: null,
+          episodes: [Episode(index: 1, rid: 'r2', name: '歌二', duration: 200)],
+        ),
+        BookAudio(
+          id: 'm3', albumId: 3, title: '歌三', artist: '丙', total: 1,
+          cover: 'c3', palette: null,
+          episodes: [Episode(index: 1, rid: 'r3', name: '歌三', duration: 300)],
+        ),
+      ];
+      state.adoptMany(songs);
+      state.queue.setList(
+        songs.map((b) => QueueItem(b.id, 1)).toList(), startAt: 1,
+      );
+      await flushPendingPrefs();
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('play.queue.v1'), isNotNull);
+
+      final restored = AppState();
+      await restored.loadSettings();
+      expect(
+        restored.queue.items,
+        [QueueItem('m1', 1), QueueItem('m2', 1), QueueItem('m3', 1)],
+      );
+      expect(restored.queue.index, 1);
+      expect(restored.db['m2']!.title, '歌二');
+      expect(restored.db['m2']!.artist, '乙');
+      expect(restored.db['m2']!.cover, 'c2');
+      expect(restored.db['m2']!.episodes.single.rid, 'r2');
+      expect(restored.db['m3']!.episodes.single.rid, 'r3');
+    });
+
+    test('新建 AppState 未 loadSettings 不会清空磁盘上的播放队列', () async {
+      SharedPreferences.setMockInitialValues({
+        'play.queue.v1': jsonEncode({
+          'v': 1, 'index': 0, 'trimmed': null,
+          'items': [{'b': 'm1', 'e': 1}],
+          'books': {},
+        }),
+      });
+      final cold = AppState();
+      await flushPendingPrefs();
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('play.queue.v1');
+      expect(raw, isNotNull);
+      expect(raw, isNot(''));
+      await cold.loadSettings();
+      expect(cold.queue.items, [const QueueItem('m1', 1)]);
+    });
+
+    test('loadSettings 前用户改过队列则不被磁盘旧数据覆盖', () async {
+      SharedPreferences.setMockInitialValues({
+        'play.queue.v1': jsonEncode({
+          'v': 1, 'index': 0, 'trimmed': null,
+          'items': [{'b': 'old', 'e': 1}],
+          'books': {},
+        }),
+      });
+      final state = AppState();
+      state.queue.setList([const QueueItem('new', 1)]);
+      await state.loadSettings();
+      expect(state.queue.items, [const QueueItem('new', 1)]);
+    });
+
+    test('损坏的 play.queue.v1 被安全忽略', () async {
+      SharedPreferences.setMockInitialValues({'play.queue.v1': '{not json'});
+      final state = AppState();
+      await state.loadSettings();
+      expect(state.queue.isEmpty, isTrue);
     });
   });
 }

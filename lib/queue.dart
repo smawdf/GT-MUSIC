@@ -84,6 +84,12 @@ class PlayQueue extends ChangeNotifier {
   String? _trimmedBookId;
   String? get trimmedBookId => _trimmedBookId;
 
+  /// 冷启动恢复用：只补回「用户曾删到只剩这一本」的记忆，不发通知。
+  void restoreTrimmedBookId(String? id) {
+    if (id == null || id.isEmpty) return;
+    _trimmedBookId = id;
+  }
+
   /// 队列里不止一项：只有这时「下一首」才该由队列说了算。
   bool get hasMultiple => _items.length > 1;
 

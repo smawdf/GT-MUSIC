@@ -2245,11 +2245,10 @@ class _LyricsPaneState extends State<LyricsPane>
                 ],
               ],
             );
-            // 模糊只保留近处 ±2 行（换行时上一行/新行仍需 0↔目标 sigma 的
-            // 平滑过渡）。更远的行本来就靠 alpha 压暗、肉眼分不出额外模糊，
-            // 却要为每行各开一层 ImageFiltered —— 长歌词列表里这是纯浪费。
-            // browsing 态有效 sigma 为 0，也不再加层（测试另有覆盖）。
-            final blurred = sigma > 0 && offset.abs() <= 2;
+            // 全屏渐进模糊：sigma > 0 的每一行都加同一层模糊，换行时远行
+            // 不会从 ±2 行的模糊突然跳回清晰。browsing 态有效 sigma 为 0，
+            // 不加层（测试另有覆盖）。
+            final blurred = sigma > 0;
             if (blurred) {
               body = _LyricBlurLayer(sigma: sigma, child: body);
             } else {
