@@ -56,12 +56,27 @@ const int kMusicSearchLimit = 15;
 /// 为了一屏列表多发十五次请求不划算）。空就是「不知道」，界面上不画标签 ——
 /// 猜一个 128K 标上去比不标更糟。
 class MusicSongHit {
-  const MusicSongHit({required this.song, this.quality = ''});
+  const MusicSongHit({
+    required this.song,
+    this.quality = '',
+    this.popularity,
+    this.isOriginal,
+    this.versionNote = '',
+  });
 
   final MusicSong song;
 
   /// `无损` / `320K` / `128K` / 空串（未知）。
   final String quality;
+
+  /// 归一化平台热度（0..100）。
+  final int? popularity;
+
+  /// 平台原唱标记（true 原唱 / false 翻唱 / null 未知）。
+  final bool? isOriginal;
+
+  /// 副标题 / 别名 / 版本提示。
+  final String versionNote;
 }
 
 /// 搜歌用的注入出口（单测塞假响应，不必起服务器）。
@@ -217,7 +232,11 @@ class MusicSongSearch {
     return <MusicSongHit>[
       for (final row in rows)
         if (row.song != null)
-          MusicSongHit(song: row.song!, quality: row.quality),
+          MusicSongHit(
+            song: row.song!,
+            quality: row.quality,
+            versionNote: row.versionNote,
+          ),
     ];
   }
 
@@ -232,10 +251,10 @@ class MusicSongSearch {
     int offset,
   ) async {
     final client = _netease ??= NeteaseClient(client: _client);
-    final songs = parseNeteaseSongs(
-      await client.search(keyword, limit: limit, offset: offset),
-      limit: limit,
-    );
+    final rawSongs = await client.search(keyword, limit: limit, offset: offset);
+    final songs = parseNeteaseSongs(rawSongs, limit: limit);
+    // NeteaseSong 带排序元数据；parseNeteaseSongs 保持旧签名，这里按 id 回查。
+    final metaById = <int, NeteaseSong>{for (final r in rawSongs) r.id: r};
     if (songs.isEmpty) return const <MusicSongHit>[];
     final ids = <int>[for (final s in songs) s.id];
     var covers = const <int, String>{};
@@ -261,6 +280,13 @@ class MusicSongSearch {
           // 网易云的搜索接口不给码率，这里由批量详情补上，搜索行才会像
           // QQ / 酷狗 / 酷我那样带音质小牌（用户反馈「只有 QQ 能显示音质」）。
           quality: qualities[s.id] ?? '',
+          popularity: metaById[s.id]?.popularity,
+          isOriginal: switch (metaById[s.id]?.originCoverType) {
+            1 => true,
+            2 => false,
+            _ => null,
+          },
+          versionNote: metaById[s.id]?.versionNote ?? '',
         ),
     ];
   }
@@ -303,23 +329,18 @@ class MusicSongSearch {
     int offset,
   ) async {
     try {
-      return switch (source) {
-        MusicSearchSource.netease => await _neteaseRows(
-          kind,
-          keyword,
-          limit,
-          offset,
-        ),
-        MusicSearchSource.qq => await _qqRows(kind, keyword, limit, offset),
-        MusicSearchSource.kugou => await _kugouRows(
-          kind,
-          keyword,
-          limit,
-          offset,
-        ),
-        MusicSearchSource.kuwo => await _kuwoRows(kind, keyword, limit, offset),
-        MusicSearchSource.migu => await _miguRows(kind, keyword, limit, offset),
-      };
+      final rows = await (switch (source) {
+        MusicSearchSource.netease => _neteaseRows(kind, keyword, limit, offset),
+        MusicSearchSource.qq => _qqRows(kind, keyword, limit, offset),
+        MusicSearchSource.kugou => _kugouRows(kind, keyword, limit, offset),
+        MusicSearchSource.kuwo => _kuwoRows(kind, keyword, limit, offset),
+        MusicSearchSource.migu => _miguRows(kind, keyword, limit, offset),
+      });
+      // 平台自报的 0 基名次（含翻页 offset）；只挂在真正由该平台返回的行上。
+      return <MusicSearchRow>[
+        for (var i = 0; i < rows.length; i++)
+          rows[i].copyWith(platformRank: offset + i),
+      ];
     } catch (_) {
       // 一家挂了就是这一家空着，别把另外四家的结果一起吞掉。
       return const <MusicSearchRow>[];
@@ -524,7 +545,10 @@ class MusicSongSearch {
   }
 
   /// 一行歌曲：把 [MusicSongHit] 摊平成搜索页的行。
-  MusicSearchRow _songRow(MusicSongHit hit) => MusicSearchRow(
+  MusicSearchRow _songRow(
+    MusicSongHit hit, {
+    int? platformRank,
+  }) => MusicSearchRow(
     kind: MusicSearchKind.song,
     source: MusicSearchSource.ofPlatform(hit.song.source),
     id: '${hit.song.id}',
@@ -534,6 +558,10 @@ class MusicSongSearch {
     meta: hit.song.lengthLabel,
     quality: hit.quality,
     song: hit.song,
+    popularity: hit.popularity,
+    isOriginal: hit.isOriginal,
+    versionNote: hit.versionNote,
+    platformRank: platformRank,
   );
 
   /// 一行歌单：能打开就把 [MusicPlaylist] 挂上，打不开（酷我）就只留文字。
@@ -841,18 +869,9 @@ class MusicSongSearch {
   /// 把封面补进一行（[MusicSearchRow] 没有 copyWith，只能整条重建）。
   MusicSearchRow _rowWithCover(MusicSearchRow row, String cover) {
     if (cover.isEmpty) return row;
-    return MusicSearchRow(
-      kind: row.kind,
-      source: row.source,
-      id: row.id,
-      mid: row.mid,
-      title: row.title,
-      subtitle: row.subtitle,
+    return row.copyWith(
       cover: cover,
-      meta: row.meta,
-      quality: row.quality,
       song: row.song?.copyWith(cover: cover),
-      playlist: row.playlist,
     );
   }
 
@@ -871,7 +890,13 @@ class MusicSongSearch {
     if (!fetchCovers) {
       return <MusicSongHit>[
         for (final row in parsed)
-          if (row.song != null) MusicSongHit(song: row.song!, quality: row.quality),
+          if (row.song != null)
+            MusicSongHit(
+              song: row.song!,
+              quality: row.quality,
+              popularity: row.popularity,
+              versionNote: row.versionNote,
+            ),
       ];
     }
     final covers = await _kuwoCoverMap(<String>[for (final r in parsed) r.id]);
@@ -881,6 +906,8 @@ class MusicSongSearch {
           MusicSongHit(
             song: row.song!.copyWith(cover: covers[row.id] ?? ''),
             quality: row.quality,
+            popularity: row.popularity,
+            versionNote: row.versionNote,
           ),
     ];
   }
@@ -1037,6 +1064,7 @@ List<MusicSongHit> parseQqSongHits(
           rid: qqRid(mid, name: name, artist: artist, seconds: seconds),
         ),
         quality: _qqQuality(m),
+        versionNote: _strOf(m['subtitle']),
       ),
     );
   }
@@ -1085,6 +1113,14 @@ List<MusicSongHit> parseKugouSongHits(
           albumId: _intOf(m['album_id']),
         ),
         quality: _kugouQuality(m),
+        isOriginal: _intOf(m['Original'] ?? m['original']) == 1
+            ? true
+            : null,
+        versionNote: <String>[
+          _strOf(m['OtherName']),
+          _strOf(m['TopicName']),
+          _strOf(m['Auxiliary']),
+        ].where((s) => s.isNotEmpty).join(' / '),
       ),
     );
   }
@@ -1760,6 +1796,10 @@ List<MusicSearchRow> parseMiguPcSongs(
     final album = _strOf(m['album']);
     final cover = _miguPcCover(m);
     final quality = _miguPcQuality(m['audioFormats']);
+    final versionNote = <String>[
+      _strOf(m['subtitle']),
+      _strOf(m['version']),
+    ].where((s) => s.isNotEmpty).join(' / ');
     // 咪咕歌也能播：官方直链匿名不给，但 LX 音源里有 mg 通道（聆澜能出真链）。
     // 挂上 `mg:<contentId>[:<copyrightId>]` 的 rid，播放时先走 lx-mg，脚本拿不到
     // 再由 player 的 cross_source 按「歌名+歌手」去别家兜底。
@@ -1792,6 +1832,7 @@ List<MusicSearchRow> parseMiguPcSongs(
         meta: _miguPcDuration(_intOf(m['duration'])),
         quality: quality,
         song: song,
+        versionNote: versionNote,
       ),
     );
   }
@@ -1934,6 +1975,9 @@ List<MusicSearchRow> parseKuwoSongs(
     final artist = _kuwoText(m['ARTIST'] ?? '');
     final album = _kuwoText(m['ALBUM'] ?? '');
     final seconds = _intOf(_kuwoText(m['DURATION'] ?? ''));
+    final rawScore = _kuwoText(m['SCORE100'] ?? '');
+    final parsedScore = num.tryParse(rawScore);
+    final int? score = parsedScore?.round().clamp(0, 100);
     final song = MusicSong(
       id: _intOf(rid),
       name: name,
@@ -1953,6 +1997,8 @@ List<MusicSearchRow> parseKuwoSongs(
         meta: song.lengthLabel,
         quality: _kuwoQuality(_kuwoText(m['FORMATS'] ?? '')),
         song: song,
+        popularity: score,
+        versionNote: _kuwoText(m['SUBTITLE'] ?? ''),
       ),
     );
   }

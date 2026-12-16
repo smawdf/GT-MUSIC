@@ -26,6 +26,7 @@ import '../music_feed.dart';
 import '../music_platform.dart';
 import '../music_search.dart';
 import '../music_search_rows.dart';
+import '../music_search_ranker.dart';
 import '../queue.dart';
 import '../remote_catalog.dart';
 import '../state.dart';
@@ -50,62 +51,16 @@ import 'toast.dart' show showToast;
 /// 母带 / Hi-Res / 无损及封面也计分；同分保持原列表顺序。返回 null 时列表不摆
 /// 这张卡，避免只有 1 条结果时同一个标题出现两遍。
 @visibleForTesting
-MusicSearchRow? pickTopSearchResult(List<MusicSearchRow> rows, String query) {
-  final kw = query.trim();
-  if (kw.isEmpty || rows.length < 2) return null;
-  final songs = <MusicSearchRow>[
-    for (final row in rows)
-      if (row.kind == MusicSearchKind.song) row,
-  ];
-  if (songs.length < 2) return null;
-  final lower = kw.toLowerCase();
-  var best = songs.first;
-  var bestScore = double.negativeInfinity;
-  for (final row in songs) {
-    final titleLower = row.title.trim().toLowerCase();
-    final String artistLower;
-    final rowArtist = row.song?.artist;
-    if (rowArtist != null && rowArtist.isNotEmpty) {
-      artistLower = rowArtist.toLowerCase();
-    } else {
-      artistLower = row.subtitle.split(' · ').first.trim().toLowerCase();
-    }
-    var score = 0.0;
-    if (titleLower == lower) {
-      score += 1000;
-    } else if (titleLower.startsWith(lower)) {
-      final bool artistPrefixSpam = artistLower.contains(lower) &&
-          (titleLower.startsWith('$lower ') ||
-              titleLower.startsWith('$lower(') ||
-              titleLower.startsWith('$lower（') ||
-              titleLower.startsWith('$lower-'));
-      score += artistPrefixSpam ? -200 : 500;
-    }
-    if (artistLower == lower) {
-      score += 300;
-    } else if (artistLower.contains(lower)) {
-      score += 200;
-    }
-    final quality = row.quality.toLowerCase();
-    if (quality.contains('母带') || quality.contains('全景声')) {
-      score += 60;
-    } else if (quality.contains('hi-res') || quality.contains('24bit')) {
-      score += 50;
-    } else if (quality.contains('无损')) {
-      score += 40;
-    } else if (quality.contains('320k')) {
-      score += 20;
-    } else if (quality.contains('128k')) {
-      score += 5;
-    }
-    if (row.cover.trim().isNotEmpty) score += 15;
-    // 严格大于：同分保留原列表顺序（songs.first 始终赢平局）。
-    if (score > bestScore) {
-      bestScore = score;
-      best = row;
-    }
-  }
-  return best;
+MusicSearchRow? pickTopSearchResult(
+  List<MusicSearchRow> rows,
+  String query, {
+  List<MusicSearchSource> preferredSources = const <MusicSearchSource>[],
+}) {
+  return pickBestSongSearchRow(
+    rows,
+    query,
+    preferredSources: preferredSources,
+  );
 }
 
 /// 输入中的联想建议：历史优先、热词补足，大小写不敏感去重。
@@ -701,15 +656,21 @@ class MusicSearchViewState extends State<MusicSearchView>
   /// 未自定义排序时沿用 [MusicSearchSource.values] 默认顺序（网易云、QQ 在最前）。
   List<MusicSearchSource> get _sources => switch (_src) {
     null => () {
-      if (widget.state.homeRecOrderIds.isEmpty) {
+      if (widget.state.homeRecOrderIds.isEmpty &&
+          widget.state.homeRecEnabledIds.isEmpty) {
         return <MusicSearchSource>[for (final s in MusicSearchSource.values) s];
       }
-      final ordered = <MusicSearchSource>[];
       final pref = MusicSources.resolve(
         enabledIds: widget.state.homeRecEnabledIds,
         orderIds: widget.state.homeRecOrderIds,
-      ).order;
-      for (final p in pref) {
+      );
+      final ordered = <MusicSearchSource>[
+        // 用户开着的首页平台，按用户选的顺序最优先。
+        for (final p in pref.enabled)
+          ?MusicSearchSource.tryOfPlatform(p),
+      ];
+      // 用户关掉但搜索仍应能问到的平台，按首页顺序补齐。
+      for (final p in pref.order) {
         final s = MusicSearchSource.tryOfPlatform(p);
         if (s != null && !ordered.contains(s)) ordered.add(s);
       }
@@ -785,8 +746,15 @@ class MusicSearchViewState extends State<MusicSearchView>
     // 选了某一家平台就只问那一家，不再捎带 B 站。
     if (_src == null) unawaited(_runBili(kw));
     try {
-      final rows = await _searchRows(kind, kw, sources);
+      final rawRows = await _searchRows(kind, kw, sources);
       if (!mounted || seq != _seq) return;
+      final rows = kind == MusicSearchKind.song
+          ? rankSongSearchRows(
+              rawRows,
+              kw,
+              preferredSources: sources,
+            )
+          : rawRows;
       setState(() {
         _rows = rows;
         _offset = 0;
@@ -2031,7 +1999,11 @@ class MusicSearchViewState extends State<MusicSearchView>
     // 最佳结果独占一张 Elevated 卡，摆在有编号列表**上方**的独立小节；
     // 列表里不再重复那一条。保留透明同文本文档满足既有副标题检索契约。
     final top = !_loading && _surface == _Surface.music
-        ? pickTopSearchResult(_rows, _keyword)
+        ? pickTopSearchResult(
+            _rows,
+            _keyword,
+            preferredSources: _sources,
+          )
         : null;
     final listed = <MusicSearchRow>[
       for (final row in _rows)
@@ -2476,8 +2448,15 @@ class MusicSearchViewState extends State<MusicSearchView>
       for (final r in rows) {
         if (seen.add('${r.source.id}|${r.id}|${r.kind.index}')) add.add(r);
       }
+      final rankedAdd = kind == MusicSearchKind.song
+          ? rankSongSearchRows(
+              add,
+              kw,
+              preferredSources: sources,
+            )
+          : add;
       setState(() {
-        _rows = <MusicSearchRow>[..._rows, ...add];
+        _rows = <MusicSearchRow>[..._rows, ...rankedAdd];
         _offset = next;
         _hasMore = add.isNotEmpty;
         _loadingMore = false;

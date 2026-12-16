@@ -91,6 +91,10 @@ class MusicSearchRow {
     this.quality = '',
     this.song,
     this.playlist,
+    this.popularity,
+    this.isOriginal,
+    this.versionNote = '',
+    this.platformRank,
   });
 
   final MusicSearchKind kind;
@@ -121,9 +125,56 @@ class MusicSearchRow {
   /// 能打开的整张歌单（目前只有网易云与酷狗给匿名曲目接口）。
   final MusicPlaylist? playlist;
 
+  /// 0..100 归一化平台热度；null = 平台没给。
+  final int? popularity;
+
+  /// true = 平台明确标注原唱，false = 明确标注翻唱，null = 未知。
+  final bool? isOriginal;
+
+  /// 平台给的副标题 / 别名 / 版本提示（如 "(Live)"、"伴奏"、"DJ版"）。
+  final String versionNote;
+
+  /// 该行在自身平台返回结果里的 0 基名次；null = 非平台检索结果。
+  final int? platformRank;
+
   bool get playable => song != null;
 
   bool get openable => playlist != null;
+
+  /// 复制一行并覆盖指定字段（全部可选，兼容旧调用）。
+  MusicSearchRow copyWith({
+    MusicSearchKind? kind,
+    MusicSearchSource? source,
+    String? id,
+    String? mid,
+    String? title,
+    String? subtitle,
+    String? cover,
+    String? meta,
+    String? quality,
+    MusicSong? song,
+    MusicPlaylist? playlist,
+    int? popularity,
+    bool? isOriginal,
+    String? versionNote,
+    int? platformRank,
+  }) => MusicSearchRow(
+    kind: kind ?? this.kind,
+    source: source ?? this.source,
+    id: id ?? this.id,
+    mid: mid ?? this.mid,
+    title: title ?? this.title,
+    subtitle: subtitle ?? this.subtitle,
+    cover: cover ?? this.cover,
+    meta: meta ?? this.meta,
+    quality: quality ?? this.quality,
+    song: song ?? this.song,
+    playlist: playlist ?? this.playlist,
+    popularity: popularity ?? this.popularity,
+    isOriginal: isOriginal ?? this.isOriginal,
+    versionNote: versionNote ?? this.versionNote,
+    platformRank: platformRank ?? this.platformRank,
+  );
 
   /// 这一行点下去能不能打开曲目页（专辑 / 歌手）。
   ///

@@ -100,6 +100,9 @@ class NeteaseSong {
     required this.album,
     required this.durationMs,
     this.fee = 0,
+    this.popularity,
+    this.originCoverType,
+    this.versionNote = '',
   });
 
   /// 网易云歌曲 id（换直链就用它）。
@@ -112,6 +115,15 @@ class NeteaseSong {
   /// 源站的付费标记：0 免费、1 VIP、8 低音质免费。只做提示不做拦截 —— 能不能
   /// 取到链路由换链接口说了算，我们替用户提前拒绝等于自己制造假空。
   final int fee;
+
+  /// 0..100 归一化热度（源站 `pop`）。
+  final int? popularity;
+
+  /// 源站 `originCoverType`：1=原唱，2=翻唱，其余/缺失=未知。
+  final int? originCoverType;
+
+  /// 别名 / 译名拼出的版本提示（`alia` + `tns`）。
+  final String versionNote;
 
   /// 时长（秒），取不到为 0。
   int get seconds => durationMs <= 0 ? 0 : (durationMs / 1000).round();
@@ -298,6 +310,38 @@ class NeteaseClient {
     }
     final album = row['album'];
     final albumName = album is Map ? '${album['name'] ?? ''}'.trim() : '';
+    // pop 是 0..100 的分数；个别响应可能给小数或越界值，统一夹到区间内。
+    final rawPop = row['pop'];
+    final int? pop;
+    if (rawPop is num) {
+      pop = rawPop.round().clamp(0, 100);
+    } else if (rawPop is String) {
+      final parsed = num.tryParse(rawPop.trim());
+      pop = parsed?.round().clamp(0, 100);
+    } else {
+      pop = null;
+    }
+    final rawOrigin = row['originCoverType'];
+    final int? origin;
+    if (rawOrigin is num) {
+      origin = rawOrigin.round();
+    } else if (rawOrigin is String) {
+      origin = int.tryParse(rawOrigin.trim());
+    } else {
+      origin = null;
+    }
+    final notes = <String>[];
+    for (final key in const <String>['alia', 'tns']) {
+      final raw = row[key];
+      if (raw is List) {
+        for (final v in raw) {
+          final text = '$v'.trim();
+          if (text.isNotEmpty && text != 'null') notes.add(text);
+        }
+      } else if (raw is String && raw.trim().isNotEmpty) {
+        notes.add(raw.trim());
+      }
+    }
     return NeteaseSong(
       id: id,
       name: name,
@@ -305,6 +349,9 @@ class NeteaseClient {
       album: albumName,
       durationMs: (row['duration'] as num?)?.toInt() ?? 0,
       fee: (row['fee'] as num?)?.toInt() ?? 0,
+      popularity: pop,
+      originCoverType: origin,
+      versionNote: notes.join(' / '),
     );
   }
 
