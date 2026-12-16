@@ -26,6 +26,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.Display
 import android.widget.Toast
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -183,10 +184,48 @@ class MainActivity : AudioServiceActivity() {
         // 只在首次创建时确定 importance，之后应用再传不同等级一律无效。
         MiuiIsland.ensureMediaChannel(applicationContext)
         super.onCreate(savedInstanceState)
+        requestHighRefreshRate()
         requestNotificationPermission()
         requestAudioReadPermissionIfNeeded()
         // launchMode=singleTop，冷启动由这里接；热启动走 onNewIntent。
         handleIncomingImportIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        requestHighRefreshRate()
+    }
+
+    /// 主动向系统申请当前分辨率下的最高刷新率（120Hz / 144Hz），避免国产 ROM
+    /// 将未显式声明高刷模式的 Flutter Surface 默认限制在 60Hz。
+    private fun requestHighRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val currentDisplay: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            }
+            val activeMode = currentDisplay?.mode ?: return
+            val bestMode = currentDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == activeMode.physicalWidth &&
+                        it.physicalHeight == activeMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+            val attrs = window.attributes
+            if (attrs.preferredDisplayModeId != bestMode.modeId ||
+                attrs.preferredRefreshRate != bestMode.refreshRate
+            ) {
+                attrs.preferredDisplayModeId = bestMode.modeId
+                attrs.preferredRefreshRate = bestMode.refreshRate
+                window.attributes = attrs
+            }
+        } catch (_: Throwable) {
+            // 某些定制系统或分屏/副屏场景可能拒绝切换模式，保持系统默认刷新率即可。
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

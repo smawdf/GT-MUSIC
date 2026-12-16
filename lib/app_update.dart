@@ -1026,6 +1026,7 @@ class AppUpdateService {
     var windowBytes = 0;
     final clock = Stopwatch()..start();
     var windowStartMs = 0;
+    var lastReportMs = -1000;
     var speed = 0.0;
     try {
       await for (final chunk in stream.bytes) {
@@ -1036,20 +1037,24 @@ class AppUpdateService {
         received += chunk.length;
         windowBytes += chunk.length;
         final elapsed = clock.elapsedMilliseconds;
-        // 200ms 一个窗口：太密会让 UI 每块都重建，太疏又看不出速度变化。
+        // 200ms 速度窗口 + 80ms 进度回调节流：避免高速下载时每个 TCP 分片都触发
+        // 整张更新抽屉 setState，守住 120Hz 8.33ms 单帧预算；首块与末尾满格仍立即回报。
         if (elapsed - windowStartMs >= 200) {
           final dt = (elapsed - windowStartMs) / 1000.0;
           if (dt > 0) speed = windowBytes / dt;
           windowBytes = 0;
           windowStartMs = elapsed;
         }
-        onProgress?.call(
-          AppDownloadProgress(
-            receivedBytes: received,
-            totalBytes: total,
-            bytesPerSecond: speed,
-          ),
-        );
+        if (lastReportMs < 0 || elapsed - lastReportMs >= 80) {
+          lastReportMs = elapsed;
+          onProgress?.call(
+            AppDownloadProgress(
+              receivedBytes: received,
+              totalBytes: total,
+              bytesPerSecond: speed,
+            ),
+          );
+        }
       }
     } finally {
       try {

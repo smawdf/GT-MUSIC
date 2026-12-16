@@ -25,6 +25,10 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true">
+        <!-- 显式启用 Impeller：保证 120Hz 高刷下的液态玻璃 shader 与动画稳在 8.33ms 帧预算内 -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="true"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"
