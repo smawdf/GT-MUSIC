@@ -47,6 +47,7 @@ import '../downloads.dart';
 import 'cache_page.dart';
 import 'common.dart';
 import 'data_page.dart';
+import 'disclaimer_sheet.dart';
 import 'eq_page.dart';
 import 'lx_scripts_page.dart';
 import 'lyric_rows.dart';
@@ -714,6 +715,9 @@ class SettingsViewState extends State<SettingsView> {
       _checkingUpdate = false;
       _updateCheck = check;
     });
+    if (check != null) {
+      widget.state.setLatestUpdateCheck(check);
+    }
     if (failure != null) {
       final reason = AppUpdateService.describeError(failure);
       showToast('检查更新失败：$reason，请稍后重试');
@@ -1552,46 +1556,74 @@ class SettingsViewState extends State<SettingsView> {
     ///
     /// 曲库统计已经由数据页的 DataSummaryCard 承担，诊断文本也已移除；这里不再
     /// 重复同一组数字或把排查用的长文本塞进设置首页。
-    Widget supportPage() => list([
-      infoTile(icon: AppIcons.version, title: '版本', value: kAppVersionLabel),
-      // 检查更新：一次 GitHub Releases 请求同时服务「有没有新版」与下面的
-      // 「更新日志」。检查到新版时行尾亮「发现新版」——不是弹窗消失后就
-      // 没了下文的那种「检查更新」。
-      actionTile(
-        icon: AppIcons.refresh,
-        title: '检查更新',
-        subtitle: '从 GitHub 获取最新正式版',
-        value: _checkingUpdate
-            ? '检查中…'
-            : (_updateCheck?.hasUpdate == true ? '发现新版' : ''),
-        valueColor: _updateCheck?.hasUpdate == true ? accent : null,
-        onTap: _checkForUpdate,
-      ),
-      // 更新日志：与「检查更新」共用同一份缓存（点完检查再点日志不会多打
-      // 一次接口），副标只交代它是什么。
-      actionTile(
-        icon: AppIcons.listArticle,
-        title: '更新日志',
-        subtitle: '查看 GitHub 历史版本记录',
-        value: '',
-        onTap: _openChangelog,
-      ),
-      // 播放日志：跟在更新日志后面，作为「信息与支持」里随时能打开的排障现场。
-      // 倒序、分类筛选、技术原文与复制/清空都在独立弹层里完成。
-      actionTile(
-        icon: AppIcons.receipts,
-        title: '播放日志',
-        subtitle: '查看播放事件、换源与技术原文，便于排障',
-        value: widget.state.eventLog.isEmpty
-            ? '暂无记录'
-            : '共 ${widget.state.eventLog.length} 条',
-        onTap: () async {
-          HapticFeedback.selectionClick();
-          await showPlayerLogSheet(context, state: widget.state);
-          if (mounted) setState(() {});
-        },
-      ),
-    ]);
+    Widget supportPage() {
+      final latestCheck = _updateCheck ?? widget.state.latestUpdateCheck;
+      final hasUpdate = latestCheck?.hasUpdate == true;
+      return list([
+        infoTile(icon: AppIcons.version, title: '版本', value: kAppVersionLabel),
+        // 检查更新：一次 GitHub Releases 请求同时服务「有没有新版」与下面的
+        // 「更新日志」。检查到新版时行尾亮「发现新版」——不是弹窗消失后就
+        // 没了下文的那种「检查更新」。
+        actionTile(
+          icon: AppIcons.refresh,
+          title: '检查更新',
+          subtitle: '从 GitHub 获取最新正式版',
+          value: _checkingUpdate ? '检查中…' : (hasUpdate ? '发现新版' : ''),
+          valueColor: hasUpdate ? accent : null,
+          onTap: _checkForUpdate,
+        ),
+        KeyedSubtree(
+          key: const ValueKey<String>('settings-auto-check-update'),
+          child: switchTile(
+            icon: AppIcons.cloud,
+            title: '启动时自动检查更新',
+            subtitle: '有新正式版时自动弹出更新提醒',
+            value: widget.state.autoCheckUpdate,
+            onChanged: (v) {
+              unawaited(widget.state.setAutoCheckUpdate(v));
+              setState(() {});
+            },
+          ),
+        ),
+        // 更新日志：与「检查更新」共用同一份缓存（点完检查再点日志不会多打
+        // 一次接口），副标只交代它是什么。
+        actionTile(
+          icon: AppIcons.listArticle,
+          title: '更新日志',
+          subtitle: '查看 GitHub 历史版本记录',
+          value: '',
+          onTap: _openChangelog,
+        ),
+        // 播放日志：跟在更新日志后面，作为「信息与支持」里随时能打开的排障现场。
+        // 倒序、分类筛选、技术原文与复制/清空都在独立弹层里完成。
+        actionTile(
+          icon: AppIcons.receipts,
+          title: '播放日志',
+          subtitle: '查看播放事件、换源与技术原文，便于排障',
+          value: widget.state.eventLog.isEmpty
+              ? '暂无记录'
+              : '共 ${widget.state.eventLog.length} 条',
+          onTap: () async {
+            HapticFeedback.selectionClick();
+            await showPlayerLogSheet(context, state: widget.state);
+            if (mounted) setState(() {});
+          },
+        ),
+        KeyedSubtree(
+          key: const ValueKey<String>('settings-disclaimer'),
+          child: actionTile(
+            icon: AppIcons.support,
+            title: '免责声明',
+            subtitle: '使用条款、无内置音源与版权合规说明',
+            value: '',
+            onTap: () async {
+              HapticFeedback.selectionClick();
+              await showDisclaimerSheet(context);
+            },
+          ),
+        ),
+      ]);
+    }
 
     /// 社区脚本页：页内自己读写 state.lxScripts，设置页只提供入口。
     Widget lxScriptsPage() =>

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'active_lyric_controller.dart';
+import 'app_update.dart';
 import 'audio_cache.dart';
 import 'audio_eq.dart';
 import 'core/lyric_style.dart';
@@ -1472,9 +1473,89 @@ class AppState extends ChangeNotifier {
     if (_lyricSimplified == v) return;
     _lyricSimplified = v;
     _lyricSimplifiedModifiedByUser = true;
+    _autoCheckUpdateModifiedByUser = true;
+    _ignoredUpdateTagModifiedByUser = true;
     activeLyrics.setSimplified(v);
     notifyListeners();
     _queueDirtyPrefs(<String, Object?>{keyLyricSimplified: v});
+    _flushDirtyPrefs();
+    await _prefsWriteChain;
+  }
+
+  /// 当前免责声明版本号：未来若条款有重大变更，递增此值即可重新提示用户阅读。
+  static const int kDisclaimerVersion = 1;
+  static const String keyDisclaimerVersion = 'set.disclaimerVersion';
+
+  int _disclaimerVersion = 0;
+  bool _disclaimerModifiedByUser = false;
+
+  /// 用户是否已阅读并同意当前版本的免责声明。
+  bool get disclaimerAccepted => _disclaimerVersion >= kDisclaimerVersion;
+
+  /// 记录用户已同意当前免责声明并持久化。
+  Future<void> acceptDisclaimer() async {
+    if (_disclaimerVersion >= kDisclaimerVersion) return;
+    _disclaimerVersion = kDisclaimerVersion;
+    _disclaimerModifiedByUser = true;
+    notifyListeners();
+    _queueDirtyPrefs(<String, Object?>{
+      keyDisclaimerVersion: _disclaimerVersion,
+    });
+    _flushDirtyPrefs();
+    await _prefsWriteChain;
+  }
+
+  /// 「启动时自动检查更新」持久化键。
+  static const String keyAutoCheckUpdate = 'set.autoCheckUpdate';
+
+  /// 用户选择「跳过此版本」时记录的 GitHub Release tag（如 `v1.0.0-4084`）。
+  static const String keyIgnoredUpdateTag = 'set.ignoredUpdateTag';
+
+  bool _autoCheckUpdate = true;
+  bool _autoCheckUpdateModifiedByUser = false;
+  String _ignoredUpdateTag = '';
+  bool _ignoredUpdateTagModifiedByUser = false;
+
+  /// 启动时是否自动静默检查新版本并弹窗提醒。
+  bool get autoCheckUpdate => _autoCheckUpdate;
+
+  /// 已被用户跳过的更新版本 tag。
+  String get ignoredUpdateTag => _ignoredUpdateTag;
+
+  /// 本会话最近一次检查更新的结果（不落盘，供启动静默检查与设置页共享红点状态）。
+  AppUpdateCheck? _latestUpdateCheck;
+  AppUpdateCheck? get latestUpdateCheck => _latestUpdateCheck;
+
+  void setLatestUpdateCheck(AppUpdateCheck? check) {
+    if (identical(_latestUpdateCheck, check)) return;
+    _latestUpdateCheck = check;
+    notifyListeners();
+  }
+
+  /// 某版本是否应在启动时弹出自动更新提醒。
+  bool shouldAutoRemindUpdate(String tag) {
+    final normalized = tag.trim();
+    if (!_autoCheckUpdate || normalized.isEmpty) return false;
+    return normalized != _ignoredUpdateTag;
+  }
+
+  Future<void> setAutoCheckUpdate(bool v) async {
+    if (_autoCheckUpdate == v) return;
+    _autoCheckUpdate = v;
+    _autoCheckUpdateModifiedByUser = true;
+    notifyListeners();
+    _queueDirtyPrefs(<String, Object?>{keyAutoCheckUpdate: v});
+    _flushDirtyPrefs();
+    await _prefsWriteChain;
+  }
+
+  Future<void> ignoreUpdateTag(String tag) async {
+    final normalized = tag.trim();
+    if (_ignoredUpdateTag == normalized) return;
+    _ignoredUpdateTag = normalized;
+    _ignoredUpdateTagModifiedByUser = true;
+    notifyListeners();
+    _queueDirtyPrefs(<String, Object?>{keyIgnoredUpdateTag: normalized});
     _flushDirtyPrefs();
     await _prefsWriteChain;
   }
@@ -1775,6 +1856,8 @@ class AppState extends ChangeNotifier {
       _kLyricOffset: lyricOffsetMs,
       _kLyricOffsetByRid: jsonEncode(_lyricOffsetByRid),
       keyLyricSimplified: _lyricSimplified,
+      keyAutoCheckUpdate: _autoCheckUpdate,
+      keyIgnoredUpdateTag: _ignoredUpdateTag,
       _kSkipIntro: skipIntro,
       _kSkipOutro: skipOutro,
       _kMoreSort: moreSort,
@@ -2001,6 +2084,8 @@ class AppState extends ChangeNotifier {
     showLyricTranslation = true;
     showLyricRomaji = false;
     _lyricSimplified = true;
+    _autoCheckUpdate = true;
+    _ignoredUpdateTag = '';
 
     _speedModifiedByUser = true;
     _autoResumeModifiedByUser = true;
@@ -2026,6 +2111,8 @@ class AppState extends ChangeNotifier {
     _hiTransGlassModifiedByUser = true;
     _meshStaticModifiedByUser = true;
     _lyricSimplifiedModifiedByUser = true;
+    _autoCheckUpdateModifiedByUser = true;
+    _ignoredUpdateTagModifiedByUser = true;
 
     _syncActiveLyrics();
     notifyListeners();
@@ -2132,6 +2219,9 @@ class AppState extends ChangeNotifier {
     _wifiOnlyPreloadModifiedByUser = false;
     _audioFxModifiedByUser = false;
     _lyricSimplifiedModifiedByUser = false;
+    _disclaimerModifiedByUser = false;
+    _autoCheckUpdateModifiedByUser = false;
+    _ignoredUpdateTagModifiedByUser = false;
     await loadSettings();
     notifyListeners();
   }
@@ -2251,6 +2341,21 @@ class AppState extends ChangeNotifier {
       final savedSimplified = p.getBool(keyLyricSimplified);
       if (!_lyricSimplifiedModifiedByUser && savedSimplified != null) {
         _lyricSimplified = savedSimplified;
+      }
+
+      final savedDisclaimer = p.getInt(keyDisclaimerVersion);
+      if (!_disclaimerModifiedByUser && savedDisclaimer != null) {
+        _disclaimerVersion = savedDisclaimer;
+      }
+
+      final savedAutoUpdate = p.getBool(keyAutoCheckUpdate);
+      if (!_autoCheckUpdateModifiedByUser && savedAutoUpdate != null) {
+        _autoCheckUpdate = savedAutoUpdate;
+      }
+
+      final savedIgnoredTag = p.getString(keyIgnoredUpdateTag);
+      if (!_ignoredUpdateTagModifiedByUser && savedIgnoredTag != null) {
+        _ignoredUpdateTag = savedIgnoredTag;
       }
 
       if (!_moreOrderModifiedByUser) {

@@ -28,15 +28,24 @@ import 'ios/sheet.dart';
 import 'toast.dart';
 
 /// 检查更新表。检查结果已经拿到时用 [initialCheck] 传进来，避免重复请求。
+///
+/// [autoPrompt] 为 `true`（启动自动更新提醒）时提供「稍后提醒」与「跳过此版本」
+/// 快捷操作；点「跳过此版本」会触发 [onSkipVersion] 并关闭弹窗。
 Future<void> showAppUpdateSheet(
   BuildContext context, {
   required AppUpdateService service,
   AppUpdateCheck? initialCheck,
+  bool autoPrompt = false,
+  ValueChanged<String>? onSkipVersion,
 }) {
   return showIosModalSheet<void>(
     context: context,
-    builder: (context) =>
-        AppUpdateSheet(service: service, initialCheck: initialCheck),
+    builder: (context) => AppUpdateSheet(
+      service: service,
+      initialCheck: initialCheck,
+      autoPrompt: autoPrompt,
+      onSkipVersion: onSkipVersion,
+    ),
   );
 }
 
@@ -54,10 +63,22 @@ Future<void> showChangelogSheet(
 // ── 检查更新 ──────────────────────────────────────────────────────────────
 
 class AppUpdateSheet extends StatefulWidget {
-  const AppUpdateSheet({super.key, required this.service, this.initialCheck});
+  const AppUpdateSheet({
+    super.key,
+    required this.service,
+    this.initialCheck,
+    this.autoPrompt = false,
+    this.onSkipVersion,
+  });
 
   final AppUpdateService service;
   final AppUpdateCheck? initialCheck;
+
+  /// 是否来自启动时的自动更新提醒。
+  final bool autoPrompt;
+
+  /// 用户点击「跳过此版本」时的回调，入参为 GitHub Release tag。
+  final ValueChanged<String>? onSkipVersion;
 
   @override
   State<AppUpdateSheet> createState() => _AppUpdateSheetState();
@@ -273,13 +294,13 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
                   children: <Widget>[
                     Expanded(
                       child: Text(
-                        '检查更新',
+                        widget.autoPrompt ? '更新提醒' : '检查更新',
                         style: MeiloType.headline(tracking)
                             .copyWith(color: MeiloSkin.text(dark)),
                       ),
                     ),
                     IosRowAction(
-                      label: '关闭',
+                      label: widget.autoPrompt ? '稍后提醒' : '关闭',
                       color: accent,
                       onTap: () => Navigator.of(context).maybePop(),
                     ),
@@ -443,6 +464,23 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
             filled: false,
             onTap: () => _openUrl(apk?.downloadUrl ?? latest.htmlUrl),
           ),
+          if (widget.autoPrompt && widget.onSkipVersion != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Center(
+              child: TextButton(
+                key: const ValueKey<String>('update-skip-version'),
+                onPressed: () {
+                  widget.onSkipVersion!(latest.tag);
+                  Navigator.of(context).maybePop();
+                },
+                child: Text(
+                  '跳过此版本 (${latest.version.label})',
+                  style: MeiloType.footnote(tracking)
+                      .copyWith(color: MeiloSkin.sub(dark)),
+                ),
+              ),
+            ),
+          ],
         ],
       ] else ...<Widget>[
         _SheetButton(

@@ -13,6 +13,7 @@ import 'package:just_audio_background/just_audio_background.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import 'app_mode.dart';
+import 'app_update.dart';
 import 'audio_cache.dart';
 import 'cover_cache.dart';
 import 'queue.dart';
@@ -63,6 +64,8 @@ import 'ui/artist_page.dart';
 import 'ui/back_policy.dart';
 import 'ui/book_search_surface.dart';
 import 'ui/common.dart';
+import 'ui/disclaimer_sheet.dart';
+import 'ui/update_sheet.dart';
 import 'ui/custom_playlist_page.dart';
 import 'ui/deferred_rebuild.dart';
 import 'ui/failover_sheet.dart';
@@ -1007,6 +1010,10 @@ class _ShellState extends State<Shell>
   /// B 站目录：音乐模式搜索页那张「B站」卡片用。第一次搜到才建，dispose 时关。
   BiliCatalog? _biliCatalog;
 
+  /// 应用内更新服务：启动静默检查与设置页「检查更新 / 更新日志」共用一份缓存。
+  final AppUpdateService _updateService = AppUpdateService();
+  bool _postBootPromptsRan = false;
+
   /// 正在取集表的那本书。冷启动点历史书要现场拉整本集表（1-3 秒），
   /// 非空期间拒绝第二次点击 —— 以前这里毫无反馈，用户连点几下就是连发
   /// 几次整本集表请求。
@@ -1333,6 +1340,57 @@ class _ShellState extends State<Shell>
     final coverFor = _resumeId;
     if (coverFor.isNotEmpty) _applyBookColor(coverFor);
     setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_runPostBootPrompts());
+    });
+  }
+
+  /// 启动后的两段交互提示：先确保首次免责声明已确认，再按偏好静默检查更新。
+  Future<void> _runPostBootPrompts() async {
+    if (_postBootPromptsRan || !mounted) return;
+    _postBootPromptsRan = true;
+
+    if (!_state.disclaimerAccepted) {
+      final accepted = await showDisclaimerSheet(
+        context,
+        requireAcceptance: true,
+      );
+      if (!mounted) return;
+      if (accepted != true) {
+        await SystemNavigator.pop();
+        return;
+      }
+      await _state.acceptDisclaimer();
+      if (!mounted) return;
+    }
+
+    if (!_state.autoCheckUpdate) return;
+    await _checkAutoUpdate();
+  }
+
+  /// 静默检查 GitHub 最新正式版：失败不弹错打扰用户；发现未被跳过的更新时自动提醒。
+  Future<void> _checkAutoUpdate() async {
+    AppUpdateCheck check;
+    try {
+      check = await _updateService.checkForUpdate();
+    } on Object {
+      return;
+    }
+    if (!mounted) return;
+    _state.setLatestUpdateCheck(check);
+    final latest = check.latest;
+    if (!check.hasUpdate || latest == null) return;
+    if (!_state.shouldAutoRemindUpdate(latest.tag)) return;
+    await showAppUpdateSheet(
+      context,
+      service: _updateService,
+      initialCheck: check,
+      autoPrompt: true,
+      onSkipVersion: (tag) {
+        unawaited(_state.ignoreUpdateTag(tag));
+        showToast('已跳过版本 ${latest.version.label}');
+      },
+    );
   }
 
   /// 启动时先把「上次在听的那一集」的直链换好，点播放就是零等待。
@@ -4461,6 +4519,7 @@ class _ShellState extends State<Shell>
           lxHub: _lxHub,
           downloads: _downloads,
           themeController: _effectiveThemeController,
+          appUpdateService: _updateService,
           onDeepChanged: (deep) {
             if (!mounted || deep == _settingsDeep) return;
             setState(() => _settingsDeep = deep);
