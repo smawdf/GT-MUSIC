@@ -34,6 +34,7 @@ void main() {
       expect(list.first.id, 4);
       expect(list.first.name, '巅峰榜·流行指数');
       expect(list.first.cover.startsWith('https://'), isTrue);
+      expect(list.first.playCount, 7953220);
       expect(list.first.tag, 'QQ榜单');
       expect(list.first.source, MusicPlatform.qq);
       expect(list.first.isToplist, isTrue);
@@ -233,6 +234,7 @@ void main() {
       expect(list.first.desc, '某个用户');
       expect(list.first.mid, 'creatorEncUin');
       expect(list.first.trackCount, 42);
+      expect(list.first.playCount, 123456);
       expect(list.first.cover.startsWith('https://'), isTrue);
       expect(list.first.isToplist, isFalse);
       // songnum 在时优先报曲目数：这一排和网易云/酷狗读同一列。
@@ -254,6 +256,7 @@ void main() {
       };
       final list = parsePlaylists(json);
       expect(list.first.trackCount, 0);
+      expect(list.first.playCount, 1815031);
       expect(list.first.mid, isEmpty);
       expect(list.first.subtitle, '181.5 万播放');
     });

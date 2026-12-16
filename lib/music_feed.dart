@@ -837,29 +837,39 @@ class MusicFeed {
     var toplists = const <MusicPlaylist>[];
     var sections = const <MusicSection>[];
     final errors = <String>[];
-    try {
-      news = await c.news();
-    } catch (e) {
-      errors.add('新歌：$e');
-    }
-    try {
-      playlists = await c.playlists(cat: cat);
-    } catch (e) {
-      errors.add('歌单：$e');
-    }
-    try {
-      toplists = await c.toplists();
-    } catch (e) {
-      errors.add('榜单：$e');
-    }
-    // 只有 QQ 这类能一次给多段推荐流的客户端才有 sections；其余平台跳过。
-    if (c is QqMusicClient) {
-      try {
-        sections = await c.sections();
-      } catch (e) {
-        errors.add('推荐流：$e');
-      }
-    }
+    final tasks = <Future<void>>[
+      () async {
+        try {
+          news = await c.news();
+        } catch (e) {
+          errors.add('新歌：$e');
+        }
+      }(),
+      () async {
+        try {
+          playlists = await c.playlists(cat: cat);
+        } catch (e) {
+          errors.add('歌单：$e');
+        }
+      }(),
+      () async {
+        try {
+          toplists = await c.toplists();
+        } catch (e) {
+          errors.add('榜单：$e');
+        }
+      }(),
+      // 只有 QQ 这类能一次给多段推荐流的客户端才有 sections；其余平台跳过。
+      if (c is QqMusicClient)
+        () async {
+          try {
+            sections = await c.sections();
+          } catch (e) {
+            errors.add('推荐流：$e');
+          }
+        }(),
+    ];
+    await Future.wait<void>(tasks);
     if (owned) c.close();
     final feed = MusicFeed(
       platform: platform,

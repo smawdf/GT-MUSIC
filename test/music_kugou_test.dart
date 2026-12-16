@@ -149,6 +149,7 @@ void main() {
       expect(p.id, 8304355);
       expect(p.name, '华语伤感');
       expect(p.trackCount, 30);
+      expect(p.playCount, 52000);
       expect(p.albumId, 200513752);
       expect(p.desc, '听过 52000 次');
       expect(p.tag, '酷狗歌单');
@@ -216,6 +217,7 @@ void main() {
       expect(list.length, 1);
       expect(list.first.name, '华语精选');
       expect(list.first.trackCount, 20);
+      expect(list.first.playCount, 100);
       expect(list.first.cover, 'https://imgessl.kugou.com/custom/240/x.jpg');
     });
 

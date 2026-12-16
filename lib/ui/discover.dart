@@ -39,7 +39,7 @@ bool _musicMode(BuildContext context) =>
 
 /// 发现页：MeiloX 的杂志式推荐流。
 ///
-/// 顺序回答「今天听什么」：满宽主推 → 题材胶囊 → 热播榜 → 单集专辑 → 题材行 →
+/// 顺序回答「今天听什么」：题材胶囊 → 满宽主推 → 热播榜 → 单集专辑 → 题材行 →
 /// 兜底。续播不在这页 —— 底部迷你播放条已经是全天候入口。
 ///
 /// 内容区一律不透明：玻璃只允许出现在底栏、迷你播放条和播放页小圆按钮上
@@ -74,20 +74,10 @@ const double _kHeroScrimAlpha = 0.72;
 /// 满宽主推卡圆角：与听书主推卡同一档（Apple Music 大卡 18dp）。
 const double _kFeatureRadius = 18;
 
-/// 封面圆角档位：横滑卡 10 / 2 列网格 12 / 满宽英雄卡 18。
+/// 封面圆角档位：榜单横滑卡 10 / 歌单横滑与 2 列网格 12 / 满宽英雄卡 18。
 const double _kRowCoverRadius = 10;
 const double _kGridCoverRadius = 12;
 const double _kHeroCoverRadius = 18;
-
-/// 音乐网格的列缝：两边各 6，合起来 12 —— MeiloX 靠每项不对称内距造缝
-/// （偶数项 start16/end6、奇数项 start6/end16），视觉上左右外距仍是 16。
-const double _kGridSeam = 12;
-
-/// 网格封面圆角（2 列方卡 12dp，比横滑卡 10dp 略大一档）。
-const double _kCoverRadius = _kGridCoverRadius;
-
-/// 封面与标题之间 7dp（MeiloX FindMusicScreen.kt:238）。
-const double _kCoverToTitle = 7;
 
 const double _kChipHeight = 34;
 const double _kChipPadH = 15;
@@ -114,8 +104,8 @@ const int _kChipLimit = 8;
 const Color _kOnScrimStrong = Color(0xCCFFFFFF);
 const Color _kOnScrimWeak = Color(0xB3FFFFFF);
 
-/// 音乐模式：推荐歌单取 6 首（2 列 3 行，正好一屏），榜单取 8 个。
-const int _kPlaylistGrid = 12;
+/// 音乐模式：每家热门歌单横滑最多取 12 张（跳过已上顶部主推的第 1 张），榜单取 8 个。
+const int _kPlaylistRowLimit = 12;
 const int _kToplistLimit = 8;
 
 /// 发现页。
@@ -287,8 +277,12 @@ class _DiscoverViewState extends State<DiscoverView> {
     super.initState();
     _bindScroll();
     _feed = HomeFeed.cached;
-    // 恢复上次选中的分类（切 Tab / 重启后仍在）。
+    // 恢复上次选中的分类与来源偏好（切 Tab / 重启后首帧即对齐，不闪默认顺序）。
     _musicTag = widget.state.musicDiscoverCat;
+    _sources = MusicSources.resolve(
+      enabledIds: widget.state.homeRecEnabledIds,
+      orderIds: widget.state.homeRecOrderIds,
+    );
     // 书目不在 initState 里拉：默认模式是音乐，先请求书单是白跑一趟网络。
     // 账号要在网络之前读出来：音乐模式的第一次请求就该带上 MUSIC_U，
     // 否则先拿到一份游客推荐、再被登录态覆盖，首页会闪两遍。
@@ -475,7 +469,7 @@ class _DiscoverViewState extends State<DiscoverView> {
     });
   }
 
-  /// 并发取数中的单平台分支。每条返回前都复核 [_musicGen]，旧代号直接丢弃。
+  /// 并发取数中的单平台分支。先查该分类缓存，未命中再打网；每条返回前都复核 [_musicGen]。
   Future<void> _reloadPlatformForCat(
     int gen,
     MusicPlatform platform,
@@ -483,6 +477,19 @@ class _DiscoverViewState extends State<DiscoverView> {
   ) async {
     final base = _musics[platform];
     final cookie = _cookieOf(platform);
+    final MusicFeed? cached = MusicFeed.cachedOf(
+      platform,
+      cookie: cookie,
+      cat: cat,
+    );
+    if (cached != null) {
+      if (!mounted || gen != _musicGen || !_sources.isOn(platform)) return;
+      setState(() {
+        _musics[platform] = cached;
+        _musicFailedOf.remove(platform);
+      });
+      return;
+    }
     try {
       final MusicFeed feed = base == null
           ? await MusicFeed.load(platform: platform, cookie: cookie, cat: cat)
@@ -1514,12 +1521,15 @@ class _DiscoverViewState extends State<DiscoverView> {
 
   Widget _skeleton(BuildContext context, bool dark) {
     final Color block = MeiloSkin.hairline(dark);
-    Widget bar(double w, double h) => Container(
+    final double width = MediaQuery.sizeOf(context).width;
+    final double cellW =
+        (width - MeiloSkin.pagePad * 2 - _kGridSpacing) / _kGridColumns;
+    Widget bar(double w, double h, {double radius = 6}) => Container(
       width: w,
       height: h,
       decoration: BoxDecoration(
         color: block,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(radius),
       ),
     );
     return ListView(
@@ -1528,64 +1538,69 @@ class _DiscoverViewState extends State<DiscoverView> {
         top: _topInset(context),
         left: MeiloSkin.pagePad,
         right: MeiloSkin.pagePad,
+        bottom:
+            calculateBottomInset(
+              context,
+              hasActiveTrack: widget.state.hasActiveTrack,
+              measured: widget.state.bottomClusterHeight,
+            ) +
+            24,
       ),
       children: <Widget>[
         // 骨架态也先立标题：三态切换时标题不会跳出来又缩回去。
         Text('发现', style: _largeTitleStyle(context, dark)),
         const SizedBox(height: _kTitleToContent),
+        // 题材胶囊行（对齐真实首段 _chipRow）
+        SizedBox(
+          height: _kChipHeight,
+          child: Row(
+            children: <Widget>[
+              bar(56, _kChipHeight, radius: MeiloSkin.radiusPill),
+              const SizedBox(width: _kChipGap),
+              bar(64, _kChipHeight, radius: MeiloSkin.radiusPill),
+              const SizedBox(width: _kChipGap),
+              bar(52, _kChipHeight, radius: MeiloSkin.radiusPill),
+            ],
+          ),
+        ),
+        const SizedBox(height: _kBlockSpacing),
+        // 满宽主推卡（对齐真实第二段 _hero）
         AspectRatio(
           aspectRatio: _kHeroAspect,
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: block,
-              borderRadius: BorderRadius.circular(IosKit.cardRadius),
+              borderRadius: BorderRadius.circular(_kHeroCoverRadius),
             ),
           ),
         ),
         const SizedBox(height: _kBlockSpacing),
+        // 热播榜 2 列网格占位（对齐真实第三段 _rankedGrid）
+        bar(72, 18),
+        const SizedBox(height: _kSectionPadV),
         Row(
           children: <Widget>[
-            bar(64, 14),
-            const SizedBox(width: _kChipGap),
-            bar(48, 14),
-            const SizedBox(width: _kChipGap),
-            bar(56, 14),
-          ],
-        ),
-        const SizedBox(height: _kBlockSpacing),
-        // 3 张 120dp 卡 + 两个 12dp 缝 = 384dp，360dp 宽屏去掉左右内距只剩 328，
-        // 直接摆一行会横向溢出 56px（黄黑条）。骨架只是占位，套一层永不滚动的
-        // 横向 ScrollView 让多出来的部分被裁掉即可；physics 钉死不可滚，骨架
-        // 不该能被拖动或弹动。
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          physics: const NeverScrollableScrollPhysics(),
-          child: Row(
-            children: <Widget>[
-              for (int i = 0; i < 3; i++)
-                Padding(
-                  padding: EdgeInsets.only(left: i == 0 ? 0 : _kRowGap),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Container(
-                        width: 120,
-                        height: 120,
-                        decoration: BoxDecoration(
-                          color: block,
-                          borderRadius:
-                              BorderRadius.circular(IosKit.cardRadius),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      bar(96, 12),
-                      const SizedBox(height: 6),
-                      bar(56, 10),
-                    ],
+            for (int c = 0; c < _kGridColumns; c++) ...<Widget>[
+              if (c > 0) const SizedBox(width: _kGridSpacing),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Container(
+                    width: cellW,
+                    height: cellW,
+                    decoration: BoxDecoration(
+                      color: block,
+                      borderRadius: BorderRadius.circular(_kGridCoverRadius),
+                    ),
                   ),
-                ),
+                  const SizedBox(height: 8),
+                  bar(cellW * 0.72, 13),
+                  const SizedBox(height: 6),
+                  bar(cellW * 0.45, 11),
+                ],
+              ),
             ],
-          ),
+          ],
         ),
       ],
     );
@@ -1846,7 +1861,14 @@ class _DiscoverViewState extends State<DiscoverView> {
       for (final MusicPlatform p in _sources.enabled)
         if (_musics[p] != null) p,
     ];
-    final bool multi = platforms.length > 1;
+    // 多平台判定锁定用户开启的来源数（而非已返回的平台数）：避免第一家先到时
+    // 先画 1.12 满宽主推卡、200ms 后第二家返回又突然跳变成 1.45 横滑轮播。
+    // 调试/测试注入单家 debugMusicFeeds 时以注入份数为准，保持单源测试契约。
+    final bool multi =
+        (widget.debugMusicFeeds != null
+            ? platforms.length
+            : _sources.enabled.length) >
+        1;
 
     // 分类胶囊是整页的筛选器，摆在所有来源段之上（三家都吃这个分类，见
     // _pickMusicCat）。用 _sources.enabled 而非 platforms 判空：切分类清空
@@ -1889,14 +1911,15 @@ class _DiscoverViewState extends State<DiscoverView> {
     }
 
     // 编辑精选：每家取第一条歌单，并排放进杂志比例的横滑 banner。
-    // 只有一家时走下面原来的满宽主推卡，不再叠一条 carousel。
+    // 多平台下只要有至少 1 家返回就稳定使用编辑精选横滑（避免加载中途版式跳变）；
+    // 只有单平台时走满宽主推卡，不再叠一条 carousel。
     final List<(MusicPlatform, MusicPlaylist)> featuredEntries =
         <(MusicPlatform, MusicPlaylist)>[
       for (final MusicPlatform p in platforms)
         if (_musics[p]!.playlists.isNotEmpty)
           (p, _musics[p]!.playlists.first),
     ];
-    if (multi && featuredEntries.length > 1) {
+    if (multi && featuredEntries.isNotEmpty) {
       final double cardW =
           (width - MeiloSkin.pagePad * 2 - 20).clamp(240.0, 360.0);
       add(
@@ -1922,30 +1945,42 @@ class _DiscoverViewState extends State<DiscoverView> {
       );
     } else if (featuredEntries.isNotEmpty) {
       // 单平台：保留原来的满宽主推卡，没有「热门歌单」标题、没有平台后缀。
-      add(_featuredPlaylist(context, dark, featuredEntries.first.$2));
+      add(
+        _featuredPlaylist(
+          context,
+          dark,
+          featuredEntries.first.$1,
+          featuredEntries.first.$2,
+        ),
+      );
     }
 
     for (final MusicPlatform platform in platforms) {
       final MusicFeed feed = _musics[platform]!;
-      // 编辑精选横滑已经把第一家第一条展示过了：网格里跳过它，避免重复。
-      // 单平台没有横滑，网格保留全部歌单（单条 fixture 也不能漏）。
-      final List<MusicPlaylist> all = feed.playlists
-          .take(_kPlaylistGrid)
-          .toList(growable: false);
-      // 主推卡（满宽或横滑）已经把第一条展示过了，网格只铺剩下的。
+      // 主推卡（满宽或横滑）已经把各家第一条展示过了，歌单横滑排只铺剩下的。
       // 单条 fixture：skip(1) 会把唯一一张吃掉，所以只有 >1 条才跳第一条。
-      final List<MusicPlaylist> grid =
-          (featuredEntries.isNotEmpty && all.length > 1
-                  ? all.skip(1)
-                  : all)
+      final List<MusicPlaylist> all = feed.playlists
+          .take(_kPlaylistRowLimit)
+          .toList(growable: false);
+      final List<MusicPlaylist> rowItems =
+          (featuredEntries.isNotEmpty && all.length > 1 ? all.skip(1) : all)
               .toList(growable: false);
       final List<MusicPlaylist> toplists = feed.toplists
           .take(_kToplistLimit)
           .toList(growable: false);
       final String name = platform.label;
 
-      if (multi) add(_sectionTitle(context, dark, '热门歌单 · $name', null));
-      if (grid.isNotEmpty) add(_playlistGrid(context, dark, grid, width));
+      if (rowItems.isNotEmpty) {
+        add(
+          _musicPlaylistRow(
+            context,
+            dark,
+            multi ? '热门歌单 · $name' : null,
+            rowItems,
+            width,
+          ),
+        );
+      }
       if (toplists.isNotEmpty) {
         add(_playlistRow(context, dark, multi ? '榜单 · $name' : '榜单', toplists));
       }
@@ -2038,7 +2073,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                             BorderRadius.circular(MeiloSkin.radiusPill),
                       ),
                       child: Text(
-                        playlist.tag.isEmpty ? platform.label : playlist.tag,
+                        _editorialBadge(platform, playlist, multi: true),
                         style: MeiloType.caption1(_track(context, 0))
                             .copyWith(color: weak),
                       ),
@@ -2167,11 +2202,37 @@ class _DiscoverViewState extends State<DiscoverView> {
 
   // ---- 满宽主推卡（FeaturedPlaylistCard） --------------------------------
 
+  /// 编辑精选 / 满宽主推卡的左上眉标文案。
+  ///
+  /// 多平台时优先报平台名（选了具体分类时附带分类名），避免 QQ 把播放量文案
+  /// 塞进 `tag` 字段导致角标错印成「12.3 万播放」且丢失平台归属；单平台时若
+  /// 有编辑推荐语（如网易云 copywriter）则展示它，否则显示当前分类或「编辑精选」。
+  String _editorialBadge(
+    MusicPlatform platform,
+    MusicPlaylist playlist, {
+    required bool multi,
+  }) {
+    if (multi) {
+      return _musicTag != '全部'
+          ? '${platform.label} · $_musicTag'
+          : platform.label;
+    }
+    final String tag = playlist.tag.trim();
+    final bool isEditorialCopy =
+        tag.isNotEmpty &&
+        !tag.endsWith('播放') &&
+        tag != 'QQ歌单' &&
+        tag != '酷狗歌单';
+    if (isEditorialCopy) return tag;
+    return _musicTag != '全部' ? _musicTag : '编辑精选';
+  }
+
   /// 圆角 18、比例 1.12、左右各 16；压暗从 45% 起，右下角 40dp 播放锚点
   /// 与主推卡同款，左下 Title2 22/28 两行 + 播放量。
   Widget _featuredPlaylist(
     BuildContext context,
     bool dark,
+    MusicPlatform platform,
     MusicPlaylist playlist,
   ) {
     final Color weak = Colors.white.withValues(alpha: 0.82);
@@ -2228,7 +2289,11 @@ class _DiscoverViewState extends State<DiscoverView> {
                             mainAxisSize: MainAxisSize.min,
                             children: <Widget>[
                               Text(
-                                playlist.tag.isEmpty ? '发现' : playlist.tag,
+                                _editorialBadge(
+                                  platform,
+                                  playlist,
+                                  multi: false,
+                                ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: MeiloType.caption1(_track(context, 0))
@@ -2282,70 +2347,55 @@ class _DiscoverViewState extends State<DiscoverView> {
     );
   }
 
-  /// 横滑卡宽沿用听书那排：0.38×viewport，夹在 120–152。
+  /// 歌单横滑卡宽：略大于榜单卡，在 iOS 26 Apple Music 浏览流里建立
+  /// 「编辑精选大卡 > 热门歌单中卡 > 榜单小卡」的视觉层级。
+  double _playlistCardWidth(double viewportWidth) =>
+      (viewportWidth * 0.42).clamp(142.0, 168.0).toDouble();
+
+  /// 横滑榜单卡宽沿用听书那排：0.38×viewport，夹在 120–152。
   double _musicCardWidth(BuildContext context) =>
       (MediaQuery.sizeOf(context).width * 0.38).clamp(120.0, 152.0).toDouble();
 
-  /// 歌单网格：照 MeiloX 发现页版 PlaylistCard 排 —— 恒 2 列、行距 16、
-  /// 列缝 12 靠每项不对称内距造出（偶数项 16/6、奇数项 6/16，外沿仍是 16）。
-  /// MeiloX 这里**没有板块标题**，网格直接接在主推卡下面，所以本函数不出标题。
-  Widget _playlistGrid(
+  /// iOS 26 Apple Music 风格热门歌单横滑排：干净 1:1 圆角封面（不压黑底播放量
+  /// 胶囊）+ 2 行标题 + 1 行克制副标（优先播放量、退回曲目数），整卡吸附滚动。
+  Widget _musicPlaylistRow(
     BuildContext context,
     bool dark,
+    String? title,
     List<MusicPlaylist> items,
-    double width,
+    double viewportWidth,
   ) {
-    final double cellW = (width - MeiloSkin.pagePad * 2 - _kGridSeam) / 2;
-    final int rows = (items.length / 2).ceil();
-    final double titleH = _titleReserve(context);
-
+    final double w = _playlistCardWidth(viewportWidth);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        for (int r = 0; r < rows; r++)
-          Padding(
-            padding: EdgeInsets.only(top: r == 0 ? 0 : _kGridRunSpacing),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                for (int c = 0; c < 2; c++)
-                  Padding(
-                    padding: EdgeInsets.only(
-                      left: c == 0 ? MeiloSkin.pagePad : _kGridSeam / 2,
-                      right: c == 0 ? _kGridSeam / 2 : MeiloSkin.pagePad,
-                    ),
-                    child: SizedBox(
-                      width: cellW,
-                      child: r * 2 + c < items.length
-                          ? _playlistGridCard(
-                              context,
-                              dark,
-                              items[r * 2 + c],
-                              cellW,
-                            )
-                          : SizedBox(height: cellW + _kCoverToTitle + titleH),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+        if (title != null) _sectionTitle(context, dark, title, null),
+        SnapRow(
+          height: w + 8 + _titleReserve(context) + 2 + _subLineHeight(context),
+          step: w + _kRowGap,
+          padding: const EdgeInsets.symmetric(horizontal: _kRowPadH),
+          spacing: _kRowGap,
+          itemCount: items.length,
+          itemBuilder: (BuildContext context, int i) =>
+              _musicPlaylistCard(context, dark, items[i], w),
+        ),
       ],
     );
   }
 
-  /// 网格卡：封面 1:1 圆角 16 + 右上播放量徽标 + 封面↔标题 7dp + 标题 15/20 两行。
-  /// 没有「N 首」副标 —— 那个数字已经压在封面上了（MeiloX 同一处也是徽标不是副标）。
-  Widget _playlistGridCard(
+  /// 干净歌单卡：1:1 圆角 12 封面 + 下方 2 行标题 + 1 行播放量/曲目数副标。
+  Widget _musicPlaylistCard(
     BuildContext context,
     bool dark,
     MusicPlaylist playlist,
     double w,
   ) {
+    final String sub = _countLabel(playlist) ?? '';
     return Semantics(
       button: true,
-      label: playlist.name,
+      label: sub.isEmpty ? playlist.name : '${playlist.name}，$sub',
       child: AppleCardPressable(
-        borderRadius: _kCoverRadius,
+        borderRadius: _kGridCoverRadius,
         onTap: () => _openPlaylist(playlist),
         onLongPress: () {
           HapticFeedback.selectionClick();
@@ -2359,34 +2409,29 @@ class _DiscoverViewState extends State<DiscoverView> {
             children: <Widget>[
               AspectRatio(
                 aspectRatio: 1,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    _cover(
-                      context,
-                      playlist.cover,
-                      radius: _kCoverRadius,
-                      width: w,
-                    ),
-                    if (_countLabel(playlist) != null)
-                      Positioned(
-                        right: 6,
-                        top: 6,
-                        child: _playCountBadge(context, playlist),
-                      ),
-                  ],
+                child: _cover(
+                  context,
+                  playlist.cover,
+                  radius: _kGridCoverRadius,
+                  width: w,
                 ),
               ),
-              const SizedBox(height: _kCoverToTitle),
+              const SizedBox(height: 8),
               SizedBox(
                 height: _titleReserve(context),
                 child: Text(
                   playlist.name,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: MeiloType.subheadline(_track(context, -0.23))
-                      .copyWith(color: MeiloSkin.text(dark)),
+                  style: _cardTitleStyle(context, dark, small: false),
                 ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                sub,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _cardSubStyle(context, dark),
               ),
             ],
           ),
@@ -2395,51 +2440,14 @@ class _DiscoverViewState extends State<DiscoverView> {
     );
   }
 
-  /// 播放量徽标：Black α0.42 胶囊、横 7 纵 3、play.fill 11 + 3 + Caption1 12/16 SemiBold。
-  ///
-  /// 显示的是**播放量**不是曲目数：上游 FindMusicScreen.kt:245-249 就按
-  /// 亿/万格式化 playCount，而「N 首」是歌单详情页的事。拿不到播放量
-  /// （QQ / 酷狗这两条链路的表里没有）才退回「N 首」。
-  /// 主推卡与网格卡共用一条文案口径：有播放量就报播放量，没有才退回
-  /// 「N 首」；两者都没有就返回 null，让调用处整段不画。
+  /// 歌单/主推卡统一口径：优先展示播放量（如「12.3万 播放」），拿不到播放量时
+  /// 退回曲目数（「42 首」）；两者都没有返回 null。
   String? _countLabel(MusicPlaylist playlist) {
-    if (playlist.playCount > 0) return formatPlayCount(playlist.playCount);
+    if (playlist.playCount > 0) {
+      return '${formatPlayCount(playlist.playCount)} 播放';
+    }
     if (playlist.trackCount > 0) return '${playlist.trackCount} 首';
     return null;
-  }
-
-  Widget _playCountBadge(BuildContext context, MusicPlaylist playlist) {
-    final String label = _countLabel(playlist) ?? '';
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: const Color(0x6B000000),
-        borderRadius: BorderRadius.circular(50),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          const Icon(AppIcons.play, size: 11, color: Colors.white),
-          const SizedBox(width: 3),
-          Text(
-            label,
-            style: MeiloType.withTabular(
-              MeiloType.caption1(_track(context, 0)).copyWith(
-                color: Colors.white,
-                fontWeight: FontWeight.w600,
-                shadows: const <Shadow>[
-                  Shadow(
-                    color: Color(0x66000000),
-                    blurRadius: 3,
-                    offset: Offset(0, 1),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
   }
 
   /// 榜单横滑一排：与歌单同一张卡，只把封面圆角放大到 16、标题放大到 15/20。
@@ -2525,13 +2533,16 @@ class _DiscoverViewState extends State<DiscoverView> {
     );
   }
 
-  /// 音乐模式骨架：形状对齐真实内容 —— 来源行 + 分类胶囊 + 满宽主推 +
-  /// 2 列网格，加载完成时不会跳版。
+  /// 音乐模式骨架：对齐真实 iOS 26 布局 —— 大标题（含来源药丸）+ 分类胶囊 +
+  /// 编辑精选大卡 + 热门歌单横滑排 + 榜单横滑排，并留出底栏与 MiniPlayer 避让。
   Widget _musicSkeleton(BuildContext context, bool dark) {
     final Color block = MeiloSkin.hairline(dark);
     final double width = MediaQuery.sizeOf(context).width;
-    final double cellW =
-        (width - MeiloSkin.pagePad * 2 - _kGridSeam) / 2;
+    final bool multi = _sources.enabled.length > 1;
+    final double featuredW =
+        (width - MeiloSkin.pagePad * 2 - 20).clamp(240.0, 360.0);
+    final double playlistW = _playlistCardWidth(width);
+    final double toplistW = _musicCardWidth(context);
     Widget bar(double w, double h, {double radius = 6}) => Container(
       width: w,
       height: h,
@@ -2540,28 +2551,56 @@ class _DiscoverViewState extends State<DiscoverView> {
         borderRadius: BorderRadius.circular(radius),
       ),
     );
-    // 每个骨架块的左右 16：与真实板块的 MeiloSkin.pagePad 同一条线（列表本身
-    // 不再出横向内距，见下面 padding 上的注释）。cellW 仍按「整宽减两侧 16」
-    // 算，所以 16 + cellW + 12 + cellW + 16 正好铺满一屏宽。
     Widget padded(Widget child) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
       child: child,
     );
+    Widget cardRow(double cardW, double radius) => SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      physics: const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
+      child: Row(
+        children: <Widget>[
+          for (int i = 0; i < 3; i++)
+            Padding(
+              padding: EdgeInsets.only(left: i == 0 ? 0 : _kRowGap),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Container(
+                    width: cardW,
+                    height: cardW,
+                    decoration: BoxDecoration(
+                      color: block,
+                      borderRadius: BorderRadius.circular(radius),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  bar(cardW * 0.82, 13),
+                  const SizedBox(height: 6),
+                  bar(cardW * 0.48, 11),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
 
     return ListView(
       physics: const NeverScrollableScrollPhysics(),
-      // 只留纵向内距：水平内距**不能**放在 ListView 上。_largeTitle 自己就带
-      // 左右 16，叠上这里再一层就成 32，标题与下面骨架块会缩进不一致（视觉上
-      // 标题比卡片往里缩一截）。横向留白改由每个骨架块自带 —— 见 [padded]。
-      padding: EdgeInsets.only(top: _topInset(context)),
+      padding: EdgeInsets.only(
+        top: _topInset(context),
+        bottom:
+            calculateBottomInset(
+              context,
+              hasActiveTrack: widget.state.hasActiveTrack,
+              measured: widget.state.bottomClusterHeight,
+            ) +
+            24,
+      ),
       children: <Widget>[
-        // 骨架态也先立标题：三态切换时标题不会跳出来又缩回去。
-        // 它自带 pagePad 内距，不要再套 [padded]，否则又是双重缩进。
         _largeTitle(context, dark),
         const SizedBox(height: _kTitleToContent),
-        // 来源行
-        padded(bar(64, 13)),
-        const SizedBox(height: _kSectionPadV),
         // 分类胶囊行
         padded(
           SizedBox(
@@ -2580,61 +2619,58 @@ class _DiscoverViewState extends State<DiscoverView> {
           ),
         ),
         const SizedBox(height: _kBlockSpacing),
-        // 满宽主推 banner
-        padded(
-          AspectRatio(
-            aspectRatio: _kHeroAspect,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: block,
-                borderRadius: BorderRadius.circular(_kFeatureRadius),
+        // 编辑精选（多源 1.45 横滑 / 单源 1.12 满宽）
+        if (multi)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            physics: const NeverScrollableScrollPhysics(),
+            padding: const EdgeInsets.symmetric(horizontal: MeiloSkin.pagePad),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: featuredW,
+                  height: featuredW / 1.45,
+                  decoration: BoxDecoration(
+                    color: block,
+                    borderRadius: BorderRadius.circular(_kFeatureRadius),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Container(
+                  width: featuredW,
+                  height: featuredW / 1.45,
+                  decoration: BoxDecoration(
+                    color: block,
+                    borderRadius: BorderRadius.circular(_kFeatureRadius),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          padded(
+            AspectRatio(
+              aspectRatio: _kHeroAspect,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: block,
+                  borderRadius: BorderRadius.circular(_kFeatureRadius),
+                ),
               ),
             ),
           ),
-        ),
         const SizedBox(height: _kBlockSpacing),
-        // 2 列网格
-        padded(
-          Row(
-            children: <Widget>[
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  SizedBox(
-                    width: cellW,
-                    height: cellW,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: block,
-                        borderRadius: BorderRadius.circular(_kCoverRadius),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: _kCoverToTitle),
-                  bar(cellW - 16, 13),
-                ],
-              ),
-              const SizedBox(width: _kGridSeam),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  SizedBox(
-                    width: cellW,
-                    height: cellW,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: block,
-                        borderRadius: BorderRadius.circular(_kCoverRadius),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: _kCoverToTitle),
-                  bar(cellW - 16, 13),
-                ],
-              ),
-            ],
-          ),
-        ),
+        // 热门歌单横滑排
+        if (multi) ...<Widget>[
+          padded(bar(112, 18)),
+          const SizedBox(height: _kSectionPadV),
+        ],
+        cardRow(playlistW, _kGridCoverRadius),
+        const SizedBox(height: _kBlockSpacing),
+        // 榜单横滑排
+        padded(bar(84, 18)),
+        const SizedBox(height: _kSectionPadV),
+        cardRow(toplistW, _kRowCoverRadius),
       ],
     );
   }

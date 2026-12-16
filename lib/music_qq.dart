@@ -711,6 +711,7 @@ List<MusicPlaylist> parseToplists(Object? json, {int limit = 8}) {
         id: id,
         name: title,
         cover: _secure(_str(m['picUrl'])),
+        playCount: _int(m['listenCount']),
         tag: 'QQ榜单',
         source: MusicPlatform.qq,
         kind: 'toplist',
@@ -801,7 +802,8 @@ List<MusicPlaylist> parsePlaylists(Object? json, {int limit = 12}) {
     if (id == null || name.isEmpty) continue;
     final creator = _map(m['creator']);
     final encHostUin = _str(creator?['encrypt_uin']);
-    final play = qqPlayCountLabel(m['listennum']);
+    final listenNum = _int(m['listennum']);
+    final play = qqPlayCountLabel(listenNum);
     out.add(
       MusicPlaylist(
         id: id,
@@ -810,6 +812,7 @@ List<MusicPlaylist> parsePlaylists(Object? json, {int limit = 12}) {
         desc: _str(creator?['name']),
         tag: play.isEmpty ? 'QQ歌单' : play,
         trackCount: _int(m['songnum']),
+        playCount: listenNum,
         source: MusicPlatform.qq,
         kind: 'playlist',
         mid: encHostUin,
