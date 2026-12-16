@@ -8,16 +8,17 @@ import 'music_lyrics.dart';
 /// 修正就够了。
 ///
 /// 表的来源是 OpenCC 的 `TSCharacters.txt`（取每条的**首选**简体，单字、BMP
-/// 汉字区）。首选这一步很关键：OpenCC 自己就把「一词多义」的条目留成了原字，
-/// 例如 `藉` / `覆` / `瞭` / `著` 的首选都是自身 —— 于是不会出现「慰藉 → 慰借」
-/// 这种乱改；真正需要改的那几个词（覆蓋 / 藉口 / 瞭解 / 乾坤）收在 [_kPhrases]
-/// 里逐条修正。
+/// 汉字区），并针对华语/港台歌词补齐高频字（如 `著→着`、`妳→你`）。
+/// 一词多义条目（如 `藉` / `覆` / `瞭` / `乾` / `著` / `徵`）配合 [_kPhrases]
+/// 词组表双向处理：该保护的词（乾坤 / 著名 / 著作 / 慰藉 / 瞭望 / 宮商角徵羽）
+/// 原样保留，该转的词（覆蓋 / 藉口 / 瞭解 / 甚麼）按最长匹配精准转换。
 ///
 /// 快路径（纯英文、纯日文、本来就简体）不分配任何新字符串：先扫一遍看有没有
 /// 需要转换的字，没有就直接把入参原样返回（`identical` 成立）。日文整段跳过 ——
 /// 假名一出现就说明这是日文歌词，把「愛」改成「爱」只会更糟。
 ///
-/// 单字表：每两个字符一组（繁, 简），共 2965 组。
+/// 单字表：每两个字符一组（繁, 简），共 2967 组（在 OpenCC 2965 组基础上增补
+/// 歌词高频的 `著→着` 与 `妳→你`）。
 const String _kPairs =
   '㑯㑔㑳㑇㑶㐹㓨刾㘚㘎㜄㚯㜏㛣㠏㟆㥮㤘㩜㨫㩳㧐㩵擜䁻䀥䃮鿎䊷䌶䋙䌺䋚䌻䋹䌿䋻䌾䍦䍠䎱䎬䙡䙌䜀䜧䝼䞍䥇䦂䥑鿏䥱䥾䦛䦶䦟䦷䯀䯅䰾鲃䱷䲣䱽䲝䲁鳚䲘鳤䴉鹮丟丢並并乾干亂乱亙亘亞亚佇伫佈布佔占併并來来侖仑侶侣侷局俁俣係系俔伣俠侠俥伡俬私倀伥倆俩倈俫倉仓'
   '個个們们倖幸倫伦倲㑈偉伟偑㐽側侧偵侦偽伪傌㐷傑杰傖伧傘伞備备傢家傭佣傯偬傳传傴伛債债傷伤傾倾僂偻僅仅僉佥僑侨僕仆僞伪僥侥僨偾僱雇價价儀仪儁俊儂侬億亿儈侩儉俭儎傤儐傧儔俦儕侪儘尽償偿優优儲储儷俪儸㑩儺傩儻傥儼俨兇凶兌兑兒儿兗兖內内兩两冊册冑胄'
@@ -68,39 +69,141 @@ const String _kPairs =
   '鰏鲾鰐鳄鰒鳆鰓鳃鰛鳁鰜鳒鰟鳑鰠鳋鰣鲥鰥鳏鰧䲢鰨鳎鰩鳐鰭鳍鰮鳁鰱鲢鰲鳌鰳鳓鰵鳘鰷鲦鰹鲣鰺鲹鰻鳗鰼鳛鰾鳔鱂鳉鱅鳙鱈鳕鱉鳖鱒鳟鱔鳝鱖鳜鱗鳞鱘鲟鱝鲼鱟鲎鱠鲙鱣鳣鱤鳡鱧鳢鱨鲿鱭鲚鱯鳠鱷鳄鱸鲈鱺鲡鳥鸟鳧凫鳩鸠鳬凫鳲鸤鳳凤鳴鸣鳶鸢鳾䴓鴆鸩鴇鸨鴉鸦鴒鸰鴕鸵'
   '鴛鸳鴝鸲鴞鸮鴟鸱鴣鸪鴦鸯鴨鸭鴯鸸鴰鸹鴴鸻鴷䴕鴻鸿鴿鸽鵁䴔鵂鸺鵃鸼鵐鹀鵑鹃鵒鹆鵓鹁鵜鹈鵝鹅鵠鹄鵡鹉鵪鹌鵬鹏鵮鹐鵯鹎鵰雕鵲鹊鵷鹓鵾鹍鶄䴖鶇鸫鶉鹑鶊鹒鶓鹋鶖鹙鶘鹕鶚鹗鶡鹖鶥鹛鶩鹜鶪䴗鶬鸧鶯莺鶲鹟鶴鹤鶹鹠鶺鹡鶻鹘鶼鹣鶿鹚鷀鹚鷁鹢鷂鹞鷄鸡鷉䴘鷊鹝鷓鹧'
   '鷖鹥鷗鸥鷙鸷鷚鹨鷥鸶鷦鹪鷫鹔鷯鹩鷲鹫鷳鹇鷴鹇鷸鹬鷹鹰鷺鹭鷽鸴鸂㶉鸇鹯鸊䴙鸌鹱鸏鹲鸕鸬鸘鹴鸚鹦鸛鹳鸝鹂鸞鸾鹵卤鹹咸鹺鹾鹼碱鹽盐麗丽麥麦麩麸麪面麫面麯曲麴曲麵面麼么麽么黃黄黌黉點点黨党黲黪黴霉黶黡黷黩黽黾黿鼋鼂鼌鼉鼍鼕冬鼴鼹齊齐齋斋齎赍齏齑齒齿'
-  '齔龀齕龁齗龂齙龅齜龇齟龃齠龆齡龄齣出齦龈齧啮齪龊齬龉齲龋齶腭齷龌龍龙龎厐龐庞龑䶮龔龚龕龛龜龟鿁䜤鿓鿒';
+  '齔龀齕龁齗龂齙龅齜龇齟龃齠龆齡龄齣出齦龈齧啮齪龊齬龉齲龋齶腭齷龌龍龙龎厐龐庞龑䶮龔龚龕龛龜龟鿁䜤鿓鿒'
+  '著着妳你';
 
-/// 词组修正表：`[繁体写法, 简体写法]`。
+/// 词组修正与保护表：`[繁体写法, 简体写法]`（所有条目保持等长 1:1 映射，便于
+/// 逐字歌词按偏移切片精确对齐）。
 ///
 /// 两类条目：
-/// 1. **保护**：「乾坤 / 乾隆」里的「乾」不是「干」；写成 `source == target`
-///    让它整段按原样吃掉，不再走单字映射；
-/// 2. **修正**：单字表里因为歧义而保留原字的词 —— 覆蓋、藉口、瞭解 等。
+/// 1. **保护**：「乾坤 / 乾隆」「著名 / 著作 / 顯著」「宮商角徵羽」等不能按单字
+///    映射的专词，由最长匹配整段吃掉；
+/// 2. **修正**：单字表里因为歧义而保留原字的词 —— 覆蓋、藉口、瞭解、甚麼 等。
 const List<List<String>> _kPhrases = <List<String>>[
+  // ── 乾（单字表 乾→干，保护读 qián 的词）──
   <String>['乾坤', '乾坤'],
   <String>['乾隆', '乾隆'],
   <String>['乾嘉', '乾嘉'],
   <String>['乾隆皇帝', '乾隆皇帝'],
+  <String>['乾綱', '乾纲'],
+  <String>['乾清宮', '乾清宫'],
+  <String>['乾清宫', '乾清宫'],
+  <String>['乾卦', '乾卦'],
+  <String>['乾元', '乾元'],
+  <String>['乾道', '乾道'],
+  <String>['乾象', '乾象'],
+  <String>['乾德', '乾德'],
+  <String>['旋乾轉坤', '旋乾转坤'],
+  <String>['旋乾转坤', '旋乾转坤'],
+  // ── 著（单字表 著→着，保护读 zhù 的词，同时兼容繁/简前置字）──
+  <String>['著名', '著名'],
+  <String>['著作', '著作'],
+  <String>['著作權', '著作权'],
+  <String>['著作权', '著作权'],
+  <String>['著稱', '著称'],
+  <String>['著称', '著称'],
+  <String>['著述', '著述'],
+  <String>['著書', '著书'],
+  <String>['著书', '著书'],
+  <String>['著錄', '著录'],
+  <String>['著录', '著录'],
+  <String>['著者', '著者'],
+  <String>['著文', '著文'],
+  <String>['著論', '著论'],
+  <String>['著论', '著论'],
+  <String>['著史', '著史'],
+  <String>['顯著', '显著'],
+  <String>['显著', '显著'],
+  <String>['原著', '原著'],
+  <String>['名著', '名著'],
+  <String>['專著', '专著'],
+  <String>['专著', '专著'],
+  <String>['譯著', '译著'],
+  <String>['译著', '译著'],
+  <String>['編著', '编著'],
+  <String>['编著', '编著'],
+  <String>['論著', '论著'],
+  <String>['论著', '论著'],
+  <String>['遺著', '遗著'],
+  <String>['遗著', '遗著'],
+  <String>['鉅著', '巨著'],
+  <String>['巨著', '巨著'],
+  <String>['合著', '合著'],
+  <String>['撰著', '撰著'],
+  <String>['拙著', '拙著'],
+  <String>['大著', '大著'],
+  <String>['佳著', '佳著'],
+  <String>['新著', '新著'],
+  <String>['舊著', '旧著'],
+  <String>['旧著', '旧著'],
+  <String>['宏著', '宏著'],
+  <String>['鴻著', '鸿著'],
+  <String>['鸿著', '鸿著'],
+  <String>['土著', '土著'],
+  <String>['卓著', '卓著'],
+  <String>['昭著', '昭著'],
+  <String>['彰著', '彰著'],
+  <String>['見微知著', '见微知著'],
+  <String>['见微知著', '见微知著'],
+  <String>['臭名昭著', '臭名昭著'],
+  // ── 徵（单字表 徵→征，保护古乐五声读 zhǐ）──
+  <String>['宮商角徵羽', '宫商角徵羽'],
+  <String>['宫商角徵羽', '宫商角徵羽'],
+  // ── 覆（单字表保留 覆，只转换简体写作「复」的词）──
   <String>['覆蓋', '覆盖'],
   <String>['覆蓋面', '覆盖面'],
   <String>['答覆', '答复'],
   <String>['回覆', '回复'],
   <String>['反覆', '反复'],
   <String>['反覆無常', '反复无常'],
+  <String>['反覆无常', '反复无常'],
+  <String>['批覆', '批复'],
+  <String>['函覆', '函复'],
+  <String>['電覆', '电复'],
+  <String>['示覆', '示复'],
+  <String>['覆信', '复信'],
+  <String>['覆命', '复命'],
+  <String>['覆試', '复试'],
+  <String>['覆審', '复审'],
+  <String>['覆查', '复查'],
+  <String>['覆議', '复议'],
+  <String>['覆診', '复诊'],
+  <String>['覆誦', '复诵'],
+  <String>['覆述', '复述'],
   <String>['傾覆', '倾覆'],
   <String>['覆核', '复核'],
   <String>['覆轍', '覆辙'],
+  <String>['顛覆', '颠覆'],
+  <String>['覆滅', '覆灭'],
+  <String>['覆沒', '覆没'],
+  // ── 藉（单字表保留 藉，转换简体写作「借」的词）──
   <String>['藉口', '借口'],
   <String>['藉由', '借由'],
   <String>['藉此', '借此'],
+  <String>['藉著', '借着'],
+  <String>['藉着', '借着'],
+  <String>['藉助', '借助'],
+  <String>['藉故', '借故'],
+  <String>['藉機', '借机'],
+  <String>['藉端', '借端'],
+  <String>['藉詞', '借词'],
+  <String>['藉題', '借题'],
+  <String>['藉光', '借光'],
+  <String>['藉重', '借重'],
   <String>['憑藉', '凭借'],
   <String>['慰藉', '慰藉'],
+  <String>['狼藉', '狼藉'],
+  <String>['蘊藉', '蕴藉'],
+  // ── 瞭（单字表保留 瞭，转换简体写作「了」的词）──
   <String>['瞭解', '了解'],
   <String>['明瞭', '明了'],
   <String>['瞭然', '了然'],
+  <String>['一目瞭然', '一目了然'],
+  <String>['瞭悟', '了悟'],
+  <String>['瞭如指掌', '了如指掌'],
+  <String>['不瞭', '不了'],
   <String>['瞭望', '瞭望'],
-  // 「甚」本身在简体里也是「甚」（甚至 / 甚好），只有「甚麼」这个词要改成
-  // 「什么」。这条不收，「為甚麼」就会转成「为甚么」—— 港台歌词里极常见。
+  // ── 甚麼（单字「甚」在简体也用，仅「甚麼/甚麽」转「什么」）──
   <String>['甚麼', '什么'],
   <String>['甚麽', '什么'],
 ];
@@ -179,6 +282,7 @@ String toSimplifiedChinese(String input) {
   final out = StringBuffer();
   final n = input.length;
   var i = 0;
+  var changed = false;
   while (i < n) {
     final cu = input.codeUnitAt(i);
     final high = cu >= 0xD800 && cu <= 0xDBFF && i + 1 < n;
@@ -194,6 +298,7 @@ String toSimplifiedChinese(String input) {
       for (final p in phrases) {
         if (input.startsWith(p.source, i)) {
           out.write(p.target);
+          if (p.source != p.target) changed = true;
           i += p.source.length;
           matched = true;
           break;
@@ -205,6 +310,7 @@ String toSimplifiedChinese(String input) {
     final mapped = _charMap[rune];
     if (mapped != null) {
       out.write(mapped);
+      changed = true;
     } else if (high) {
       out.writeCharCode(cu);
       out.writeCharCode(input.codeUnitAt(i + 1));
@@ -213,7 +319,56 @@ String toSimplifiedChinese(String input) {
     }
     i += high ? 2 : 1;
   }
-  return out.toString();
+  return changed ? out.toString() : input;
+}
+
+/// 按整行上下文转换分段文本（供 `words` / `glyphs` 复用）。
+///
+/// 若逐段单独调用 [toSimplifiedChinese]，跨段词组（如 `['為','甚','麼']`、
+/// `['乾','坤']`、`['著','名']`）和日文假名整行跳过（如 `['愛','し','て','る']`）
+/// 都会失效。这里先拼回整串统一转换，再按原段长度精确切片回填；若完全无变化
+/// 返回 `null`（调用方保留原列表，零额外分配）。
+List<String>? _convertSegmentsWithContext(List<String> segments) {
+  if (segments.isEmpty) return null;
+  final buf = StringBuffer();
+  for (final s in segments) {
+    buf.write(s);
+  }
+  final joined = buf.toString();
+  if (joined.isEmpty || _containsKana(joined) || !_hasMapping(joined)) {
+    return null;
+  }
+  final converted = toSimplifiedChinese(joined);
+  if (identical(converted, joined)) return null;
+
+  if (converted.length == joined.length) {
+    final out = List<String>.filled(segments.length, '');
+    var offset = 0;
+    var anyChanged = false;
+    for (var i = 0; i < segments.length; i++) {
+      final orig = segments[i];
+      final len = orig.length;
+      final piece = len == 0 ? '' : converted.substring(offset, offset + len);
+      offset += len;
+      if (piece == orig) {
+        out[i] = orig;
+      } else {
+        out[i] = piece;
+        anyChanged = true;
+      }
+    }
+    return anyChanged ? out : null;
+  }
+
+  // 防御性兜底：仅在未来引入非等长词组时生效，保证永不越界。
+  var anyChanged = false;
+  final out = <String>[];
+  for (final orig in segments) {
+    final piece = toSimplifiedChinese(orig);
+    if (!identical(piece, orig)) anyChanged = true;
+    out.add(piece);
+  }
+  return anyChanged ? out : null;
 }
 
 /// 已转换过的整首词（弱引用键，跟着 [Lrc] 一起回收）。
@@ -236,7 +391,8 @@ Lrc convertLrcToSimplified(Lrc lrc) {
   var changed = false;
 
   LyricLine convertLine(LyricLine line) {
-    final text = toSimplifiedChinese(line.text);
+    final bool isJapaneseLine = _containsKana(line.text);
+    final text = isJapaneseLine ? line.text : toSimplifiedChinese(line.text);
     final translation = line.translation == null
         ? null
         : toSimplifiedChinese(line.translation!);
@@ -249,33 +405,41 @@ Lrc convertLrcToSimplified(Lrc lrc) {
     var romajiChanged = !identical(romaji, line.romaji);
 
     var words = line.words;
-    if (words.isNotEmpty) {
-      List<LyricWord>? next;
-      for (var i = 0; i < words.length; i++) {
-        final w = words[i];
-        final t = toSimplifiedChinese(w.text);
-        if (identical(t, w.text)) continue;
-        next ??= <LyricWord>[...words];
-        next[i] = LyricWord(text: t, at: w.at, dur: w.dur);
-      }
-      if (next != null) {
-        words = next;
+    if (!isJapaneseLine && words.isNotEmpty) {
+      final mapped = _convertSegmentsWithContext(<String>[
+        for (final w in words) w.text,
+      ]);
+      if (mapped != null) {
+        words = <LyricWord>[
+          for (var i = 0; i < words.length; i++)
+            identical(mapped[i], words[i].text)
+                ? words[i]
+                : LyricWord(
+                    text: mapped[i],
+                    at: words[i].at,
+                    dur: words[i].dur,
+                  ),
+        ];
         textChanged = true;
       }
     }
 
     var glyphs = line.glyphs;
-    if (glyphs.isNotEmpty) {
-      List<LyricGlyph>? next;
-      for (var i = 0; i < glyphs.length; i++) {
-        final g = glyphs[i];
-        final ch = toSimplifiedChinese(g.ch);
-        if (identical(ch, g.ch)) continue;
-        next ??= <LyricGlyph>[...glyphs];
-        next[i] = LyricGlyph(ch: ch, at: g.at, dur: g.dur);
-      }
-      if (next != null) {
-        glyphs = next;
+    if (!isJapaneseLine && glyphs.isNotEmpty) {
+      final mapped = _convertSegmentsWithContext(<String>[
+        for (final g in glyphs) g.ch,
+      ]);
+      if (mapped != null) {
+        glyphs = <LyricGlyph>[
+          for (var i = 0; i < glyphs.length; i++)
+            identical(mapped[i], glyphs[i].ch)
+                ? glyphs[i]
+                : LyricGlyph(
+                    ch: mapped[i],
+                    at: glyphs[i].at,
+                    dur: glyphs[i].dur,
+                  ),
+        ];
         textChanged = true;
       }
     }

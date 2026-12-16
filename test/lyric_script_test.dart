@@ -213,5 +213,98 @@ void main() {
     test('空歌词原样返回', () {
       expect(identical(convertLrcToSimplified(Lrc.empty), Lrc.empty), isTrue);
     });
+
+    test('港台高频「著→着」「妳→你」与书面词「著/徵」保护', () {
+      expect(
+        toSimplifiedChinese('我看著妳笑著聽著歌，執著地等著睡不著，著急又徘徊著'),
+        '我看着你笑着听着歌，执着地等着睡不着，着急又徘徊着',
+      );
+      expect(toSimplifiedChinese('著名作家原著與著作權顯著卓著'), '著名作家原著与著作权显著卓著');
+      expect(toSimplifiedChinese('見微知著，臭名昭著，土著名著'), '见微知著，臭名昭著，土著名著');
+      expect(toSimplifiedChinese('宮商角徵羽，藉著微風一目瞭然'), '宫商角徵羽，借着微风一目了然');
+      // 纯简体含保护词也满足零修改快路径。
+      const keep = '扭转乾坤与著名著作';
+      expect(identical(toSimplifiedChinese(keep), keep), isTrue);
+    });
+
+    test('逐字歌词（words / glyphs）按整行上下文转换：跨字词组与保护词不再失灵', () {
+      List<LyricWord> makeWords(List<String> parts) => <LyricWord>[
+        for (var i = 0; i < parts.length; i++)
+          LyricWord(
+            text: parts[i],
+            at: Duration(milliseconds: i * 300),
+            dur: const Duration(milliseconds: 300),
+          ),
+      ];
+      List<LyricGlyph> makeGlyphs(List<String> chars) => <LyricGlyph>[
+        for (var i = 0; i < chars.length; i++)
+          LyricGlyph(
+            ch: chars[i],
+            at: Duration(milliseconds: i * 300),
+            dur: const Duration(milliseconds: 300),
+          ),
+      ];
+
+      final lrc = Lrc.fromLines(<LyricLine>[
+        LyricLine(
+          at: const Duration(seconds: 1),
+          text: '為甚麼扭轉乾坤瞭解著妳',
+          words: makeWords(<String>['為', '甚', '麼', '扭轉', '乾', '坤', '瞭', '解', '著', '妳']),
+          glyphs: makeGlyphs(<String>['為', '甚', '麼', '扭', '轉', '乾', '坤', '瞭', '解', '著', '妳']),
+        ),
+        LyricLine(
+          at: const Duration(seconds: 5),
+          text: '著名原著',
+          words: makeWords(<String>['著', '名', '原', '著']),
+          glyphs: makeGlyphs(<String>['著', '名', '原', '著']),
+        ),
+      ]);
+
+      final out = convertLrcToSimplified(lrc);
+      final first = out.lines[0];
+      expect(first.text, '为什么扭转乾坤了解着你');
+      expect(
+        first.words.map((w) => w.text).toList(),
+        <String>['为', '什', '么', '扭转', '乾', '坤', '了', '解', '着', '你'],
+      );
+      expect(
+        first.glyphs.map((g) => g.ch).toList(),
+        <String>['为', '什', '么', '扭', '转', '乾', '坤', '了', '解', '着', '你'],
+      );
+
+      final second = out.lines[1];
+      expect(second.text, '著名原著');
+      expect(second.words.map((w) => w.text).toList(), <String>['著', '名', '原', '著']);
+      expect(second.glyphs.map((g) => g.ch).toList(), <String>['著', '名', '原', '著']);
+    });
+
+    test('日文逐字歌词整行跳过（不把单字「愛」改成简体），但繁体中文译文正常转简体', () {
+      final lrc = Lrc.fromLines(<LyricLine>[
+        const LyricLine(
+          at: Duration(seconds: 1),
+          text: '愛してる',
+          translation: '我愛妳，一直看著妳',
+          words: <LyricWord>[
+            LyricWord(text: '愛', at: Duration(seconds: 1), dur: Duration(milliseconds: 400)),
+            LyricWord(text: 'し', at: Duration(milliseconds: 1400), dur: Duration(milliseconds: 300)),
+            LyricWord(text: 'て', at: Duration(milliseconds: 1700), dur: Duration(milliseconds: 300)),
+            LyricWord(text: 'る', at: Duration(seconds: 2), dur: Duration(milliseconds: 300)),
+          ],
+          glyphs: <LyricGlyph>[
+            LyricGlyph(ch: '愛', at: Duration(seconds: 1), dur: Duration(milliseconds: 400)),
+            LyricGlyph(ch: 'し', at: Duration(milliseconds: 1400), dur: Duration(milliseconds: 300)),
+            LyricGlyph(ch: 'て', at: Duration(milliseconds: 1700), dur: Duration(milliseconds: 300)),
+            LyricGlyph(ch: 'る', at: Duration(seconds: 2), dur: Duration(milliseconds: 300)),
+          ],
+        ),
+      ]);
+
+      final out = convertLrcToSimplified(lrc);
+      final line = out.lines.single;
+      expect(line.text, '愛してる');
+      expect(line.words.map((w) => w.text).toList(), <String>['愛', 'し', 'て', 'る']);
+      expect(line.glyphs.map((g) => g.ch).toList(), <String>['愛', 'し', 'て', 'る']);
+      expect(line.translation, '我爱你，一直看着你');
+    });
   });
 }
