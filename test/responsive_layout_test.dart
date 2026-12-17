@@ -146,8 +146,8 @@ void main() {
       await tester.tap(playback);
       await tester.pumpAndSettle();
       expect(find.text('断点自动续听'), findsOneWidget);
-      // 「切集淡入」按音乐场景改名成「起播淡入」。
-      expect(find.text('起播淡入'), findsOneWidget);
+      // 「切集淡入」按音乐场景改名成「淡入淡出」。
+      expect(find.text('淡入淡出'), findsOneWidget);
       expect(find.text('定时关闭'), findsOneWidget);
       expect(tester.takeException(), isNull);
 

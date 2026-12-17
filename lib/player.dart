@@ -51,6 +51,19 @@ final class QualitySwitchResult {
   final String? error;
 }
 
+/// 感知音量曲线：淡入用二次 ease-in（在极低音量停留更久，声音从静默中自然浮现），
+/// 淡出用二次衰减（近似恒定 dB/s 地压到静默，末端不会出现「断崖」）。
+/// 纯函数，便于单独测试。
+double perceptualFadeVolume(double from, double target, double progress) {
+  final t = progress.clamp(0.0, 1.0);
+  if ((target - from).abs() < 1e-9 || t >= 1.0) return target;
+  if (t <= 0.0) return from;
+  if (target > from) {
+    return from + (target - from) * (t * t);
+  }
+  return target + (from - target) * ((1.0 - t) * (1.0 - t));
+}
+
 /// 播放引擎。把「rid → 直链 → 播放」串起来，并把进度回写 [AppState]。
 ///
 /// 直链是易腐的（签名 20 分钟），所以每次换集都重新 resolve；
@@ -895,7 +908,7 @@ class PlayerService {
     if (failCapReached) {
       lastError ??= '连续 $maxFailStreak 次取不到音频，已暂停';
       state.markPlaying(false);
-      unawaited(pause());
+      unawaited(pause(fadeOut: false));
       return;
     }
     _autoNextEp = state.epIndex;
@@ -908,6 +921,14 @@ class PlayerService {
   /// 当前实际施加在播放器上的音量（淡入淡出斜坡用）。
   double _appliedVolume = 1.0;
   double get appliedVolume => _appliedVolume;
+
+  /// 正在为「用户按暂停」淡出：play/外部 play 要据此决定从当前音量续入。
+  bool _fadingOutToPause = false;
+
+  static const int _pauseFadeOutMs = 220;
+  static const int _resumeFadeInMs = 280;
+  static const int _switchFadeOutMs = 200;
+  static const int _trackFadeInMs = 420;
 
   /// 最近一次 [_rampVolume] 写入的目标值（已经是最终音量，含 Sound Check）。
   /// 测试据此断言「增益只乘一次」。
@@ -1262,8 +1283,18 @@ class PlayerService {
     _externalPauseGen = null;
     if (state.crossFade) {
       _cancelFade();
-      _appliedVolume = effectiveVolume;
-      unawaited(_applyEffectiveVolume());
+      if (_fadingOutToPause) {
+        // 暂停淡出还没走完就收到 play：从当前音量平滑续入，不要跳回满音量。
+        final target = effectiveVolume;
+        final remaining = target > 0.001
+            ? (1.0 - (_appliedVolume / target).clamp(0.0, 1.0))
+            : 1.0;
+        final fadeMs =
+            (_resumeFadeInMs * remaining).round().clamp(80, _resumeFadeInMs);
+        unawaited(_rampVolume(target, ms: fadeMs, expectedGen: _gen));
+      } else {
+        unawaited(_fadeInExternalPlay(_gen));
+      }
     }
     _armStartFallback();
     if (!isLoading) {
@@ -1272,6 +1303,17 @@ class PlayerService {
       if (_stallTimer?.isActive != true) _armStallWatch();
     }
     return handleSystemInterruptions ? _preparePlayback() : true;
+  }
+
+  /// 外部（通知栏 / 蓝牙键）起播时从静默平滑淡入，避免音量硬切。
+  Future<void> _fadeInExternalPlay(int gen) async {
+    _cancelFade();
+    _appliedVolume = 0.0;
+    try {
+      await _setVolumeSafe(0.0);
+    } catch (_) {}
+    if (_disposed || !_shouldPlayAfterLoad || _gen != gen) return;
+    await _rampVolume(effectiveVolume, ms: _resumeFadeInMs, expectedGen: gen);
   }
 
   /// 拦下一次「没人叫过」的平台起播：按回去，并把账记在日志里。
@@ -1682,7 +1724,7 @@ class PlayerService {
       _becomingNoisySub = session.becomingNoisyEventStream.listen((_) {
         if (_disposed) return;
         // 拔耳机不受同时播放开关影响，也不能在焦点回来后续播。
-        unawaited(pause());
+        unawaited(pause(fadeOut: false));
       });
       // Android 的 noisy 广播随音频焦点注册；混播不持有焦点，改由设备移除补齐。
       _devicesChangedSub = session.devicesChangedEventStream.listen(
@@ -1764,7 +1806,7 @@ class PlayerService {
   void _handleAudioDevicesChanged(AudioDevicesChangedEvent event) {
     if (_disposed || !state.allowAudioMixing) return;
     if (event.devicesRemoved.any((device) => device.isOutput)) {
-      unawaited(pause());
+      unawaited(pause(fadeOut: false));
     }
   }
 
@@ -2411,7 +2453,10 @@ class PlayerService {
   /// 当前是否该**跳过**淡出：加载中 / 出错 / 没在播时，用户要的是立刻切歌，
   /// 而不是再等 160ms 的淡出（那正是「失败态点下一首像卡住」的观感来源）。
   bool get _shouldSkipFade =>
-      isLoading || lastError != null || !state.playing;
+      isLoading ||
+      lastError != null ||
+      !state.playing ||
+      _player.processingState == ProcessingState.completed;
 
   /// 失败出口的统一收尾：按配置决定要不要自动切下一首。
   ///
@@ -3150,7 +3195,9 @@ class PlayerService {
       _armStallWatch();
 
       if (state.crossFade) {
-        unawaited(_rampVolume(effectiveVolume, ms: 480, expectedGen: gen));
+        unawaited(
+          _rampVolume(effectiveVolume, ms: _trackFadeInMs, expectedGen: gen),
+        );
       }
     } catch (e) {
       if (!_isCurrentLoad(gen)) return;
@@ -3187,51 +3234,81 @@ class PlayerService {
   /// 音量斜坡（切集淡入淡出）。[target] 是**最终写入播放器的音量**，
   /// Sound Check 由调用方在 [effectiveVolume] 里乘过一次，这里绝不重复乘。
   /// 关掉开关时直接跳到目标音量。
-  Future<void> _rampVolume(
+  Future<bool> _rampVolume(
     double target, {
     int ms = 480,
     int? expectedGen,
   }) async {
     final fadeGen = ++_fadeGen;
-    debugRampTargets.add(target);
+    // 测试不变量：只记录非零目标（Sound Check 增益只乘一次）。
+    if (target > 0) debugRampTargets.add(target);
     if (!state.crossFade || ms <= 0) {
-      await _applyEffectiveVolume();
-      return;
-    }
-    const steps = 8;
-    final from = _appliedVolume;
-    final stepDuration = Duration(milliseconds: ms ~/ steps);
-    for (var i = 1; i <= steps; i++) {
-      if (fadeGen != _fadeGen || (expectedGen != null && expectedGen != _gen)) {
-        return;
+      if (target > 0) {
+        try {
+          await _applyEffectiveVolume();
+        } catch (_) {
+          return false;
+        }
       }
-      final v = from + (target - from) * (i / steps);
+      return true;
+    }
+    final steps = (ms / 16).round().clamp(6, 30);
+    final from = _appliedVolume;
+    if ((target - from).abs() < 1e-6) {
+      _appliedVolume = target;
+      try {
+        await _setVolumeSafe(target);
+      } catch (_) {
+        return false;
+      }
+      return true;
+    }
+    final stepDuration = Duration(milliseconds: (ms / steps).round().clamp(1, ms));
+    final sw = Stopwatch()..start();
+    for (var i = 1; i <= steps; i++) {
+      if (_disposed ||
+          fadeGen != _fadeGen ||
+          (expectedGen != null && expectedGen != _gen)) {
+        return false;
+      }
+      final elapsedT = sw.elapsedMilliseconds / ms;
+      final t = (i / steps > elapsedT ? i / steps : elapsedT).clamp(0.0, 1.0);
+      final v = perceptualFadeVolume(from, target, t);
       _appliedVolume = v;
       try {
         await _setVolumeSafe(v);
       } catch (_) {
-        return;
+        return false;
+      }
+      if (t >= 1.0 || i == steps) {
+        break;
       }
       await Future<void>.delayed(stepDuration);
-      if (fadeGen != _fadeGen || (expectedGen != null && expectedGen != _gen)) {
-        return;
+      if (_disposed ||
+          fadeGen != _fadeGen ||
+          (expectedGen != null && expectedGen != _gen)) {
+        return false;
       }
     }
-    if (fadeGen == _fadeGen && (expectedGen == null || expectedGen == _gen)) {
+    if (!_disposed &&
+        fadeGen == _fadeGen &&
+        (expectedGen == null || expectedGen == _gen)) {
       _appliedVolume = target;
+      return true;
     }
+    return false;
   }
 
-  /// 换回目前的淡出（把音量在 160ms 内压到 0，避免硬切）。
+  /// 换回目前的淡出（把音量在 200ms 内压到 0，避免硬切）。
   ///
   /// 整段加 800ms 上限：底层音量通道半死时淡出会永远等下去，切歌就卡在
   /// 「旧歌还在响、新歌不来」的那一帧。
   Future<void> _fadeOut(int gen) async {
-    if (!state.crossFade) return;
+    if (!state.crossFade || _appliedVolume <= 0.001) return;
     try {
       await _rampVolume(
         0.0,
-        ms: 160,
+        ms: _switchFadeOutMs,
         expectedGen: gen,
       ).timeout(const Duration(milliseconds: 800));
     } catch (_) {
@@ -3243,6 +3320,8 @@ class PlayerService {
     _failedWhileIntendingPlay = false;
     _bufferingStallTicks = 0;
     _readyStallTicks = 0;
+    final resumingMidFadeOut = _fadingOutToPause && _player.playing;
+    final loadGen = _gen;
     crossfade.cancel();
     _preparedCrossfadeSource = null;
     _crossfadePrepPending = false;
@@ -3283,10 +3362,21 @@ class PlayerService {
     state.logEvent('点播放（沿用现有通道）');
     if (state.crossFade) {
       _cancelFade();
-      _appliedVolume = 0.0;
-      try {
-        await _setVolumeSafe(0.0);
-      } catch (_) {}
+      if (resumingMidFadeOut) {
+        // 从暂停淡出的中途被拉回来：保住当前音量，按剩余比例续入。
+        final target = effectiveVolume;
+        final remaining = target > 0.001
+            ? (1.0 - (_appliedVolume / target).clamp(0.0, 1.0))
+            : 1.0;
+        final fadeMs =
+            (_resumeFadeInMs * remaining).round().clamp(80, _resumeFadeInMs);
+        unawaited(_rampVolume(target, ms: fadeMs, expectedGen: loadGen));
+      } else {
+        _appliedVolume = 0.0;
+        try {
+          await _setVolumeSafe(0.0);
+        } catch (_) {}
+      }
     }
     try {
       _armStartFallback();
@@ -3301,7 +3391,12 @@ class PlayerService {
       // 用户就在屏幕前，2.5 秒不动就重判一次，别让他干等 9 秒。
       _armStallWatch(window: _quickStallWindow);
       if (state.crossFade) {
-        unawaited(_rampVolume(effectiveVolume, ms: 300));
+        if (!resumingMidFadeOut) {
+          unawaited(
+            _rampVolume(effectiveVolume,
+                ms: _resumeFadeInMs, expectedGen: loadGen),
+          );
+        }
       }
     } catch (e) {
       // 同步抛错（例如实例已被释放）走同一条自愈路径，别只把句子挂到界面上。
@@ -3309,12 +3404,27 @@ class PlayerService {
     }
   }
 
-  Future<void> pause({bool userInitiated = true}) async {
+  Future<void> pause({
+    bool userInitiated = true,
+    bool fadeOut = true,
+  }) async {
+    // 用户重复点暂停：第一次的平滑淡出正在进行，直接返回，不能在 else 分支
+    // 把音量猛地拉回 effectiveVolume；但系统中断/耳机拔出必须打断淡出立即暂停。
+    if (_fadingOutToPause && userInitiated && fadeOut) return;
     _failedWhileIntendingPlay = false;
     unawaited(_flushListeningStats());
+    final wasHandoff = _handoffCompleter != null;
+    final shouldFadeOut = userInitiated &&
+        fadeOut &&
+        state.crossFade &&
+        !wasHandoff &&
+        !_shouldSkipFade &&
+        _hasLoadedCurrentTrack &&
+        _appliedVolume > 0.001;
+    final loadGen = _gen;
     // 交叉淡化交接途中按暂停：safe complete + 把 isLoading 复位，绝不能卡住。
     _cancelHandoff(
-      clearLoading: _handoffCompleter != null,
+      clearLoading: wasHandoff,
       userCancel: true,
     );
     _preparedCrossfadeSource = null;
@@ -3335,27 +3445,71 @@ class PlayerService {
     _pausePending = false;
     _sawPlayingSinceStart = false;
     _stallTimer?.cancel();
-    _cancelFade();
-    _appliedVolume = effectiveVolume;
-    try {
-      await _applyEffectiveVolume();
-    } catch (_) {}
-    if (!isLoading && lastError == null) {
-      await state.savePlayback(force: true);
+    if (shouldFadeOut) {
+      final effective = effectiveVolume;
+      final ratio = effective > 0.001
+          ? (_appliedVolume / effective).clamp(0.25, 1.0)
+          : 1.0;
+      final fadeMs =
+          (_pauseFadeOutMs * ratio).round().clamp(60, _pauseFadeOutMs);
+      _fadingOutToPause = true;
+      try {
+        await _rampVolume(
+          0.0,
+          ms: fadeMs,
+          expectedGen: loadGen,
+        ).timeout(
+          const Duration(milliseconds: 800),
+          onTimeout: () => true,
+        );
+      } catch (_) {
+        // 音量通道异常：按下面的守卫继续完成暂停。
+      } finally {
+        _fadingOutToPause = false;
+      }
+      // 淡出期间用户又按了播放 / 切了歌：绝不能把新的一轮按停。
+      if (_disposed || _shouldPlayAfterLoad || _gen != loadGen) return;
+      if (!isLoading && lastError == null) {
+        await state.savePlayback(force: true);
+      }
+      if (_disposed || _shouldPlayAfterLoad || _gen != loadGen) return;
+      _selfPausing = true;
+      try {
+        await _player.pause();
+      } catch (e) {
+        debugPrint('pause error: $e');
+      } finally {
+        _selfPausing = false;
+      }
+      // 暂停完成后把音量还原，避免外部/非淡入续播时一直静音。
+      if (!_disposed && !_shouldPlayAfterLoad && _gen == loadGen) {
+        try {
+          _appliedVolume = effectiveVolume;
+          await _applyEffectiveVolume();
+        } catch (_) {}
+        state.markPlaying(false);
+      }
+    } else {
+      _cancelFade();
+      _appliedVolume = effectiveVolume;
+      try {
+        await _applyEffectiveVolume();
+      } catch (_) {}
+      if (!isLoading && lastError == null) {
+        await state.savePlayback(force: true);
+      }
+      _selfPausing = true;
+      try {
+        await _player.pause();
+      } catch (e) {
+        debugPrint('pause error: $e');
+      } finally {
+        _selfPausing = false;
+      }
+      if (!_shouldPlayAfterLoad && _gen == loadGen) {
+        state.markPlaying(false);
+      }
     }
-    // 自己这一次 pause 也会穿过 just_audio_background 的 handler：
-    // 盖住 [_selfPausing]，别让 [_onPauseCommand] 把自家暂停当外部命令。
-    _selfPausing = true;
-    try {
-      await _player.pause();
-    } catch (e) {
-      debugPrint('pause error: $e');
-    } finally {
-      _selfPausing = false;
-    }
-    // 底层 pause 事件可能在淡入/播放 future 收尾之后才到；用户已经按了暂停，
-    // 最终状态必须钉成 false，不能让晚到的 playing=true 把按钮又点亮。
-    state.markPlaying(false);
   }
 
   Future<void> toggle() async {
@@ -4083,7 +4237,7 @@ class PlayerService {
 
   /// 从当前这首的开头重来（不动音源、不重新解析直链）。重复点击/自然播完
   /// 撞上单曲循环都走这里，所以顺手把一次性闸门清干净。
-  Future<void> _restartCurrent() async {
+  Future<void> _restartCurrent({bool fadeOut = true}) async {
     _autoNextEp = null;
     _outroFired = false;
     if (!_hasLoadedCurrentTrack || lastError != null) {
@@ -4092,6 +4246,14 @@ class PlayerService {
       state.resumePosition = Duration.zero;
       await load(autoplay: true);
       return;
+    }
+    if (fadeOut &&
+        state.crossFade &&
+        !_shouldSkipFade &&
+        _appliedVolume > 0.001) {
+      final gen = _gen;
+      await _fadeOut(gen);
+      if (_disposed || _gen != gen) return;
     }
     try {
       await _player.seek(Duration.zero);
@@ -4390,7 +4552,7 @@ class PlayerService {
     // 推荐列表，用户看到的就是「B 站切换不了」。
     // A single track can exist even before an explicit queue is established.
     if (auto && state.queue.repeat == RepeatMode.one) {
-      await _restartCurrent();
+      await _restartCurrent(fadeOut: false);
       return;
     }
     final total = state.totalOf(state.bookId);
@@ -4443,7 +4605,7 @@ class PlayerService {
     if (state.epIndex >= total) {
       if (auto) {
         _autoNextEp = state.epIndex;
-        await pause();
+        await pause(fadeOut: false);
         state.markPlaying(false);
       }
       return;

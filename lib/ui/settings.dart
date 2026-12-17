@@ -1278,8 +1278,8 @@ class SettingsViewState extends State<SettingsView> {
           ),
           switchTile(
             icon: AppIcons.play,
-            title: '起播淡入',
-            subtitle: '单曲起播时柔和渐入，不影响两首之间的交叠',
+            title: '淡入淡出',
+            subtitle: '切歌、暂停与续播时柔和渐变音量，不影响两首之间的交叠',
             value: widget.state.crossFade,
             onChanged: widget.state.markCrossFade,
           ),
