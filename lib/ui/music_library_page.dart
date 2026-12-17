@@ -1583,7 +1583,7 @@ class _MusicListPageState extends State<MusicListPage>
                 RepaintBoundary(
                   child: CustomScrollView(
                   controller: _scroll,
-                  scrollCacheExtent: const ScrollCacheExtent.pixels(500),
+                  scrollCacheExtent: const ScrollCacheExtent.pixels(640),
                   // Apple Music 二级页的橡皮筋惯性；短列表也能下拉回弹。
                   physics: const BouncingScrollPhysics(
                     parent: AlwaysScrollableScrollPhysics(),

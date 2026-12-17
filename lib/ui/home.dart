@@ -1123,7 +1123,7 @@ class _HomeViewState extends State<HomeView> {
     return CustomScrollView(
       key: const PageStorageKey<String>('view-home'),
       controller: _scroll,
-      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+      scrollCacheExtent: const ScrollCacheExtent.pixels(640),
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
@@ -1810,7 +1810,7 @@ class _HomeViewState extends State<HomeView> {
     return CustomScrollView(
       key: const PageStorageKey<String>('view-home-music'),
       controller: _scroll,
-      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+      scrollCacheExtent: const ScrollCacheExtent.pixels(640),
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),

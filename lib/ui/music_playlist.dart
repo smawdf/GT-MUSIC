@@ -500,8 +500,8 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                         physics: const BouncingScrollPhysics(
                           parent: AlwaysScrollableScrollPhysics(),
                         ),
-                        // 预缓存视口外 500dp，惯性滚动更平滑。
-                        scrollCacheExtent: ScrollCacheExtent.pixels(500),
+                        // 预缓存视口外 640dp，惯性滚动更平滑。
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(640),
                         slivers: [
                           SliverPadding(
                             padding: EdgeInsets.only(top: topInset + 14),
@@ -717,20 +717,24 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                   child: Transform.scale(scale: 1.06 - 0.06 * t, child: child),
                 );
               },
-              child: Container(
-                decoration: const BoxDecoration(
-                  boxShadow: [
-                    BoxShadow(
-                      color: Color(0x59000000),
-                      blurRadius: 34,
-                      offset: Offset(0, 16),
-                    ),
-                  ],
-                ),
-                child: CoverArt(
-                  url: playlistArtworkUrl(pl.cover),
-                  size: side,
-                  radius: 14,
+              // 把封面 + blurRadius:34 阴影栅格化进独立 layer：滚动/入场动画
+              // 只做 GPU 缩放这张缓存纹理，不再每帧重画昂贵的大半径阴影。
+              child: RepaintBoundary(
+                child: Container(
+                  decoration: const BoxDecoration(
+                    boxShadow: [
+                      BoxShadow(
+                        color: Color(0x59000000),
+                        blurRadius: 34,
+                        offset: Offset(0, 16),
+                      ),
+                    ],
+                  ),
+                  child: CoverArt(
+                    url: playlistArtworkUrl(pl.cover),
+                    size: side,
+                    radius: 14,
+                  ),
                 ),
               ),
             ),

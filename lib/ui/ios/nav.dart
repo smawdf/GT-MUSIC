@@ -169,9 +169,9 @@ class IosScrollEdgeBackdrop extends StatelessWidget {
 
     final double layerAlpha = (p * blurAlphaScale).clamp(0.0, 1.0);
 
-    // 滚动进入稳态后 layerAlpha 恒为 1，Opacity(1.0) 会多开一层离屏
-    // saveLayer（对整块背景做一次冗余合成）：稳态时直接砍掉，只有还在
-    // 渐变的短暂窗口才保留。
+    // 把 layerAlpha 直接折进 ShaderMask 的 dstIn 渐变 alpha：
+    // Opacity + ShaderMask 会叠两层全宽离屏 saveLayer，数学上等价于把每个
+    // 渐变 stop 的 alpha 乘 layerAlpha，这里少一层合成。
     final ui.ImageFilter filter = blurSigma == null
         ? _blur10
         : ui.ImageFilter.blur(
@@ -185,26 +185,27 @@ class IosScrollEdgeBackdrop extends StatelessWidget {
         color: color.withValues(alpha: tint),
       ),
     );
-    final Widget glassLayer = ClipRect(
-      child: layerAlpha >= 0.995
-          ? blurred
-          : Opacity(opacity: layerAlpha, child: blurred),
-    );
+    final Widget glassLayer = ClipRect(child: blurred);
 
-    final LinearGradient featherGradient =
-        featherStart == 0.52 && featherMid == 0.80
-            ? _defaultFeatherGradient
-            : LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: const <Color>[
-                  Colors.white,
-                  Color(0xF2FFFFFF),
-                  Color(0x66FFFFFF),
-                  Colors.transparent,
-                ],
-                stops: <double>[0.0, featherStart, featherMid, 1.0],
-              );
+    final LinearGradient featherGradient;
+    if (layerAlpha >= 0.995 &&
+        featherStart == 0.52 &&
+        featherMid == 0.80) {
+      // 稳态 + 默认羽化：零分配复用静态渐变。
+      featherGradient = _defaultFeatherGradient;
+    } else {
+      featherGradient = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[
+          Colors.white.withValues(alpha: 1.0 * layerAlpha),
+          Colors.white.withValues(alpha: (0xF2 / 255.0) * layerAlpha),
+          Colors.white.withValues(alpha: (0x66 / 255.0) * layerAlpha),
+          Colors.transparent,
+        ],
+        stops: <double>[0.0, featherStart, featherMid, 1.0],
+      );
+    }
 
     return RepaintBoundary(
       child: ShaderMask(

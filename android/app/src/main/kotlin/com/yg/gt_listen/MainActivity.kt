@@ -27,6 +27,11 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Display
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
 import android.widget.Toast
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -46,6 +51,10 @@ private data class ShareItem(val name: String, val bytes: ByteArray, val mime: S
 // 才能回到正在跑的播放器，而不是另起一个空引擎。
 class MainActivity : AudioServiceActivity() {
     private val liquidSfx = LiquidSoundEngine()
+
+    // 120Hz 高刷屏：已选定的物理刷新率与 Flutter SurfaceView 回调注册状态。
+    private var highRefreshRateHz: Float = 0f
+    private var surfaceCallbackAttached: Boolean = false
 
     // 主线程减负（Issue #9 Android 部分）：桌面小组件刷新要读封面文件并做位图
     // 圆角绘制，本地音乐扫描要翻 MediaStore —— 两件事都不产出 UI 对象，放在
@@ -196,6 +205,45 @@ class MainActivity : AudioServiceActivity() {
         requestHighRefreshRate()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) requestHighRefreshRate()
+    }
+
+    /// 从 decorView 递归找到 Flutter 渲染用的 SurfaceView。
+    private fun findSurfaceView(view: View?): SurfaceView? {
+        if (view == null) return null
+        if (view is SurfaceView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                val found = findSurfaceView(view.getChildAt(i))
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    /// Android 11+ 直接给 Surface 指定帧率，避免 ROM 把 Flutter SurfaceView 锁在 60Hz。
+    private fun applySurfaceFrameRate(surface: Surface?, hz: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            surface == null || !surface.isValid || hz <= 0f
+        ) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                surface.setFrameRate(
+                    hz,
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                surface.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
+        } catch (_: Throwable) {
+            // 某些设备/ROM 拒绝切换，保持系统默认帧率即可。
+        }
+    }
+
     /// 主动向系统申请当前分辨率下的最高刷新率（120Hz / 144Hz），避免国产 ROM
     /// 将未显式声明高刷模式的 Flutter Surface 默认限制在 60Hz。
     private fun requestHighRefreshRate() {
@@ -208,10 +256,13 @@ class MainActivity : AudioServiceActivity() {
                 windowManager.defaultDisplay
             }
             val activeMode = currentDisplay?.mode ?: return
+            val activeW = minOf(activeMode.physicalWidth, activeMode.physicalHeight)
+            val activeH = maxOf(activeMode.physicalWidth, activeMode.physicalHeight)
             val bestMode = currentDisplay.supportedModes
                 .filter {
-                    it.physicalWidth == activeMode.physicalWidth &&
-                        it.physicalHeight == activeMode.physicalHeight
+                    // 顺序无关地匹配物理尺寸，兼容旋转/overscan 导致的宽高互换。
+                    minOf(it.physicalWidth, it.physicalHeight) == activeW &&
+                        maxOf(it.physicalWidth, it.physicalHeight) == activeH
                 }
                 .maxByOrNull { it.refreshRate }
                 ?: return
@@ -222,6 +273,30 @@ class MainActivity : AudioServiceActivity() {
                 attrs.preferredDisplayModeId = bestMode.modeId
                 attrs.preferredRefreshRate = bestMode.refreshRate
                 window.attributes = attrs
+            }
+            highRefreshRateHz = bestMode.refreshRate
+            val sv = findSurfaceView(window?.decorView)
+            if (sv != null) {
+                applySurfaceFrameRate(sv.holder?.surface, highRefreshRateHz)
+                if (!surfaceCallbackAttached) {
+                    surfaceCallbackAttached = true
+                    sv.holder?.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) {
+                            applySurfaceFrameRate(holder.surface, highRefreshRateHz)
+                        }
+
+                        override fun surfaceChanged(
+                            holder: SurfaceHolder,
+                            format: Int,
+                            width: Int,
+                            height: Int,
+                        ) {
+                            applySurfaceFrameRate(holder.surface, highRefreshRateHz)
+                        }
+
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {}
+                    })
+                }
             }
         } catch (_: Throwable) {
             // 某些定制系统或分屏/副屏场景可能拒绝切换模式，保持系统默认刷新率即可。

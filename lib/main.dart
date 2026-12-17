@@ -4,6 +4,7 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
@@ -96,6 +97,8 @@ Color _dockAccent(BuildContext context) => iosAccent(context);
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 120Hz 高刷屏触控采样与 VSync 对齐：启用指针重采样，消除手指拖滑时的相邻帧步长抖动。
+  GestureBinding.instance.resamplingEnabled = true;
   // 媒体会话：通知栏 / 锁屏 / 蓝牙耳机按键 / 车机，以及小米超级岛识别「正在播放」
   // 的前提，全部来自这里的 MediaSession 前台服务。没有它，系统只看到一团
   // 无声的 AudioTrack，通知栏一片空白，任何岛都不会亮。
