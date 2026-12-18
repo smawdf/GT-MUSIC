@@ -321,7 +321,8 @@ void main() {
       tester,
     ) async {
       tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(390, 844);
+      // 保证目录页有足够的可滚动距离来验证返回后的偏移。
+      tester.view.physicalSize = const Size(390, 760);
       addTearDown(tester.view.reset);
       final state = AppState();
       final key = GlobalKey<SettingsViewState>();

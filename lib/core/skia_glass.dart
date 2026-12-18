@@ -42,7 +42,7 @@ bool get skiaGlassNeedsSampling =>
 /// 库只在边界 size/position 变化时重抓（lightweight_liquid_glass.dart:292-298），
 /// 连续 3 帧无变化就 ticker.stop()；而滚动列表时那个 RepaintBoundary 的
 /// 尺寸与全局位置都不变，纹理于是一冻结就再也不更新 —— 玻璃里映出的
-/// 背景会粘在原地。这里改成每帧重抓（见 [SkiaGlassSampler]）。
+/// 背景会粘在原地。这里在滚动和动画期间限频更新（见 [SkiaGlassSampler]）。
 class GlassBackdropFrame extends ChangeNotifier {
   ui.Image? _image;
   Size _logicalSize = Size.zero;
@@ -54,6 +54,7 @@ class GlassBackdropFrame extends ChangeNotifier {
   Offset get originGlobal => _originGlobal;
 
   bool get hasTexture => _image != null && _logicalSize.width > 1.0;
+  bool get _hasConsumers => hasListeners;
 
   void publish(ui.Image image, Size logicalSize, Offset originGlobal) {
     // 上一帧的图可能还有一次绘制在排队，延后一帧再 dispose，
@@ -96,17 +97,9 @@ class SkiaGlassBackdrop extends InheritedWidget {
       oldWidget.frame != frame;
 }
 
-/// 每帧把 [backgroundKey] 指向的 RepaintBoundary 抓成一张纹理，喂给下游玻璃面。
+/// 有玻璃面订阅时，在帧末采样 [backgroundKey] 对应的背景。
 ///
-/// 抓图时机：Ticker 里挂 addPostFrameCallback —— 这一帧画完之后再抓，
-/// 抓到的永远是刚渲染完的合法内容，也不会撞上 toImageSync 的
-/// still-needs-paint 断言。代价是玻璃里映出的背景晚一帧（60fps 下 16ms，
-/// 底栏静止时内容本来就不动）。
-///
-/// 降采样：kCapturePixelRatio = 0.3。折射靠 shader 取整块的边缘位移，
-/// 半分辨率纹理在 22dp 圆角、10dp 厚度下看不出差别，却把每帧的抓取/显存
-/// 成本压到 1/4；顺带起到一层轻模糊（双线性放大），比锐利原图更接近
-/// Impeller premium 的观感。
+/// 同一帧只生成一张降采样纹理，多个玻璃面共享。观察者本身不请求新帧。
 class SkiaGlassSampler extends StatefulWidget {
   const SkiaGlassSampler({
     super.key,
@@ -131,16 +124,9 @@ class SkiaGlassSampler extends StatefulWidget {
 class _SkiaGlassSamplerState extends State<SkiaGlassSampler> {
   final GlassBackdropFrame _frame = GlassBackdropFrame();
 
-  /// 两次抓图之间的最小间隔（≈30fps）。
-  ///
-  /// 之前是 Ticker 驱动的「每一帧都 `toImageSync`」：静置的页面明明一个像素
-  /// 都没变，60/120Hz 屏上仍然每秒抓 60/120 张 GPU 同步拷贝。现在改成
-  /// **帧末观察者**（自续的 `addPostFrameCallback` 链，自身不请求新帧）：
-  /// 只有当别的东西真的产出了一帧（滚动、动画、内容变更）时才回调，纯静置
-  /// 页面根本不产帧、也就完全不抓图。再叠一层 30fps 节流，滚动时抓图负载
-  /// 立降一半以上。
+  // 只观察应用已有的帧，连续滚动时最多每 50ms 采样一次。
   static const Duration _kCaptureInterval = Duration(milliseconds: 50);
-  Duration _lastCaptureAt = Duration.zero;
+  Duration? _lastCaptureAt;
   bool _frameObserverScheduled = false;
   bool _disposed = false;
 
@@ -172,17 +158,12 @@ class _SkiaGlassSamplerState extends State<SkiaGlassSampler> {
   }
 
   void _syncTicker() {
-    if (_shouldSample) {
-      if (!_frameObserverScheduled) _scheduleFrameObserver();
-      // 刚打开（或刚换页）时补一张：那一帧的内容已经画完，直接抓。
-      if (SchedulerBinding.instance.schedulerPhase !=
-          SchedulerPhase.idle) {
-        // 正在帧内：等这一帧画完再抓，避免撞 still-needs-paint。
-        SchedulerBinding.instance.addPostFrameCallback(_capture);
-      }
+    if (!_shouldSample) {
+      _lastCaptureAt = null;
+      return;
     }
-    // 关掉时不摘观察者：它自身不驱动帧，静置时不会回调；留着可以
-    // 在重新打开的那一帧立刻恢复采样，省掉一次摘挂。
+    // 首帧也走同一个回调，避免重新显示时对同一帧采样两次。
+    _scheduleFrameObserver();
   }
 
   /// 自续的帧末观察者：只在**别的组件真的产帧**之后的帧末跑一次。
@@ -197,18 +178,14 @@ class _SkiaGlassSamplerState extends State<SkiaGlassSampler> {
 
   void _onFrame(Duration timestamp) {
     _frameObserverScheduled = false;
-    if (_disposed) return;
-    // 再续下一帧：这一行不请求新帧，只是等下一次有人产帧。
+    if (_disposed || !_shouldSample) return;
     _scheduleFrameObserver();
-    if (!_shouldSample) return;
-    if (timestamp - _lastCaptureAt < _kCaptureInterval) return;
-    _lastCaptureAt = timestamp;
-    // 已在帧末，内容画完，直接抓。
-    _capture(timestamp);
-  }
-
-  void _capture(Duration _) {
-    if (!mounted || !_shouldSample) return;
+    if (!_frame._hasConsumers) {
+      _lastCaptureAt = null;
+      return;
+    }
+    final last = _lastCaptureAt;
+    if (last != null && timestamp - last < _kCaptureInterval) return;
     final ro = widget.backgroundKey.currentContext?.findRenderObject();
     if (ro is! RenderRepaintBoundary || !ro.attached || ro.size.isEmpty) {
       return;
@@ -222,6 +199,7 @@ class _SkiaGlassSamplerState extends State<SkiaGlassSampler> {
     } catch (_) {
       return;
     }
+    _lastCaptureAt = timestamp;
     _frame.publish(
       image,
       // 逻辑尺寸（不是像素尺寸）：shader 里 uv = (bgOrigin + local) / bgSize，

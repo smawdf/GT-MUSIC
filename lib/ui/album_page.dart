@@ -673,13 +673,14 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
   Widget _cover(AlbumProfile p, double side) {
     final rawUrl = p.cover.isNotEmpty ? p.cover : widget.playlist.cover;
     final url = albumArtworkUrl(rawUrl);
-    return ValueListenableBuilder<double>(
-      valueListenable: _scrollOffset,
-      builder: (context, offset, _) {
+    return DetailScrollBuilder(
+      offset: _scrollOffset,
+      select: detailCoverOverscrollScale,
+      builder: (context, scale, _) {
         final reduced = Motion.reduced(context);
         return Transform.scale(
           key: const ValueKey('album-cover-overscroll'),
-          scale: reduced ? 1.0 : detailCoverOverscrollScale(offset),
+          scale: reduced ? 1.0 : scale,
           alignment: Alignment.bottomCenter,
           child: Center(
             child: AnimatedBuilder(

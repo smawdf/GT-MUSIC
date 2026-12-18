@@ -115,6 +115,23 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
 
   double _progress = 0;
 
+  // 每帧进度更新时复用手势识别器，仅重建平移内容和阴影。
+  late final Widget _gestureZone = Positioned(
+    key: const ValueKey<String>('ios-edge-swipe-zone-slot'),
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: kEdgeSwipeZoneWidth,
+    child: GestureDetector(
+      key: const ValueKey<String>('ios-edge-swipe-zone'),
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragStart: _onDragStart,
+      onHorizontalDragUpdate: _onDragUpdate,
+      onHorizontalDragEnd: _onDragEnd,
+      onHorizontalDragCancel: _onDragCancel,
+    ),
+  );
+
   /// 本轮收尾动画的落点（0 = 回弹归位，1 = 滑出并提交返回）。
   double _settleTarget = 0;
 
@@ -140,14 +157,7 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
   }
 
   void _syncFromController() {
-    final p = _controller.value.clamp(0.0, 1.0);
-    if (p == _progress) return;
-    if (!mounted) {
-      _progress = p;
-      return;
-    }
-    setState(() => _progress = p);
-    _report(p);
+    _setProgress(_controller.value.clamp(0.0, 1.0));
   }
 
   void _onStatus(AnimationStatus status) {
@@ -177,7 +187,10 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
 
   void _setProgress(double progress) {
     if (progress == _progress) return;
-    setState(() => _progress = progress);
+    _progress = progress;
+    if (!mounted) return;
+    // 子页栈自己驱动平移和阴影时这里只转发进度，避免手势树再重建一次。
+    if (widget.applyTranslation || widget.drawShadow) setState(() {});
     _report(progress);
   }
 
@@ -277,36 +290,21 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
         if (widget.drawShadow && p > 0 && strength > 0)
           Positioned(
             key: const ValueKey<String>('ios-edge-swipe-shadow'),
-            left: p * width - shadowWidth,
-            top: 0,
-            bottom: 0,
-            width: shadowWidth,
-            child: IgnorePointer(
-              // 静态渐变常量 + Opacity：跟手拖拽零对象重建。
-              // 底衬最大 alpha 0x47/255≈0.278，再乘 (1-p)，与原
-              // 0.28 * (1-p) 视觉透明度一致。
-              child: Opacity(
-                opacity: (1 - p.clamp(0.0, 1.0)).clamp(0.0, 1.0),
-                child: const DecoratedBox(decoration: _shadowDecoration),
-              ),
-            ),
-          ),
-        if (widget.enabled)
-          Positioned(
-            key: const ValueKey<String>('ios-edge-swipe-zone-slot'),
             left: 0,
             top: 0,
             bottom: 0,
-            width: kEdgeSwipeZoneWidth,
-            child: GestureDetector(
-              key: const ValueKey<String>('ios-edge-swipe-zone'),
-              behavior: HitTestBehavior.translucent,
-              onHorizontalDragStart: _onDragStart,
-              onHorizontalDragUpdate: _onDragUpdate,
-              onHorizontalDragEnd: _onDragEnd,
-              onHorizontalDragCancel: _onDragCancel,
+            width: shadowWidth,
+            child: Transform.translate(
+              offset: Offset(p * width - shadowWidth, 0),
+              child: IgnorePointer(
+                child: Opacity(
+                  opacity: 1 - p,
+                  child: const DecoratedBox(decoration: _shadowDecoration),
+                ),
+              ),
             ),
           ),
+        if (widget.enabled) _gestureZone,
       ],
     );
   }

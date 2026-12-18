@@ -1,8 +1,7 @@
 /// 详情页（专辑 / 歌单 / 自建歌单）共用的滚动折叠顶栏。
 ///
-/// 详情页共享 Apple Music 形态：顶栏平时只飘几颗玻璃圆，正文滚到
-/// 180dp 之后底衬渐显、260dp 之后标题完全落位；向下拽 surplus 时封面从底部
-/// 微微放大。折叠标题放在按钮下层用 Stack 真居中，不随两侧按钮数量偏移。
+/// 默认在 180–260dp 之间折叠。歌单按封面高度交接标题，模糊由页面单独绘制。
+/// 折叠标题放在按钮下层用 Stack 居中，不随两侧按钮数量偏移。
 /// 数学抽成纯函数，组件只负责把值画出来，测试可以脱离 Widget 树直接验算。
 library;
 
@@ -50,6 +49,62 @@ double detailCoverOverscrollScale(
       maxExtra * (1.0 - math.exp(offset / (denominator * maxExtra)));
 }
 
+/// 封面缩放、边缘模糊和吸顶标题各自只在一小段滚动区间里变化。
+/// 只在对应的显示值变化时重建，滚出区间后保持最后一帧。
+class DetailScrollBuilder extends StatefulWidget {
+  const DetailScrollBuilder({
+    super.key,
+    required this.offset,
+    required this.select,
+    required this.builder,
+    this.child,
+  });
+
+  final ValueListenable<double> offset;
+  final double Function(double) select;
+  final ValueWidgetBuilder<double> builder;
+  final Widget? child;
+
+  @override
+  State<DetailScrollBuilder> createState() => _DetailScrollBuilderState();
+}
+
+class _DetailScrollBuilderState extends State<DetailScrollBuilder> {
+  late double _value;
+
+  @override
+  void initState() {
+    super.initState();
+    _value = widget.select(widget.offset.value);
+    widget.offset.addListener(_update);
+  }
+
+  @override
+  void didUpdateWidget(DetailScrollBuilder oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.offset != widget.offset) {
+      oldWidget.offset.removeListener(_update);
+      widget.offset.addListener(_update);
+    }
+    _value = widget.select(widget.offset.value);
+  }
+
+  void _update() {
+    final next = widget.select(widget.offset.value);
+    if (next != _value) setState(() => _value = next);
+  }
+
+  @override
+  void dispose() {
+    widget.offset.removeListener(_update);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(context, _value, widget.child);
+}
+
 /// 三张详情页共用的吸顶顶栏。
 ///
 /// 本身不带 [Positioned]，由页面决定贴在何处；[topInset] 是状态栏高度，
@@ -61,7 +116,7 @@ class DetailScrollTopBar extends StatelessWidget {
     required this.topInset,
     required this.title,
     required this.titleKey,
-    required this.tintFace,
+    this.tintFace,
     required this.leading,
     this.trailing = const <Widget>[],
     this.collapseStart = 180.0,
@@ -78,7 +133,9 @@ class DetailScrollTopBar extends StatelessWidget {
   /// 折叠后居中显示的名字。空串时永远不挂载标题，避免静止态重复文本。
   final String title;
   final Key titleKey;
-  final TintFace tintFace;
+
+  /// 歌单页的背景和滚动模糊由 PlaylistSurface 一起绘制，传空只画前景。
+  final TintFace? tintFace;
   final Widget leading;
 
   /// 右侧按钮组；标题在独立层居中，不受这里按钮数量影响。
@@ -90,25 +147,23 @@ class DetailScrollTopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<double>(
-      valueListenable: scrollOffset,
-      builder: (context, offset, _) {
-        final p = detailTopBarCollapseProgress(
-          offset,
-          start: collapseStart,
-          end: collapseEnd,
-        );
+    return DetailScrollBuilder(
+      offset: scrollOffset,
+      select: (offset) => detailTopBarCollapseProgress(
+        offset,
+        start: collapseStart,
+        end: collapseEnd,
+      ),
+      builder: (context, p, _) {
         final mounted = p > 0.02;
         final reduced = Motion.reduced(context);
 
-        // iOS 26 柔边滚动顶栏：统一复用静态 `_blur18` + 底部羽化渐隐遮罩
-        // （不再每滚 1px 重建 sigma 模糊管线，也不画 0.5dp 硬底边线），
-        // 下方封面与曲目列表向上滑过时柔和虚化淡出。
-        final Color baseTone = tintFace.tone(0.30);
+        // 页面已有独立的滚动模糊时，避免再叠一层底色和滤镜。
+        final Color? baseTone = tintFace?.tone(0.30);
         final Widget foreground = DecoratedBox(
           key: backdropKey,
           decoration: BoxDecoration(
-            gradient: mounted
+            gradient: mounted && baseTone != null
                 ? LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
@@ -120,7 +175,7 @@ class DetailScrollTopBar extends StatelessWidget {
                     stops: const <double>[0.0, 0.68, 1.0],
                   )
                 : null,
-            color: mounted ? null : baseTone.withValues(alpha: 0.0),
+            color: mounted ? null : baseTone?.withValues(alpha: 0.0),
           ),
           child: Padding(
             padding: EdgeInsets.fromLTRB(
@@ -191,7 +246,7 @@ class DetailScrollTopBar extends StatelessWidget {
             ),
           ),
         );
-        if (!mounted) return foreground;
+        if (!mounted || baseTone == null) return foreground;
         return Stack(
           clipBehavior: Clip.none,
           children: <Widget>[

@@ -336,6 +336,10 @@ void main() {
 
   group('5. MusicPlaylistPage', () {
     testWidgets('旧 _load 响应晚回不覆盖新请求结果', (tester) async {
+      // 让实际视口与 _wrap 的手机尺寸一致，确保第一首歌在屏幕内。
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       final first = Completer<List<MusicSong>>();
       final second = Completer<List<MusicSong>>();
       var count = 0;

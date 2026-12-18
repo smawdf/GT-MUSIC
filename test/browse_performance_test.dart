@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/album_detail.dart';
 import 'package:gt_listen/app_mode.dart';
 import 'package:gt_listen/artist_detail.dart';
+import 'package:gt_listen/core/skia_glass.dart';
 import 'package:gt_listen/core/theme_controller.dart';
 import 'package:gt_listen/hot_words.dart';
 import 'package:gt_listen/lx_script.dart';
@@ -97,6 +98,48 @@ class _ReadCountingScripts extends ListBase<LxScript> {
 }
 
 void main() {
+  testWidgets('玻璃背景无人使用时不采样，恢复时每帧至多采样一次', (tester) async {
+    final key = GlobalKey();
+    late GlassBackdropFrame frame;
+    Widget sampler(bool enabled) => SkiaGlassSampler(
+      backgroundKey: key,
+      enabled: enabled,
+      child: Builder(
+        builder: (context) {
+          frame = SkiaGlassBackdrop.maybeOf(context)!;
+          return RepaintBoundary(
+            key: key,
+            child: const ColoredBox(color: Colors.white),
+          );
+        },
+      ),
+    );
+
+    await tester.pumpWidget(sampler(true));
+    expect(frame.image, isNull);
+    var samples = 0;
+    void count() => samples++;
+    frame.addListener(count);
+    // 采样器不主动请求帧，模拟滚动产生的新帧。
+    tester.binding.scheduleFrame();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(samples, 1);
+    tester.binding.scheduleFrame();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(samples, 1);
+    await tester.pumpWidget(sampler(false));
+    tester.binding.scheduleFrame();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(samples, 1);
+    await tester.pumpWidget(sampler(true));
+    expect(samples, 2);
+    frame.removeListener(count);
+    final last = frame.image;
+    tester.binding.scheduleFrame();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(frame.image, same(last));
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
     SharedPreferences.setMockInitialValues({'lx.seed.v2': true});

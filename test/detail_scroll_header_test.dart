@@ -1,6 +1,8 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/album_detail.dart';
 import 'package:gt_listen/app_mode.dart';
@@ -10,6 +12,7 @@ import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/album_page.dart';
 import 'package:gt_listen/ui/detail_scroll_header.dart';
 import 'package:gt_listen/ui/music_playlist.dart';
+import 'package:gt_listen/ui/playlist_header.dart';
 import 'package:gt_listen/ui/tint_face.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -31,6 +34,27 @@ void main() {
     view.physicalSize = const Size(900, 2000);
     view.devicePixelRatio = 1.0;
     addTearDown(view.reset);
+  });
+
+  testWidgets('标题只在折叠进度变化时重建，反向滑动也能恢复', (tester) async {
+    final offset = ValueNotifier<double>(0);
+    addTearDown(offset.dispose);
+    final builds = <double>[];
+    await tester.pumpWidget(
+      DetailScrollBuilder(
+        offset: offset,
+        select: detailTopBarCollapseProgress,
+        builder: (context, progress, _) {
+          builds.add(progress);
+          return const SizedBox();
+        },
+      ),
+    );
+    for (final y in <double>[20, 150, 180, 220, 260, 400, 600, 220, 0, -40]) {
+      offset.value = y;
+      await tester.pump();
+    }
+    expect(builds, <double>[0, 0.5, 1, 0.5, 0]);
   });
 
   group('detailTopBarCollapseProgress', () {
@@ -106,10 +130,88 @@ void main() {
   });
 
   group('MusicPlaylistPage', () {
-    const playlist = MusicPlaylist(id: 25, name: '折叠歌单', trackCount: 2);
-    const songs = <MusicSong>[
-      MusicSong(id: 1, name: '甲', artist: '歌手', seconds: 200),
-      MusicSong(id: 2, name: '乙', artist: '歌手', seconds: 240),
+    testWidgets('高对比度下只绘制随封面取色的渐隐底衬', (tester) async {
+      const tint = Color(0xFFC65344);
+      final offset = ValueNotifier(110.0);
+      addTearDown(offset.dispose);
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(highContrast: true),
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: PlaylistSurface(
+              tint: tint,
+              scrollOffset: offset,
+              topBar: const SizedBox.shrink(),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.byType(BackdropFilter), findsNothing);
+      final box = tester.widget<DecoratedBox>(
+        find.descendant(
+          of: find.byType(IgnorePointer),
+          matching: find.byType(DecoratedBox),
+        ),
+      );
+      final mask = (box.decoration as BoxDecoration).gradient! as LinearGradient;
+      expect(mask.colors.first, const TintFace(tint).tone(0.36));
+      expect(mask.colors.last.a, 0);
+    });
+
+    testWidgets('顶栏实际模糊下方条纹，边缘平滑过渡到清晰正文', (tester) async {
+      tester.view.physicalSize = const Size(160, 160);
+      final offset = ValueNotifier(100.0);
+      addTearDown(offset.dispose);
+      final key = GlobalKey();
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: key,
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: PlaylistSurface(
+              tint: TintFace.fallback,
+              scrollOffset: offset,
+              topBar: const SizedBox.shrink(),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = 0; i < 16; i++)
+                    Expanded(
+                      child: ColoredBox(
+                        color: i.isEven ? Colors.white : Colors.black,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 只数 BackdropFilter 无法发现外层遮罩导致的采样失败。
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(key),
+      );
+      final pixels = await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        image.dispose();
+        return data!;
+      });
+      int red(int x, int y) => pixels!.getUint8((160 * y + x) * 4);
+      int contrast(int y) => (red(65, y) - red(75, y)).abs();
+      expect(contrast(30), lessThan(12));
+      expect(contrast(66), inInclusiveRange(90, 165));
+      expect(contrast(100), 255);
+    });
+
+    const playlist = MusicPlaylist(id: 25, name: '折叠歌单', trackCount: 20);
+    final songs = <MusicSong>[
+      for (var id = 1; id <= playlist.trackCount; id++)
+        MusicSong(id: id, name: '歌曲$id', artist: '歌手', seconds: 200),
     ];
 
     Widget host() => MaterialApp(
@@ -120,13 +222,13 @@ void main() {
           state: AppState(),
           onOpenBook: (_) async {},
           onClose: () {},
+          onDownloadAll: (_) {},
           fetcher: (_) async => songs,
         ),
       ),
     );
 
-    testWidgets('初始滚距 0：不挂载 topbar 标题，歌单名只有正文一份',
-        (tester) async {
+    testWidgets('初始滚距 0：不挂载 topbar 标题，歌单名只有正文一份', (tester) async {
       await tester.pumpWidget(host());
       await tester.pump();
       await tester.pump();
@@ -139,23 +241,45 @@ void main() {
       );
     });
 
-    testWidgets('向下滚过 300dp：topbar 标题挂载且显示歌单名', (tester) async {
+    testWidgets('封面避开两枚按钮，先虚化再交接标题，回顶恢复清晰', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.padding = const FakeViewPadding(top: 32);
       await tester.pumpWidget(host());
       await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+
+      final cover = tester.getRect(find.byType(PlaylistDetailCover));
+      final favorite = tester.getRect(
+        find.byKey(const ValueKey('playlist-favorite')),
+      );
+      expect(cover.top, greaterThan(favorite.bottom));
+      expect(cover.center.dx, closeTo(195, 0.01));
+      expect(cover.width, closeTo((390 - 48) * 0.68, 0.01));
+      final scroll = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+      final title = find.byKey(const ValueKey('playlist-topbar-title'));
+      final blur = find.byType(BackdropFilter);
+      final initialFilters = blur.evaluate().length;
+
+      scroll.jumpTo(100);
       await tester.pump();
+      expect(blur, findsNWidgets(initialFilters + 1));
+      expect(title, findsNothing);
 
-      await tester.drag(
-        find.byType(CustomScrollView),
-        const Offset(0, -320),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
+      scroll.jumpTo(260);
+      await tester.pump();
+      expect(title, findsNothing);
+      scroll.jumpTo(330);
+      await tester.pump();
+      expect(tester.widget<Text>(title).data, '折叠歌单');
+      expect(blur, findsNWidgets(initialFilters + 1));
 
-      expect(find.byKey(const ValueKey('playlist-topbar-title')), findsOneWidget);
-      final titleText = tester.widget<Text>(
-        find.byKey(const ValueKey('playlist-topbar-title')),
-      );
-      expect(titleText.data, '折叠歌单');
-      expect(find.text('折叠歌单'), findsWidgets);
+      scroll.jumpTo(0);
+      await tester.pump();
+      expect(title, findsNothing);
+      expect(blur, findsNWidgets(initialFilters));
+      expect(tester.getRect(find.byType(PlaylistDetailCover)), cover);
     });
   });
 

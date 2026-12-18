@@ -4,7 +4,6 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
@@ -97,8 +96,6 @@ Color _dockAccent(BuildContext context) => iosAccent(context);
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // 120Hz 高刷屏触控采样与 VSync 对齐：启用指针重采样，消除手指拖滑时的相邻帧步长抖动。
-  GestureBinding.instance.resamplingEnabled = true;
   // 媒体会话：通知栏 / 锁屏 / 蓝牙耳机按键 / 车机，以及小米超级岛识别「正在播放」
   // 的前提，全部来自这里的 MediaSession 前台服务。没有它，系统只看到一团
   // 无声的 AudioTrack，通知栏一片空白，任何岛都不会亮。
@@ -495,7 +492,7 @@ enum _Layer {
 /// 一条覆盖层历史记录。[id] 在同一会话内唯一，用来给 Overlay Slot 做 key、
 /// 让进出场动画和边缘返回精确作用于「那一次打开」而不是仅仅某个枚举层。
 class _LayerEntry {
-  const _LayerEntry(
+  _LayerEntry(
     this.layer, {
     required this.id,
     this.payload,
@@ -506,6 +503,9 @@ class _LayerEntry {
   final int id;
   final Object? payload;
   final String? entityKey;
+
+  // 跟随这一条历史的生命周期。详情页自行订阅数据，转场只改变外层位置。
+  Widget? page;
 }
 
 /// 可单测的多级覆盖层历史（Artist → Album → Artist → Album → NowPlaying…）。
@@ -755,27 +755,28 @@ class _ShellState extends State<Shell>
       _navHide.value = _inSubpage ? 1.0 : 0.0;
       return;
     }
-    // 搜索层与全站次级页共用一条时钟：底栏退场/回场必须完全同频同曲线，
-    // 确保 MiniPlayerCapsule 在 60dp Tab 栏与 50dp 搜索栏之间做 10dp
-    // 单调滑行，绝不先下坠再反弹。
-    final bool searchSync = _topLayer == _Layer.search ||
-        (_layerStack.isNotEmpty &&
-            _layerStack.any((e) => e.layer == _Layer.search && !_closingEntryIds.contains(e.id)));
-    final Duration syncDuration = searchSync
-        ? (_inSubpage ? kLayerEnterDuration : kLayerExitDuration)
+    final hide = _inSubpage;
+    // 同方向重复通知不重启动画。进场第一帧就返回时，即使值还是 0 也要取消进场。
+    if (_navHide.isAnimating) {
+      if ((_navHide.status == AnimationStatus.forward) == hide) return;
+      _navHide.stop();
+    }
+    if (_navHide.value == (hide ? 1.0 : 0.0)) return;
+
+    // 搜索退出时仍在栈中，底栏和搜索页使用相同的时长和曲线。
+    final searchSync = _layerStack.any((e) => e.layer == _Layer.search);
+    final duration = searchSync
+        ? (hide ? kLayerEnterDuration : kLayerExitDuration)
         : const Duration(milliseconds: 220);
-    final Curve enterCurve =
-        searchSync ? kLayerEnterCurve : Curves.easeOutCubic;
-    if (_inSubpage) {
-      if (_navHide.value < 1) {
-        _navHide.duration = syncDuration;
-        _navHide.reverseDuration = syncDuration;
-        _navHide.animateTo(1.0, curve: enterCurve);
-      }
-    } else if (_navHide.value > 0) {
-      _navHide.duration = syncDuration;
-      _navHide.reverseDuration = syncDuration;
-      _navHide.animateTo(0.0, curve: Curves.easeOutCubic);
+    _navHide.duration = duration;
+    _navHide.reverseDuration = duration;
+    if (hide) {
+      _navHide.animateTo(
+        1,
+        curve: searchSync ? kLayerEnterCurve : Curves.easeOutCubic,
+      );
+    } else {
+      _navHide.animateBack(0, curve: Curves.easeOutCubic);
     }
   }
 
@@ -900,17 +901,6 @@ class _ShellState extends State<Shell>
   /// 会在两页之间留一条阴影，提示「这是压上来的一层」）。
   static const double kLayerPushShadowBlur = 18;
 
-  /// 当前这一层的位移进度（0 = 完全在屏幕外、1 = 落位），按动画方向选曲线。
-  double _layerEnterProgress() {
-    final v = _layerEnter.value.clamp(0.0, 1.0);
-    if (_layerEnter.status == AnimationStatus.reverse) {
-      // 退场：v 从 1 走回 0。把 easeOutCubic 作用在「剩余位移」上再取反，
-      // 于是退场也是「起步快、贴边慢」，而不是进场的倒放。
-      return 1.0 - Curves.easeOutCubic.transform(1.0 - v);
-    }
-    return kLayerEnterCurve.transform(v);
-  }
-
   /// MiniPlayerCapsule 的统一 bottom（0↔58dp），所有场景共用一条时钟：
   /// 搜索层进出场 / 左边缘 1:1 跟手 / 在搜索之上推入或返回详情页。
   double _miniPlayerSearchBottom() {
@@ -926,7 +916,7 @@ class _ShellState extends State<Shell>
     if (_topLayer == _Layer.search &&
         _animEntryId == top?.id &&
         !Motion.reduced(context)) {
-      return 58.0 * _layerEnterProgress();
+      return 58.0 * _layerEnter.value;
     }
     // 从搜索页推入详情页（或返回搜索页）：栈顶正在进/退场，按它的进度插值。
     // topT 0→1 时 bottom 58→0；topT 1→0 时 bottom 0→58，全程零跳变。
@@ -937,7 +927,7 @@ class _ShellState extends State<Shell>
         !Motion.reduced(context)) {
       final int topIdx = _layerStack.length - 1;
       if (topIdx > 0 && _layerStack[topIdx - 1].layer == _Layer.search) {
-        return 58.0 * (1.0 - _layerEnterProgress());
+        return 58.0 * (1.0 - _layerEnter.value);
       }
     }
     return _searchLayerOnTop ? 58.0 : 0.0;
@@ -1071,11 +1061,7 @@ class _ShellState extends State<Shell>
     _layerEnter,
     _edgeSwipeProgress,
   ]);
-  late final Listenable _downloadBadgeEntries = Listenable.merge(<Listenable>[
-    _state.structuralChanges,
-    _dockMorph,
-    _navHide,
-  ]);
+
   late final Listenable _downloadBadgeTaskEntries = Listenable.merge(<Listenable>[
     _downloads,
     _state.structuralChanges,
@@ -2083,7 +2069,9 @@ class _ShellState extends State<Shell>
       // 与 _syncNavVisibility() 的 _navHide 在同一帧启动，共享完全一致的
       // Ticker 首个 vsync 起点（首帧建树完成后才打 _startTime），零错拍。
       _layerEnter.duration = kLayerEnterDuration;
-      _layerEnter.forward(from: 0).whenComplete(() {
+      // 控制器直接保存屏幕上的位移进度。中途返回时从当前画面反向，
+      // 避免对同一个时间点突然改用另一条曲线。
+      _layerEnter.animateTo(1, curve: kLayerEnterCurve).whenComplete(() {
         if (!mounted ||
             animGen != _layerAnimGen ||
             _animEntryId != animId ||
@@ -2094,7 +2082,8 @@ class _ShellState extends State<Shell>
         // 会一直指着这一层，根 Tab 那边「栈顶正在动」的视差条件永远成立，
         // 推入一次详情页之后它就长驻 -25% 左移 + 10% 压暗。
         if (_layerEnter.value < 0.999) return;
-        setState(() => _animEntryId = null);
+        // 末帧已经由 _layerEnter 通知各槽位，无需再重建整个 Shell。
+        _animEntryId = null;
       });
     }
     // 播放页每次都从头「长」一次：不然第二次进来是硬切，跟第一次的手感不同。
@@ -2260,7 +2249,7 @@ class _ShellState extends State<Shell>
   void _closeLayer(_Layer layer, {bool animate = true}) {
     final entry = _layerStack.lastWhere(
       (e) => e.layer == layer,
-      orElse: () => const _LayerEntry(_Layer.search, id: -1),
+      orElse: () => _LayerEntry(_Layer.search, id: -1),
     );
     if (entry.id < 0) return;
     _closeEntry(entry, animate: animate);
@@ -2320,18 +2309,19 @@ class _ShellState extends State<Shell>
       // 写在 setState 外面的话主 build 不重跑、AnimatedBuilder 也不会立刻醒（P0-3）。
       setState(() {
         _closingEntryIds.add(entry.id);
-      _syncNavVisibility();
+        _syncNavVisibility();
         _animEntryId = entry.id;
       });
-      // 320ms 是「满行程」的时长：animateBack 会按剩余行程等比缩短，
-      // 所以中途反向时速度曲线是连续的，不会先顿一下再重新加速。
+      // 控制器存的是实际位移，返回从当前值开始，按剩余行程缩短时长。
       _layerEnter.duration = kLayerExitDuration;
-      _layerEnter.animateBack(0).whenCompleteOrCancel(() {
-        if (!mounted || animGen != _layerAnimGen) return;
-        if (_closingEntryIds.contains(entry.id) || _topEntry?.id == entry.id) {
-          _dropEntry(entry);
-        }
-      });
+      _layerEnter
+          .animateBack(0, curve: Curves.easeOutCubic)
+          .whenCompleteOrCancel(() {
+            if (!mounted || animGen != _layerAnimGen) return;
+            if (_closingEntryIds.contains(entry.id) || _topEntry?.id == entry.id) {
+              _dropEntry(entry);
+            }
+          });
       return;
     }
     _dropEntry(entry);
@@ -3358,27 +3348,17 @@ class _ShellState extends State<Shell>
                     decoration: tabDeco,
                   ),
                 ),
-                // 主视图切换 (发现 / 书库 / 设置)
-                // 被盖住时不接输入、动画停表，但**照常绘制**。这里踩过两次坑：
-                //   ① 最初用 Offstage：开关走 markNeedsLayoutForSizedByParentChange
-                //      （SDK proxy_box.dart 的 RenderOffstage），一翻就整棵首页重新
-                //      布局、图层缓存全丢。
-                //   ② 改成 Opacity(0)：RenderOpacity 在 alpha=0 时直接跳过子树绘制，
-                //      看着省事，可「不绘制」等于**什么缓存都没留下**——重新显示的
-                //      那一帧要把 20 张封面 + 渐变整屏重画一遍。实测收起落地帧
-                //      （t≈709ms）稳定 55–62ms 的 raster 尖峰就是它，与底栏重挂
-                //      无关（底栏改常驻后尖峰原样还在）。
-                // 现在：不隐藏，只停 ticker + 断输入。子树始终在同一位置合成，
-                // Flutter 的 raster cache 会把它当静态图层缓存成纹理，落地那帧只是
-                // 贴回纹理（实测落地帧降到 5ms 内）。
-                // 自己再套一层 RepaintBoundary：外面那块边界现在也含详情层，
-                // 详情页滚动时不该把这一整棵（20 张封面 + 反射渐变）拖着重录。
+                // 常规子页完全盖住 Tab 后才停绘，边缘返回和进退场仍展示下层。
+                // 播放页下方保留上一页的合成层，避免收起时集中重画整屏封面。
+                // 页面自身的重绘边界放在位移和缩放内侧，切换期间保持挂载。
                 Positioned.fill(
                   child: RepaintBoundary(
                     child: IgnorePointer(
                       ignoring: hideUnder,
                       child: AnimatedBuilder(
-                        animation: _tabUnderlayEntries,
+                        animation: _layerStack.length == 1
+                            ? _tabUnderlayEntries
+                            : const AlwaysStoppedAnimation<double>(1),
                         builder: (context, child) {
                           final hasPlayer =
                               _has(_Layer.nowPlaying) && !reducedMotion;
@@ -3402,14 +3382,12 @@ class _ShellState extends State<Shell>
                           // 非播放层从右侧全宽推入时，最底下的 Tab 页也跟着向左让出
                           // 25%（问题 #17）。这一层平时被详情页完全盖住，只有在推入/
                           // 退场的那几帧露出来。
-                          final layerP =
-                              tabIsUnderlay &&
-                                  _layerEnter.value < 0.999 &&
-                                   _topLayer != _Layer.nowPlaying &&
-                                   _animEntryId == _topEntry?.id &&
-                                   !reducedMotion
-                               ? _layerEnterProgress()
-                               : 0.0;
+                          final movingLayer = tabIsUnderlay &&
+                              _topLayer != _Layer.nowPlaying &&
+                              _animEntryId == _topEntry?.id &&
+                              _layerEnter.value < 1 &&
+                              !reducedMotion;
+                          final layerP = movingLayer ? _layerEnter.value : 0.0;
                           final double scale;
                           final double dim;
                           double edgeShift = 0;
@@ -3436,32 +3414,40 @@ class _ShellState extends State<Shell>
                               Curves.easeOutCubic.transform(
                                 p.clamp(0.0, 1.0),
                               );
-                          return Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Transform.scale(
-                                scale: scale,
-                                alignment: Alignment.center,
-                                child: Transform.translate(
-                                  offset: Offset(edgeShift, 0),
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.vertical(
-                                      top: Radius.circular(underRadius),
+
+                          return Offstage(
+                            offstage: _layerStack.length > 1 ||
+                                (_topLayer != _Layer.nowPlaying &&
+                                    hideUnder &&
+                                    !movingLayer &&
+                                    !edgeUnder),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Transform.scale(
+                                  scale: scale,
+                                  alignment: Alignment.center,
+                                  child: Transform.translate(
+                                    offset: Offset(edgeShift, 0),
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.vertical(
+                                        top: Radius.circular(underRadius),
+                                      ),
+                                      clipBehavior: underRadius > 0.5
+                                          ? Clip.antiAlias
+                                          : Clip.none,
+                                      child: child!,
                                     ),
-                                    clipBehavior: underRadius > 0.5
-                                        ? Clip.antiAlias
-                                        : Clip.none,
-                                    child: child!,
                                   ),
                                 ),
-                              ),
-                              if (dim > 0.001)
-                                IgnorePointer(
-                                  child: ColoredBox(
-                                    color: Colors.black.withValues(alpha: dim),
+                                if (dim > 0.001)
+                                  IgnorePointer(
+                                    child: ColoredBox(
+                                      color: Colors.black.withValues(alpha: dim),
+                                    ),
                                   ),
-                                ),
-                            ],
+                              ],
+                            ),
                           );
                         },
                         child: TickerMode(
@@ -3472,15 +3458,8 @@ class _ShellState extends State<Shell>
                           // 切掉，留下一条空带（就是那条“分割线”）。
                           child: NotificationListener<ScrollNotification>(
                             onNotification: _onPageScroll,
-                            child: _TabTree(
-                              // 四个 Tab 都只听结构性变更（切歌 / 改设置 / 列表
-                              // 变化）。书库那一格过去为了「实时已听时长」绑在原始
-                              // `_state` 上，等于播放时每 200ms 把整页重建一遍 ——
-                              // Issue #2 的卡顿主因之一；行内进度已由各行的
-                              // ValueListenableBuilder 自己订阅。
-                              listenable: _state.structuralChanges,
-                              active: !isCovered,
-                              builder: () => _buildCurrentView(),
+                            child: RepaintBoundary(
+                              child: _buildCurrentView(),
                             ),
                           ),
                         ),
@@ -3635,43 +3614,40 @@ class _ShellState extends State<Shell>
         // MeasureSize 里为什么不回填折叠态），拿它定位会让胶囊在收折后悬空
         // 一大截。合并 `_dockMorph` 一起听，形变中途也能逐帧跟上。
         ListenableBuilder(
-          listenable: _downloadBadgeEntries,
-          builder: (context, _) => Positioned(
-            left: 0,
-            right: 0,
-            bottom:
-                (_liveBottomClusterPx > 0
-                    ? _liveBottomClusterPx
-                    : _state.bottomClusterHeight) +
-                8,
-            child: IgnorePointer(
-              ignoring: !showBottomBars,
-                child: ListenableBuilder(
-                  listenable: _downloadBadgeTaskEntries,
-                builder: (context, _) {
-                  final running = <DownloadTask>[
-                    for (final DownloadTask t in _downloads.tasks)
-                      if (t.running) t,
-                  ];
-                  if (!showBottomBars || running.isEmpty) {
-                    return const SizedBox.shrink();
-                  }
-                  return Center(
-                    child: DownloadBadge(
-                      task: running.first,
-                      more: running.length - 1,
-                      dark: isDark,
-                      onTap: () => showDownloadTasksSheet(
-                        context,
-                        downloads: _downloads,
-                        dark: isDark,
-                      ),
-                    ),
-                  );
-                },
+          listenable: _downloadBadgeTaskEntries,
+          builder: (context, _) {
+            if (!showBottomBars) return const SizedBox.shrink();
+            final running = _downloads.tasks
+                .where((task) => task.running)
+                .toList(growable: false);
+            if (running.isEmpty) return const SizedBox.shrink();
+            // 只有下载进行中才跟随底栏移动，动画帧不再反复遍历任务。
+            return ListenableBuilder(
+              listenable: _dockMorphNavEntries,
+              child: Center(
+                child: DownloadBadge(
+                  task: running.first,
+                  more: running.length - 1,
+                  dark: isDark,
+                  onTap: () => showDownloadTasksSheet(
+                    context,
+                    downloads: _downloads,
+                    dark: isDark,
+                  ),
+                ),
               ),
-            ),
-          ),
+              builder: (context, child) => Positioned(
+                left: 0,
+                right: 0,
+                bottom:
+                    (_liveBottomClusterPx > 0
+                        ? _liveBottomClusterPx
+                        : _state.bottomClusterHeight) +
+                    8,
+                child: child!,
+              ),
+            );
+          },
         ),
 
         // 播放页只在「它压着栈顶」时渲染在底栏**之上**（问题 #7 / P0-1）：
@@ -3741,10 +3717,7 @@ class _ShellState extends State<Shell>
               ? Brightness.light
               : Brightness.dark,
         ),
-        // 底栏玻璃的背景采样器：每帧把 _pageBgKey 那块边界抓成一张纹理，
-        // 供 navGlassShell 做真折射（详见 core/skia_glass.dart）。
-        // 只在 skiaGlassNeedsSampling 为真时才挂 —— 默认走库组件，
-        // 这时抓了也没人用，白烧每帧一次 toImageSync。
+        // 在需要自采样的渲染后端，订阅背景的玻璃面共享同一张纹理。
         child: skiaGlassNeedsSampling
             ? SkiaGlassSampler(
                 backgroundKey: _pageBgKey,
@@ -4054,11 +4027,17 @@ class _ShellState extends State<Shell>
   /// 播放页单独一路：它自己管滚动（歌词、曲目表），也不该驱动底栏收折
   /// （[_onPageScroll] 在播放页在场时本来就直接返回）。
   Widget _layerSlot(BuildContext context, _LayerEntry entry, {Key? key}) {
+    // 播放页依赖实时手势和窗口，全书页由宿主传入当前播放状态。
+    // 其他页面的构造参数在入栈时确定，复用 Widget 并保留它自己的订阅。
+    final page = switch (entry.layer) {
+      _Layer.nowPlaying || _Layer.allBooks => _overlayChild(context, entry),
+      _ => entry.page ??= _overlayChild(context, entry),
+    };
     final Widget child = entry.layer == _Layer.nowPlaying
-        ? _overlayChild(context, entry)
+        ? page
         : NotificationListener<ScrollNotification>(
             onNotification: _onPageScroll,
-            child: _overlayChild(context, entry),
+            child: page,
           );
     return _overlaySlot(entry, child, key: key);
   }
@@ -4098,13 +4077,7 @@ class _ShellState extends State<Shell>
     // 其它层保持 1.0 不动，避免多层同时变形。
     // 包装层保持不变，切换动画目标时不能销毁被覆盖页面的 State。
     //
-    // `animate` 必须在 builder **里面**算（P0-3）：它读的 [_animEntryId] 是
-    // 点「返回」那一刻才写的，主 build 不会为它重跑（否则每帧都要重建整棵
-    // 覆盖层）。写在 build 顶部就会一直拿着旧值 —— 退场动画照跑，但这一层
-    // 的位移始终是 0，看起来就是「点了返回，页面定住不动」。
-    // 页面位图精确缓存：RepaintBoundary 放在 Transform.translate 的**内侧**，
-    // 推入 / 退场每帧只平移已栅格化的 GPU 纹理，整页 0 重绘（放外侧则每帧
-    // 缓存失效，几百行列表都会被重新栅格化）。
+    // 位移进度由动画局部更新，重绘边界放在位移内侧，复用页面绘制结果。
     final cachedSwipeChild = RepaintBoundary(child: swipeChild);
     // static const：18dp 左缘线性渐变阴影条，与 IosSubpageStack /
     // IosEdgeSwipeBack 同一观感；零全屏高斯模糊，零每帧对象重建。
@@ -4116,38 +4089,35 @@ class _ShellState extends State<Shell>
       ),
     );
     final content = AnimatedBuilder(
-      animation: _layerEnter,
+      animation: isTopNow && layer != _Layer.nowPlaying
+          ? _layerEnter
+          : const AlwaysStoppedAnimation<double>(1),
       child: cachedSwipeChild,
       builder: (context, inner) {
         final animate = entry.id == _animEntryId && !reducedMotion;
-        final t = animate ? _layerEnterProgress() : 1.0;
-        // 全站统一的 Cupertino 右推入：整页从右侧全宽滑入，左缘带 18dp
-        // 柔和渐变阴影；退场反向滑出。搜索页与其余次级页完全一致。
-        final dx = (1 - t) * screenWidth;
-        final showShadow = animate && t < 0.999;
-        final Widget translated = Transform.translate(
-          offset: Offset(dx, 0),
-          child: inner!,
-        );
-        // 包装链恒定：阴影条一直以 Positioned 留在 Stack 中，收起/落定时
-        // 只把 opacity 归零，避免 RepaintBoundary 被卸载重建、纹理缓存丢失。
-        return Stack(
-          fit: StackFit.passthrough,
-          children: <Widget>[
-            translated,
-            Positioned(
-              left: dx - kLayerPushShadowBlur,
-              top: 0,
-              bottom: 0,
-              width: kLayerPushShadowBlur,
-              child: IgnorePointer(
-                child: Opacity(
-                  opacity: showShadow ? (1 - t).clamp(0.0, 1.0) : 0.0,
-                  child: const DecoratedBox(decoration: shadowBoxDecoration),
+        final t = animate ? _layerEnter.value : 1.0;
+        // 阴影和页面共享平移，避免每帧修改 Positioned.left 触发 Stack 布局。
+        return Transform.translate(
+          offset: Offset((1 - t) * screenWidth, 0),
+          child: Stack(
+            fit: StackFit.expand,
+            clipBehavior: Clip.none,
+            children: [
+              inner!,
+              Positioned(
+                left: -kLayerPushShadowBlur,
+                top: 0,
+                bottom: 0,
+                width: kLayerPushShadowBlur,
+                child: IgnorePointer(
+                  child: Opacity(
+                    opacity: 1 - t,
+                    child: const DecoratedBox(decoration: shadowBoxDecoration),
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         );
       },
     );
@@ -4165,13 +4135,14 @@ class _ShellState extends State<Shell>
     return Positioned.fill(
       key: key ?? ValueKey<int>(entry.id),
       child: AnimatedBuilder(
-        animation: _layerParallaxEntries,
-        // 内侧页面位图已被 RepaintBoundary 精确缓存；外层不再包一层
-        // RepaintBoundary —— 视差平移只移动 GPU 纹理，底层 0 重绘。
+        // 只有栈顶的直接下层需要跟随视差；深层页保留状态但不监听每帧进度。
+        animation: idx == topIdx - 1
+            ? _layerParallaxEntries
+            : const AlwaysStoppedAnimation<double>(1),
         child: content,
         builder: (context, inner) {
           final bool animatingTop =
-              (_animEntryId == _topEntry?.id && _layerEnter.value < 0.999) ||
+              (_animEntryId == _topEntry?.id && _layerEnter.value < 1) ||
               (_topLayer == _Layer.nowPlaying &&
                   (_playEnter.isAnimating ||
                       _draggingPlay ||
@@ -4200,8 +4171,8 @@ class _ShellState extends State<Shell>
               _topLayer != _Layer.nowPlaying &&
               _animEntryId == _topEntry?.id &&
               !reducedMotion) {
-            final double topT = _layerEnterProgress();
-            if (topT < 0.999) {
+            final double topT = _layerEnter.value;
+            if (topT < 1) {
               underShift = -screenWidth * 0.25 * topT;
               underDim = 0.10 * topT;
             }
@@ -4226,9 +4197,8 @@ class _ShellState extends State<Shell>
             ],
           );
           return Offstage(
-            offstage: !show && idx < topIdx - 1,
-            // 被压住的层不能再握着焦点：搜索框是 autofocus 的，Offstage 只是
-            // 不画、不会松开焦点，键盘会跟着弹到上层页面（艺术家页实测）。
+            offstage: !show &&
+                !(_topLayer == _Layer.nowPlaying && idx == topIdx - 1),
             child: ExcludeFocus(
               excluding: !show || isClosing,
               child: TickerMode(
@@ -4313,8 +4283,8 @@ class _ShellState extends State<Shell>
         builder: (context, child) {
           final h = _navHide.value.clamp(0.0, 1.0);
           if (h >= 0.999) return const SizedBox.shrink();
-          if (h <= 0.001) return Padding(padding: padding, child: child);
           return ClipRect(
+            clipBehavior: h <= 0.001 ? Clip.none : Clip.hardEdge,
             child: Align(
               alignment: Alignment.topCenter,
               heightFactor: (1.0 - h).clamp(0.0, 1.0),
@@ -4466,7 +4436,15 @@ class _ShellState extends State<Shell>
         children: <Widget>[
           for (var i = 0; i < 4; i++)
             if (_visitedTabs.contains(i))
-              TickerMode(enabled: i == _tabIndex, child: _buildTabView(i))
+              TickerMode(
+                enabled: i == _tabIndex,
+                child: _TabTree(
+                  listenable: _state.structuralChanges,
+                  active: i == _tabIndex && _layerStack.isEmpty,
+                  inputs: (_pal, widget.rules, _effectiveThemeController),
+                  builder: () => _buildTabView(i),
+                ),
+              )
             else
               const SizedBox.shrink(),
         ],
@@ -4576,11 +4554,13 @@ class _ShellState extends State<Shell>
 class _TabTree extends StatefulWidget {
   final Listenable listenable;
   final bool active;
+  final Object inputs;
   final Widget Function() builder;
 
   const _TabTree({
     required this.listenable,
     required this.active,
+    required this.inputs,
     required this.builder,
   });
 
@@ -4589,7 +4569,8 @@ class _TabTree extends StatefulWidget {
 }
 
 class _TabTreeState extends State<_TabTree> {
-  bool _needsRebuildWhenActive = false;
+  Widget? _page;
+  bool _dirty = true;
 
   @override
   void initState() {
@@ -4603,22 +4584,15 @@ class _TabTreeState extends State<_TabTree> {
     if (oldWidget.listenable != widget.listenable) {
       oldWidget.listenable.removeListener(_onStateChange);
       widget.listenable.addListener(_onStateChange);
+      _dirty = true;
     }
-    if (!oldWidget.active && widget.active) {
-      if (_needsRebuildWhenActive) {
-        _needsRebuildWhenActive = false;
-        setState(() {});
-      }
-    }
+    if (oldWidget.inputs != widget.inputs) _dirty = true;
   }
 
   void _onStateChange() {
-    if (!mounted) return;
-    if (widget.active) {
-      setState(() {});
-    } else {
-      _needsRebuildWhenActive = true;
-    }
+    if (!mounted || _dirty) return;
+    _dirty = true;
+    if (widget.active) setState(() {});
   }
 
   @override
@@ -4629,7 +4603,11 @@ class _TabTreeState extends State<_TabTree> {
 
   @override
   Widget build(BuildContext context) {
-    return widget.builder();
+    if (_page == null || (_dirty && widget.active)) {
+      _page = widget.builder();
+      _dirty = false;
+    }
+    return _page!;
   }
 }
 
@@ -4823,7 +4801,7 @@ class _MeiloDock extends StatelessWidget {
     ),
   ];
 
-  MeiloDock _buildDock(BuildContext context, double hideProgress) => MeiloDock(
+  MeiloDock _buildDock(BuildContext context, {required bool fading}) => MeiloDock(
     index: index,
     dark: dark,
     accent: palette?.accent,
@@ -4835,19 +4813,22 @@ class _MeiloDock extends StatelessWidget {
     showLabels: showLabels,
     onSelected: onSelected,
     onSearch: onSearch,
-    hideProgress: hideProgress,
+    fading: fading,
   );
 
   @override
   Widget build(BuildContext context) {
     final ValueListenable<double>? hideProgress = hide;
-    if (hideProgress == null) return _buildDock(context, 0);
-    // hide 过渡中逐帧把当前进度交给 MeiloDock：中途降为 standard 轻量档，
-    // 避免分数 Opacity 的 saveLayer 里再抓一遍全屏 premium 背景。
+    final resting = _buildDock(context, fading: false);
+    if (hideProgress == null) return resting;
+    // 位移与透明度由外层驱动，底栏只在玻璃材质切换时更新。
+    final fading = _buildDock(context, fading: true);
     return AnimatedBuilder(
       animation: hideProgress,
-      builder: (context, _) =>
-          _buildDock(context, hideProgress.value.clamp(0.0, 1.0)),
+      builder: (context, _) {
+        final h = hideProgress.value;
+        return h > 0.001 && h < 0.999 ? fading : resting;
+      },
     );
   }
 }

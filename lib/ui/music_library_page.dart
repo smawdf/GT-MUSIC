@@ -943,6 +943,36 @@ class _MusicListPageState extends State<MusicListPage>
     }
   }
 
+  Widget _albumGrid(BuildContext context, List<_ListRow> rows, bool dark) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final labelHeight = 6 + scaler.scale(18) + scaler.scale(16);
+    // SliverLayoutBuilder 也会收到每次滚动的新约束。仅宽度改变时需要
+    // 更新网格尺寸，数据、主题或字号变化时外层 build 会创建新的闭包。
+    double? lastWidth;
+    SliverGrid? grid;
+    return SliverLayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.crossAxisExtent;
+        if (width == lastWidth) return grid!;
+        lastWidth = width;
+        final cellWidth = ((width - 12) / 2).clamp(1.0, double.infinity);
+        return grid = SliverGrid(
+          key: const ValueKey<String>('albums-grid-view'),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            crossAxisSpacing: 12,
+            mainAxisSpacing: 18,
+            mainAxisExtent: cellWidth + labelHeight,
+          ),
+          delegate: SliverChildBuilderDelegate(
+            (context, i) => _albumGridCell(rows[i], dark, cellWidth),
+            childCount: rows.length,
+          ),
+        );
+      },
+    );
+  }
+
   /// Apple Music 专辑 2 列网格单元：1:1 封面 + 下方专辑名 / 艺人双行左对齐。
   Widget _albumGridCell(_ListRow row, bool dark, double cellWidth) {
     return Builder(
@@ -1699,38 +1729,7 @@ class _MusicListPageState extends State<MusicListPage>
                             IosKit.rowInset + (showIndex ? 22 : 0),
                             0,
                           ),
-                          sliver: SliverLayoutBuilder(
-                            builder: (context, constraints) {
-                              // 格子高度随系统字号走：封面 1:1 + 两行文字。
-                              // 固定 0.78 在大字号下会把第二行裁掉。
-                              final scaler = MediaQuery.textScalerOf(context);
-                              final cellWidth =
-                                  ((constraints.crossAxisExtent - 12) / 2)
-                                      .clamp(1.0, double.infinity);
-                              final cellHeight =
-                                  cellWidth +
-                                  6 +
-                                  scaler.scale(18) +
-                                  scaler.scale(16);
-                              return SliverGrid(
-                                key: const ValueKey<String>('albums-grid-view'),
-                                gridDelegate:
-                                    SliverGridDelegateWithFixedCrossAxisCount(
-                                      crossAxisCount: 2,
-                                      crossAxisSpacing: 12,
-                                      mainAxisSpacing: 18,
-                                      childAspectRatio: cellWidth / cellHeight,
-                                    ),
-                                delegate: SliverChildBuilderDelegate((
-                                  context,
-                                  i,
-                                ) {
-                                  final row = rows[i];
-                                  return _albumGridCell(row, dark, cellWidth);
-                                }, childCount: rows.length),
-                              );
-                            },
-                          ),
+                          sliver: _albumGrid(context, rows, dark),
                         ),
                       )
                     else

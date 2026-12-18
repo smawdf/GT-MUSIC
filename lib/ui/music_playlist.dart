@@ -30,6 +30,7 @@ import 'common.dart';
 import 'ios/kit.dart';
 import 'song_share_sheet.dart';
 import 'playlist_filter_bar.dart';
+import 'playlist_header.dart';
 import 'tint_face.dart';
 import 'toast.dart';
 
@@ -63,16 +64,11 @@ String playlistArtworkUrl(String url) {
   return url;
 }
 
-/// 序号列宽 28dp：与行内序号单行数字的自然宽度取齐，也让整列数字右缘对齐。
-
 /// 歌单 / 榜单详情。
 ///
 /// 音乐模式的两类卡片（推荐歌单、榜单）点进来都是这一页 —— 榜单本来就是网易云
 /// 自己的歌单，详情接口同一条（`/api/playlist/detail?id=`，实测一次给 200 首）。
 ///
-/// 版式照 MeiloX 歌单详情（iOS 17 Apple Music 的 playlist detail）：顶栏 62dp
-/// 只有一枚返回箭头，下面左图右文（封面 148 / 圆角 radiusCover），紧接一枚强调色
-/// 的「播放全部」胶囊，再往下是 `IosListRow` 的行（序号 / 标题+歌手 / 时长）。
 /// 行的点击与搜索页同一条链路：先 [AppState.adoptRemote] 把歌塞进内存库，再交给
 /// 主壳的 onOpenBook 开播 —— 不另造播放入口。
 class MusicPlaylistPage extends StatefulWidget {
@@ -152,8 +148,6 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
   String _visibleCacheQuery = '';
   PlaylistSortMode _visibleCacheMode = PlaylistSortMode.defaultOrder;
 
-  TintFace get _face => TintFace(_tint);
-
   /// 进场：封面从 1.06 推近到 1.0、名字从下往上落位。一次性。
   late final AnimationController _enter = AnimationController(
     vsync: this,
@@ -181,14 +175,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
   }
 
   void _onScroll() {
-    // 顶栏只需 -120..340 这段偏移；越过完全折叠范围后钳位，滚过大量曲目时
-    // 不再每像素通知顶栏重建。非边界处变化 < 0.5dp 不写，滤掉亚像素抖动。
-    final raw = _scroll.offset;
-    final v = raw.clamp(-120.0, 340.0);
-    final next = v == raw || v == -120.0 || v == 340.0
-        ? v
-        : ((v - _scrollOffset.value).abs() < 0.5 ? _scrollOffset.value : v);
-    if (next != _scrollOffset.value) _scrollOffset.value = next;
+    updatePlaylistScrollOffset(_scroll.offset, _scrollOffset);
   }
 
   @override
@@ -435,8 +422,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
     final shown = _visibleFor(songs);
     final size = MediaQuery.sizeOf(context);
     final topInset = MediaQuery.paddingOf(context).top;
-    // 歌单封面比专辑封面矮一档：名字可能两三行，得给下面留位置。
-    final cardSide = math.min(size.width * 0.62, 260.0);
+    final cardSide = PlaylistDetailCover.sideFor(size.width);
     final theme = Theme.of(context).copyWith(brightness: Brightness.dark);
     const overlayStyle = SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
@@ -454,183 +440,157 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
           // 作为 child 原样复用，TweenAnimationBuilder 的时长/曲线契约不变。
           child: ValueListenableBuilder<Color?>(
             valueListenable: _tintNotifier,
-            builder: (context, tint, child) => TweenAnimationBuilder<Color?>(
-              tween: ColorTween(end: tint ?? _tint),
-              duration: Motion.of(context, const Duration(milliseconds: 420)),
-              curve: Curves.easeOutCubic,
-              builder: (context, animatedTint, inner) => DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: TintFace(animatedTint ?? _tint).page,
-                    stops: const [0.0, 0.55, 1.0],
-                  ),
-                ),
-                child: inner,
-              ),
-              child: child,
+            builder: (context, tint, child) => PlaylistSurface(
+              tint: tint ?? _tint,
+              scrollOffset: _scrollOffset,
+              topBar: _topBar(topInset, cardSide),
+              child: child!,
             ),
-            child: Stack(
-            children: [
-              Positioned.fill(
-                child: songs == null
-                    ? _error != null
-                          ? Padding(
-                              padding: EdgeInsets.only(top: topInset),
-                              child: _placeholder(true, _error),
-                            )
-                          : DetailLoadingSkeleton(
-                              coverUrl: playlistArtworkUrl(
-                                widget.playlist.cover,
-                              ),
-                              title: widget.playlist.name,
-                              subtitle: widget.playlist.trackCount > 0
-                                  ? '${widget.playlist.source.label} · ${widget.playlist.trackCount} 首'
-                                  : widget.playlist.source.label,
-                              coverSize: cardSide,
-                              topInset: topInset,
-                              headerTitleSize: 26,
-                              headerTitleLineHeight: 32,
-                              headerHorizontal: 28,
-                            )
-                    : RepaintBoundary(
-                        child: CustomScrollView(
-                        controller: _scroll,
-                        physics: const BouncingScrollPhysics(
-                          parent: AlwaysScrollableScrollPhysics(),
-                        ),
-                        // 预缓存视口外 640dp，惯性滚动更平滑。
-                        scrollCacheExtent: const ScrollCacheExtent.pixels(640),
-                        slivers: [
-                          SliverPadding(
-                            padding: EdgeInsets.only(top: topInset + 14),
-                            sliver: SliverList.list(
-                              children: [
-                                _cover(widget.playlist, cardSide),
-                                const SizedBox(height: 22),
-                                _identity(widget.playlist),
-                                const SizedBox(height: 20),
-                                _actions(),
-                                const SizedBox(height: 22),
-                                IosSectionHeader('曲目 ${songs.length}'),
-                                if (songs.isEmpty)
+            child: songs == null
+                ? _error != null
+                      ? Padding(
+                          padding: EdgeInsets.only(top: topInset),
+                          child: _placeholder(true, _error),
+                        )
+                      : DetailLoadingSkeleton(
+                          isPlaylist: true,
+                          coverUrl: playlistArtworkUrl(widget.playlist.cover),
+                          title: widget.playlist.name,
+                          subtitle: widget.playlist.trackCount > 0
+                              ? '${widget.playlist.source.label} · ${widget.playlist.trackCount} 首'
+                              : widget.playlist.source.label,
+                          coverSize: cardSide,
+                          topInset: topInset,
+                          headerTitleSize: 26,
+                          headerTitleLineHeight: 32,
+                          headerHorizontal: 28,
+                        )
+                : RepaintBoundary(
+                    child: CustomScrollView(
+                      controller: _scroll,
+                      physics: const BouncingScrollPhysics(
+                        parent: AlwaysScrollableScrollPhysics(),
+                      ),
+                      // 预缓存视口外 640dp，惯性滚动更平滑。
+                      scrollCacheExtent: const ScrollCacheExtent.pixels(640),
+                      slivers: [
+                        SliverPadding(
+                          padding: EdgeInsets.only(
+                            top: topInset + PlaylistDetailCover.top,
+                          ),
+                          sliver: SliverList.list(
+                            children: [
+                              _cover(widget.playlist, cardSide),
+                              const SizedBox(height: 22),
+                              _identity(widget.playlist),
+                              const SizedBox(height: 20),
+                              _actions(),
+                              const SizedBox(height: 22),
+                              IosSectionHeader('曲目 ${songs.length}'),
+                              if (songs.isEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: MeiloSkin.pagePad,
+                                  ),
+                                  child: IosFooterText(_error ?? '这个歌单没有取到曲目'),
+                                ),
+                              if (songs.isNotEmpty) ...[
+                                PlaylistFilterBar(
+                                  searchKey: const ValueKey(
+                                    'playlist-search-input',
+                                  ),
+                                  sortKey: const ValueKey('playlist-sort-btn'),
+                                  query: _query,
+                                  mode: _sortMode,
+                                  onQueryChanged: (v) =>
+                                      setState(() => _query = v),
+                                  onModeChanged: (m) =>
+                                      setState(() => _sortMode = m),
+                                ),
+                                const SizedBox(height: 12),
+                                if (shown.isEmpty)
                                   Padding(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: MeiloSkin.pagePad,
                                     ),
-                                    child: IosFooterText(
-                                      _error ?? '这个歌单没有取到曲目',
-                                    ),
-                                  ),
-                                if (songs.isNotEmpty) ...[
-                                  PlaylistFilterBar(
-                                    searchKey: const ValueKey(
-                                      'playlist-search-input',
-                                    ),
-                                    sortKey: const ValueKey(
-                                      'playlist-sort-btn',
-                                    ),
-                                    query: _query,
-                                    mode: _sortMode,
-                                    onQueryChanged: (v) =>
-                                        setState(() => _query = v),
-                                    onModeChanged: (m) =>
-                                        setState(() => _sortMode = m),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  if (shown.isEmpty)
-                                    Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: MeiloSkin.pagePad,
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          IosFooterText('歌单内没有匹配的歌曲'),
-                                          const SizedBox(height: 8),
-                                          Pressable(
-                                            onTap: () => setState(() {
-                                              _query = '';
-                                              _sortMode =
-                                                  PlaylistSortMode.defaultOrder;
-                                            }),
-                                            builder: (context, pressed) => Text(
-                                              '清空筛选',
-                                              style:
-                                                  MeiloType.footnote(
-                                                    iosTracking(context),
-                                                  ).copyWith(
-                                                    color: Colors.white
-                                                        .withValues(
-                                                          alpha: pressed
-                                                              ? 1
-                                                              : 0.72,
-                                                        ),
-                                                    fontWeight: FontWeight.w600,
-                                                  ),
-                                            ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        IosFooterText('歌单内没有匹配的歌曲'),
+                                        const SizedBox(height: 8),
+                                        Pressable(
+                                          onTap: () => setState(() {
+                                            _query = '';
+                                            _sortMode =
+                                                PlaylistSortMode.defaultOrder;
+                                          }),
+                                          builder: (context, pressed) => Text(
+                                            '清空筛选',
+                                            style:
+                                                MeiloType.footnote(
+                                                  iosTracking(context),
+                                                ).copyWith(
+                                                  color: Colors.white
+                                                      .withValues(
+                                                        alpha: pressed
+                                                            ? 1
+                                                            : 0.72,
+                                                      ),
+                                                  fontWeight: FontWeight.w600,
+                                                ),
                                           ),
-                                        ],
-                                      ),
+                                        ),
+                                      ],
                                     ),
-                                ],
+                                  ),
                               ],
-                            ),
+                            ],
                           ),
-                          if (shown.isNotEmpty) ...[
-                            // 曲目仍坐在透明色面上，只创建视口附近的行。
-                            IosGroupedSliver(
-                              dark: true,
-                              color: Colors.transparent,
-                              dividerColor: Colors.white.withValues(
-                                alpha: 0.10,
-                              ),
-                              itemCount: shown.length,
-                              itemBuilder: (context, index) =>
-                                  _row(shown[index], index),
-                            ),
-                            if (_hasMore) SliverToBoxAdapter(child: _moreRow()),
-                          ],
-                          // 底栏高度运行时实测：订阅后换曲 / 迷你条出现时
-                          // 留白立刻跟上。
-                          ListenableBuilder(
-                            listenable: widget.state.structuralChanges,
-                            builder: (context, _) => SliverToBoxAdapter(
-                              key: const ValueKey<String>(
-                                'playlist-bottom-spacer',
-                              ),
-                              child: SizedBox(
-                                // 常驻底栏（问题 #7）：最后一行停在迷你条 + Dock 上方。
-                                height:
-                                    calculateBottomInset(
-                                      context,
-                                      hasActiveTrack:
-                                          widget.state.hasActiveTrack,
-                                      measured:
-                                          widget.state.bottomClusterHeight,
-                                    ) +
-                                    24,
-                              ),
-                            ),
-                          ),
-                        ],
                         ),
-                      ),
-              ),
-              _topBar(topInset),
-            ],
+                        if (shown.isNotEmpty) ...[
+                          // 曲目仍坐在透明色面上，只创建视口附近的行。
+                          IosGroupedSliver(
+                            dark: true,
+                            color: Colors.transparent,
+                            dividerColor: Colors.white.withValues(alpha: 0.10),
+                            itemCount: shown.length,
+                            itemBuilder: (context, index) =>
+                                _row(shown[index], index),
+                          ),
+                          if (_hasMore) SliverToBoxAdapter(child: _moreRow()),
+                        ],
+                        // 底栏高度运行时实测：订阅后换曲 / 迷你条出现时
+                        // 留白立刻跟上。
+                        ListenableBuilder(
+                          listenable: widget.state.structuralChanges,
+                          builder: (context, _) => SliverToBoxAdapter(
+                            key: const ValueKey<String>(
+                              'playlist-bottom-spacer',
+                            ),
+                            child: SizedBox(
+                              // 常驻底栏（问题 #7）：最后一行停在迷你条 + Dock 上方。
+                              height:
+                                  calculateBottomInset(
+                                    context,
+                                    hasActiveTrack: widget.state.hasActiveTrack,
+                                    measured: widget.state.bottomClusterHeight,
+                                  ) +
+                                  24,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
           ),
         ),
-      ),
       ),
     );
   }
 
-  /// 平时只一颗玻璃返回圆；滚过封面后底衬渐显、居中歌单名落位。静止态
-  /// 不挂载标题文本，正文里的歌单名仍是唯一一份。
-  Widget _topBar(double topInset) {
+  /// 按钮常驻，正文歌单名滚入模糊区后再显示居中小标题。
+  Widget _topBar(double topInset, double side) {
     return Positioned(
       top: 0,
       left: 0,
@@ -641,7 +601,8 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
         title: widget.playlist.name,
         titleKey: const ValueKey('playlist-topbar-title'),
         backdropKey: const ValueKey('playlist-topbar-backdrop'),
-        tintFace: _face,
+        collapseStart: side + PlaylistDetailCover.titleStart,
+        collapseEnd: side + PlaylistDetailCover.titleEnd,
         leading: _glassCircle(
           key: const ValueKey('playlist-back'),
           label: '返回',
@@ -696,51 +657,37 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
   }
 
   Widget _cover(MusicPlaylist pl, double side) {
-    return ValueListenableBuilder<double>(
-      valueListenable: _scrollOffset,
-      builder: (context, offset, _) {
+    return DetailScrollBuilder(
+      offset: _scrollOffset,
+      select: detailCoverOverscrollScale,
+      builder: (context, scale, child) {
         final reduced = Motion.reduced(context);
         return Transform.scale(
           key: const ValueKey('playlist-cover-overscroll'),
-          scale: reduced ? 1.0 : detailCoverOverscrollScale(offset),
+          scale: reduced ? 1.0 : scale,
           alignment: Alignment.bottomCenter,
-          child: Center(
-            child: AnimatedBuilder(
-              animation: _enter,
-              builder: (context, child) {
-                final enterReduced = Motion.reduced(context);
-                final t = enterReduced
-                    ? 1.0
-                    : Motion.enter.transform(_enter.value.clamp(0.0, 1.0));
-                return Opacity(
-                  opacity: t.clamp(0.0, 1.0),
-                  child: Transform.scale(scale: 1.06 - 0.06 * t, child: child),
-                );
-              },
-              // 把封面 + blurRadius:34 阴影栅格化进独立 layer：滚动/入场动画
-              // 只做 GPU 缩放这张缓存纹理，不再每帧重画昂贵的大半径阴影。
-              child: RepaintBoundary(
-                child: Container(
-                  decoration: const BoxDecoration(
-                    boxShadow: [
-                      BoxShadow(
-                        color: Color(0x59000000),
-                        blurRadius: 34,
-                        offset: Offset(0, 16),
-                      ),
-                    ],
-                  ),
-                  child: CoverArt(
-                    url: playlistArtworkUrl(pl.cover),
-                    size: side,
-                    radius: 14,
-                  ),
-                ),
-              ),
-            ),
-          ),
+          child: child,
         );
       },
+      child: Center(
+        child: AnimatedBuilder(
+          animation: _enter,
+          builder: (context, child) {
+            final enterReduced = Motion.reduced(context);
+            final t = enterReduced
+                ? 1.0
+                : Motion.enter.transform(_enter.value.clamp(0.0, 1.0));
+            return Opacity(
+              opacity: t.clamp(0.0, 1.0),
+              child: Transform.scale(scale: 1.06 - 0.06 * t, child: child),
+            );
+          },
+          child: PlaylistDetailCover(
+            covers: [playlistArtworkUrl(pl.cover)],
+            size: side,
+          ),
+        ),
+      ),
     );
   }
 

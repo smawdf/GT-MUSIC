@@ -410,6 +410,11 @@ void main() {
     });
 
     testWidgets('页面从 p=0 就建上，只靠不透明底色遮罩盖住', (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const source = Rect.fromLTWH(10, 500, 300, 44);
+      const target = Rect.fromLTWH(0, 0, 360, 640);
       final controller = AnimationController(
         vsync: tester,
         duration: const Duration(milliseconds: 100),
@@ -417,13 +422,14 @@ void main() {
       );
       addTearDown(controller.dispose);
       const pageKey = ValueKey<String>('fake-page');
+      const viewportKey = ValueKey<String>('player-sheet-viewport');
 
       await tester.pumpWidget(
         MaterialApp(
           home: PlayerSheetTransition(
             progress: controller,
-            source: const Rect.fromLTWH(10, 500, 300, 44),
-            target: const Rect.fromLTWH(0, 0, 360, 640),
+            source: source,
+            target: target,
             backdrop: const Color(0xFF101318),
             reduced: false,
             child: const SizedBox(key: pageKey, width: 360, height: 640),
@@ -436,7 +442,14 @@ void main() {
       // 淡入中段（实测 +175…300ms 的微卡就是它）。此时遮罩全不透明，看不见。
       expect(find.byKey(pageKey), findsOneWidget);
       final originalElement = tester.element(find.byKey(pageKey));
-      final viewportSize = tester.getSize(find.byType(ClipPath));
+      final viewportFinder = find.byKey(viewportKey);
+      final viewportSize = tester.getSize(viewportFinder);
+      final initialClip = tester.widget<ClipRRect>(viewportFinder);
+      expect(initialClip.clipBehavior, Clip.antiAlias);
+      final initialRRect = initialClip.clipper!.getClip(viewportSize);
+      expect(initialRRect.outerRect, Offset.zero & source.size);
+      expect(tester.getTopLeft(viewportFinder), source.topLeft);
+      expect(initialRRect.tlRadius.x, 22);
       expect(
         tester
             .widget<ColoredBox>(
@@ -456,7 +469,21 @@ void main() {
       // 已经有四成页面可见（遮罩 < 0.6），且依然不建 Opacity 层。
       controller.value = 0.3;
       await tester.pump();
-      expect(tester.getSize(find.byType(ClipPath)), viewportSize);
+      expect(tester.getSize(viewportFinder), viewportSize);
+      final midClip = tester.widget<ClipRRect>(viewportFinder);
+      final midRRect = midClip.clipper!.getClip(viewportSize);
+      final midRect = playerContainerRect(
+        const Rect.fromLTWH(10, 500, 300, 44),
+        const Rect.fromLTWH(0, 0, 360, 640),
+        0.3,
+      );
+      expect(midClip.clipBehavior, Clip.antiAlias);
+      expect(midRRect.outerRect, Offset.zero & midRect.size);
+      expect(tester.getTopLeft(viewportFinder), midRect.topLeft);
+      expect(
+        midRRect.tlRadius.x,
+        closeTo(playerInteractiveCornerRadius(source.height / 2, 0.3), 0.001),
+      );
       expect(find.byKey(pageKey), findsOneWidget);
       final midVeil = tester.widget<ColoredBox>(
         find
@@ -484,7 +511,12 @@ void main() {
 
       controller.value = 1;
       await tester.pump();
-      expect(tester.getSize(find.byType(ClipPath)), viewportSize);
+      expect(tester.getSize(viewportFinder), viewportSize);
+      final endClip = tester.widget<ClipRRect>(viewportFinder);
+      expect(endClip.clipper!.getClip(viewportSize).outerRect,
+          Offset.zero & target.size);
+      expect(tester.getTopLeft(viewportFinder), target.topLeft);
+      expect(endClip.clipper!.getClip(viewportSize).tlRadius.x, 0);
       expect(tester.widget<Opacity>(find.byType(Opacity)).opacity, 1);
       expect(find.byKey(pageKey), findsOneWidget);
       expect(tester.element(find.byKey(pageKey)), same(originalElement));

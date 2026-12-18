@@ -16,6 +16,7 @@ import '../core/motion.dart';
 import 'common.dart';
 import 'detail_scroll_header.dart';
 import 'ios/kit.dart';
+import 'playlist_header.dart';
 
 class DetailLoadingSkeleton extends StatefulWidget {
   const DetailLoadingSkeleton({
@@ -27,6 +28,7 @@ class DetailLoadingSkeleton extends StatefulWidget {
     this.coverSize = 240.0,
     this.heroHeight = 320.0,
     this.isArtist = false,
+    this.isPlaylist = false,
     this.rowCount = 6,
     this.hasCompactAction = false,
     this.headerTitleSize = 26,
@@ -41,6 +43,7 @@ class DetailLoadingSkeleton extends StatefulWidget {
   final double coverSize;
   final double heroHeight;
   final bool isArtist;
+  final bool isPlaylist;
   final int rowCount;
 
   /// 动作区是否还有一颗紧凑圆钮（自建歌单页的「整理歌曲」）。
@@ -182,19 +185,30 @@ class _DetailLoadingSkeletonState extends State<DetailLoadingSkeleton>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
-        SizedBox(height: widget.topInset + 14),
-        Container(
-          decoration: const BoxDecoration(
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: Color(0x59000000),
-                blurRadius: 34,
-                offset: Offset(0, 16),
-              ),
-            ],
-          ),
-          child: CoverArt(url: widget.coverUrl, size: widget.coverSize, radius: 14),
+        SizedBox(
+          height:
+              widget.topInset +
+              (widget.isPlaylist ? PlaylistDetailCover.top : 14),
         ),
+        if (widget.isPlaylist)
+          PlaylistDetailCover(covers: [widget.coverUrl], size: widget.coverSize)
+        else
+          Container(
+            decoration: const BoxDecoration(
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: Color(0x59000000),
+                  blurRadius: 34,
+                  offset: Offset(0, 16),
+                ),
+              ],
+            ),
+            child: CoverArt(
+              url: widget.coverUrl,
+              size: widget.coverSize,
+              radius: 14,
+            ),
+          ),
         const SizedBox(height: 22),
         Padding(
           padding: EdgeInsets.symmetric(horizontal: widget.headerHorizontal),

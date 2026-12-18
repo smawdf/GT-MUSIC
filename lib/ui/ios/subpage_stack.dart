@@ -8,14 +8,11 @@ import 'edge_swipe_back.dart';
 /// [id] 是这一页的身份：栈只比较 id，不比较 widget 实例 —— 这样宿主每次
 /// 重建都塞进来一个新的 [builder] 闭包（捕获最新的 state）也不会被误判成
 /// 「换了一页」而重放动画。缺了它，`setState` 一次就会整栈推入一遍。
-class IosSubpageEntry {
-  const IosSubpageEntry({required this.id, required this.builder});
+class IosSubpageEntry extends Builder {
+  const IosSubpageEntry({super.key, required this.id, required super.builder});
 
   /// 唯一标识（同一层里不能重复）。
   final String id;
-
-  /// 页面内容。每次宿主重建都会换成最新闭包，但页面 State 不动。
-  final WidgetBuilder builder;
 }
 
 /// iOS 风格的 Tab 内子页推入栈（`root → group → deep`）。
@@ -382,7 +379,8 @@ class _IosSubpageStackState extends State<IosSubpageStack>
     // 与顶栏模糊状态原样保留」的前提。
     final Widget page = KeyedSubtree(
       key: ValueKey<String>('ios-subpage-page-${entry.id}'),
-      child: Builder(builder: entry.builder),
+      // 退场结束只摘掉旧顶页。宿主没有传入新配置时，复用已经构建的父页。
+      child: entry,
     );
 
     // 每一页都挂着同一条返回手势链，只有顶层那页 enabled。
@@ -405,7 +403,9 @@ class _IosSubpageStackState extends State<IosSubpageStack>
         : null;
 
     return AnimatedBuilder(
-      animation: _controller,
+      animation: index >= top - 1
+          ? _controller
+          : const AlwaysStoppedAnimation<double>(1),
       child: swipe,
       builder: (BuildContext context, Widget? child) {
         final double p = _controller.value.clamp(0.0, 1.0);
@@ -454,17 +454,18 @@ class _IosSubpageStackState extends State<IosSubpageStack>
                     if (isTop && dx > 0.5)
                       Positioned(
                         key: const ValueKey<String>('ios-subpage-shadow'),
-                        left: dx - widget.shadowWidth,
+                        left: 0,
                         top: 0,
                         bottom: 0,
                         width: widget.shadowWidth,
-                        child: IgnorePointer(
-                          // 静态渐变 + Opacity 代替每帧重建 Gradient；
-                          // 0x3D/255≈0.24，乘 (1-p) 与原来视觉完全一致。
-                          child: Opacity(
-                            opacity: (1 - p).clamp(0.0, 1.0),
-                            child: const DecoratedBox(
-                              decoration: _shadowDecoration,
+                        child: Transform.translate(
+                          offset: Offset(dx - widget.shadowWidth, 0),
+                          child: IgnorePointer(
+                            child: Opacity(
+                              opacity: 1 - p,
+                              child: const DecoratedBox(
+                                decoration: _shadowDecoration,
+                              ),
                             ),
                           ),
                         ),

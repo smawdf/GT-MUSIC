@@ -567,7 +567,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
     });
 
-    testWidgets('自建歌单顶栏圆用 BackdropFilter；底部留白含常驻底栏高度；加载态用骨架屏', (tester) async {
+    testWidgets('自建歌单共用玻璃按钮，底部留白含常驻底栏高度', (tester) async {
       const bottomInset = EdgeInsets.only(bottom: 20);
       final pl = await makePlaylist();
       final state = AppState();
@@ -576,18 +576,17 @@ void main() {
       );
       await settle(tester);
 
-      // 自建歌单仍沿用旧版双玻璃圆；歌手页已升级为统一 IosGlassPillButton。
+      // 按钮的玻璃实现由渲染后端决定，滚动模糊单独铺在按钮背后。
       for (final key in <String>[
         'custom-playlist-back',
         'custom-playlist-more',
       ]) {
-        expect(
-          find.descendant(
-            of: find.byKey(ValueKey(key)),
-            matching: find.byType(BackdropFilter),
-          ),
-          findsOneWidget,
+        final button = tester.widget<IosGlassPillButton>(
+          find.byKey(ValueKey(key)),
         );
+        expect(button.width, 42);
+        expect(button.height, 42);
+        expect(button.onTap, isNotNull);
       }
 
       // 背景渐变走 TweenAnimationBuilder<Color?>。

@@ -237,45 +237,51 @@ class IosGroupedSliver extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = dark ?? iosIsDark(context);
     const corner = Radius.circular(IosKit.cardRadius);
+    // 分隔线跟随所在行绘制，不再为每条线建立独立的 sliver 子项和重绘边界。
+    final divider = Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: dividerInset ?? IosKit.dividerInset,
+      ),
+      child: SizedBox(
+        height: 1,
+        child: Center(
+          child: SizedBox(
+            height: IosKit.hairline,
+            child: ColoredBox(
+              color: dividerColor ?? IosSheetPlate.cardDividerColor(context, isDark),
+            ),
+          ),
+        ),
+      ),
+    );
     return DecoratedSliver(
       decoration: BoxDecoration(
         color: color ?? IosSheetPlate.cardColor(context, isDark),
         borderRadius: BorderRadius.circular(IosKit.cardRadius),
       ),
-      sliver: SliverList.separated(
+      sliver: SliverList.builder(
         itemCount: itemCount,
         itemBuilder: (context, index) {
-          final row = itemBuilder(context, index);
-          if (index != 0 && index != itemCount - 1) return row;
-          // 只裁切首尾行；中间行仍可独立布局和回收。
-          return ClipRRect(
-            borderRadius: BorderRadius.only(
-              topLeft: index == 0 ? corner : Radius.zero,
-              topRight: index == 0 ? corner : Radius.zero,
-              bottomLeft: index == itemCount - 1 ? corner : Radius.zero,
-              bottomRight: index == itemCount - 1 ? corner : Radius.zero,
-            ),
-            child: row,
+          final last = index == itemCount - 1;
+          Widget row = itemBuilder(context, index);
+          if (index == 0 || last) {
+            row = ClipRRect(
+              borderRadius: BorderRadius.only(
+                topLeft: index == 0 ? corner : Radius.zero,
+                topRight: index == 0 ? corner : Radius.zero,
+                bottomLeft: last ? corner : Radius.zero,
+                bottomRight: last ? corner : Radius.zero,
+              ),
+              child: row,
+            );
+          }
+          if (last) return row;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [row, divider],
           );
         },
-        separatorBuilder: (context, index) => Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: dividerInset ?? IosKit.dividerInset,
-          ),
-          child: SizedBox(
-            height: 1,
-            child: Center(
-              child: SizedBox(
-                height: IosKit.hairline,
-                child: ColoredBox(
-                  color:
-                      dividerColor ??
-                      IosSheetPlate.cardDividerColor(context, isDark),
-                ),
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }

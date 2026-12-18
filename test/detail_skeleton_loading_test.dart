@@ -18,6 +18,7 @@ import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/album_page.dart';
 import 'package:gt_listen/ui/artist_page.dart';
 import 'package:gt_listen/ui/music_playlist.dart';
+import 'package:gt_listen/ui/playlist_header.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _skeletonKey = ValueKey('detail-loading-skeleton');
@@ -115,6 +116,9 @@ void main() {
     expect(find.byKey(_skeletonKey), findsOneWidget);
     expect(find.text('加载中的歌单'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
+    final cover = find.byType(PlaylistDetailCover);
+    final placeholder = tester.getRect(cover);
+    expect(placeholder.width, 300);
 
     gate.complete(_songs);
     await _twoFrames(tester);
@@ -122,6 +126,8 @@ void main() {
     expect(find.byKey(_skeletonKey), findsNothing);
     expect(find.text('骨架之后的第一首'), findsOneWidget);
     expect(find.text('骨架之后的第二首'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.getRect(cover), placeholder);
   });
 
   testWidgets('专辑：请求阻塞时显示即刻头图骨架，完成后两帧换成曲目行', (tester) async {

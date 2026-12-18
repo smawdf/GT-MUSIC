@@ -280,11 +280,15 @@ void main() {
   testWidgets('PlayerSheetTransition(interactiveDrag:true) 的裁切卡片更高', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final controller = AnimationController(vsync: tester, value: 0.85);
     addTearDown(controller.dispose);
     const source = Rect.fromLTWH(20, 1100, 320, 64);
     const target = Rect.fromLTWH(0, 0, 360, 640);
     const pageKey = ValueKey<String>('motion-page');
+    const viewportKey = ValueKey<String>('player-sheet-viewport');
 
     Future<Rect> pumpClipRect({required bool interactiveDrag}) async {
       await tester.pumpWidget(
@@ -301,10 +305,24 @@ void main() {
         ),
       );
       await tester.pump();
-      final clipper = tester.widget<ClipPath>(find.byType(ClipPath)).clipper!;
+      final viewport = tester.widget<ClipRRect>(find.byKey(viewportKey));
+      expect(viewport.clipBehavior, Clip.antiAlias);
+      final clipper = viewport.clipper!;
       // _PlayerViewportClipper 的 rect 就是当前容器矩形（size 恒为全屏）。
-      final path = clipper.getClip(const Size(360, 640));
-      return path.getBounds();
+      final clip = clipper.getClip(const Size(360, 640));
+      final expectedRect = interactiveDrag
+          ? playerInteractiveDragRect(source, target, controller.value)
+          : playerContainerRect(source, target, controller.value);
+      expect(clip.outerRect, Offset.zero & expectedRect.size);
+      final viewportTopLeft = tester.getTopLeft(find.byKey(viewportKey));
+      expect(viewportTopLeft.dx, closeTo(expectedRect.left, 0.001));
+      expect(viewportTopLeft.dy, closeTo(expectedRect.top, 0.001));
+      expect(
+        clip.tlRadius.x,
+        closeTo(playerInteractiveCornerRadius(source.height / 2, 0.85), 0.001),
+      );
+      expect(tester.getSize(find.byKey(viewportKey)), const Size(360, 640));
+      return clip.outerRect;
     }
 
     final linear = await pumpClipRect(interactiveDrag: false);

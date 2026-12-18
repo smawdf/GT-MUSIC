@@ -120,7 +120,7 @@ class MeiloDock extends StatelessWidget {
     this.showLabels = true,
     this.refraction,
     this.transparency,
-    this.hideProgress = 0,
+    this.fading = false,
   });
 
   /// 当前选中的 Tab 序号（顺序必须与 [tabs] 一致）。
@@ -169,12 +169,12 @@ class MeiloDock extends StatelessWidget {
   /// 透明度覆盖；null = 订阅 [SkinScope] 里的 `glassTransparency`。
   final double? transparency;
 
-  /// 父级 navHide 进度（0 = 常驻，1 = 完全隐藏）。
+  /// 父级正在淡入或淡出底栏。
   ///
   /// 隐藏过渡中整条 Dock 被父级包在分数 [Opacity] 的 saveLayer 里，此时若仍走
   /// premium 会在离屏层里再抓一次全屏背景；过渡帧降为 standard 轻量档，静止
   /// （含完全隐藏）仍回 premium。
-  final double hideProgress;
+  final bool fading;
 
   @override
   Widget build(BuildContext context) {
@@ -246,7 +246,7 @@ class MeiloDock extends StatelessWidget {
             final GlassQuality effectiveQuality = navGlassQuality(
               progress,
             ) == GlassQuality.standard ||
-                    (hideProgress > 0.001 && hideProgress < 0.999)
+                    fading
                 ? GlassQuality.standard
                 : GlassQuality.premium;
             // 这一帧的底栏高度：展开 60（= [MeiloSkin.dockHeight]）→ 合并 50

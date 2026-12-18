@@ -44,6 +44,30 @@ void main() {
   double leftOf(WidgetTester tester, Key key) =>
       tester.getTopLeft(find.byKey(key, skipOffstage: false)).dx;
 
+  testWidgets('退场落地复用父页，新配置仍能刷新同一页', (tester) async {
+    var builds = 0;
+    IosSubpageEntry root(String title) => IosSubpageEntry(
+      id: 'root',
+      builder: (_) {
+        builds++;
+        return Text(title);
+      },
+    );
+    Widget host(List<IosSubpageEntry> entries) => MaterialApp(
+      home: IosSubpageStack(pages: entries, onPop: () {}),
+    );
+
+    final parent = root('目录');
+    await tester.pumpWidget(host([parent, pages(2).last]));
+    await tester.pumpWidget(host([parent]));
+    await tester.pumpAndSettle();
+    expect(find.text('目录'), findsOneWidget);
+    expect(builds, 1);
+    await tester.pumpWidget(host([root('新版目录')]));
+    expect(find.text('新版目录'), findsOneWidget);
+    expect(builds, 2);
+  });
+
   testWidgets('推入：顶层页从右滑入，底层页 -28% 视差左移并压暗', (tester) async {
     tester.view.physicalSize = screen;
     tester.view.devicePixelRatio = 1;

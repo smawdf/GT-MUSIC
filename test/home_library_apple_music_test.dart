@@ -148,6 +148,39 @@ void main() {
       await tester.pump();
     }
 
+    testWidgets('收藏的专辑滚动时复用网格，宽度变化时重新计算尺寸', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 760);
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'library.v1': <String>[
+          for (var i = 0; i < 50; i++)
+            jsonEncode(
+              LibraryEntry(
+                kind: LibraryKind.album,
+                sourceId: 'wy',
+                id: '$i',
+                name: '专辑 $i',
+                artist: '歌手',
+              ).toJson(),
+            ),
+        ],
+      });
+      await pumpList(
+        tester,
+        const MusicListRequest(MusicListKind.favoriteAlbums),
+      );
+      final grid = find.byKey(const ValueKey<String>('albums-grid-view'));
+      final scroll = Scrollable.of(tester.element(grid)).position;
+      final initial = tester.widget<SliverGrid>(grid);
+      scroll.jumpTo(240);
+      await tester.pump();
+      expect(tester.widget<SliverGrid>(grid), same(initial));
+      tester.view.physicalSize = const Size(600, 760);
+      await tester.pump();
+      expect(tester.widget<SliverGrid>(grid), isNot(same(initial)));
+    });
+
     testWidgets('收藏的专辑：默认 2 列网格，点击可开专辑，切钮回列表', (tester) async {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'library.v1': <String>[

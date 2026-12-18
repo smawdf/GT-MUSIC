@@ -8,6 +8,7 @@ import 'package:gt_listen/main.dart';
 import 'package:gt_listen/music_search_rows.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/common.dart';
+import 'package:gt_listen/ui/home.dart';
 import 'package:gt_listen/ui/ios/nav.dart';
 import 'package:gt_listen/ui/ios/search_field.dart';
 import 'package:gt_listen/ui/meilo_dock.dart';
@@ -76,6 +77,50 @@ void main() {
     final capsuleBottom = tester.getBottomLeft(find.byType(MiniPlayerCapsule)).dy;
     return fieldTop - capsuleBottom;
   }
+
+  testWidgets('搜索转场复用底栏，完全覆盖后首页保留但不再绘制', (tester) async {
+    await pumpShell(tester);
+    final home = tester.widget<HomeView>(find.byType(HomeView));
+    await tester.tap(find.byKey(const Key('dock-lightweight-search')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 64));
+    final dock = tester.widget<MeiloDock>(find.byType(MeiloDock));
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(tester.widget<MeiloDock>(find.byType(MeiloDock)), same(dock));
+    await settle(tester);
+    expect(find.byType(HomeView), findsNothing);
+    expect(tester.widget(find.byType(HomeView, skipOffstage: false)), same(home));
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(tester.widget(find.byType(HomeView)), same(home));
+  });
+
+  testWidgets('搜索进场途中返回时从当前位置接续，不跳帧', (tester) async {
+    await pumpShell(tester);
+    await tester.tap(find.byKey(const Key('dock-lightweight-search')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    double left() => tester.getTopLeft(find.byType(IosSearchField)).dx;
+    final before = left();
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(left(), closeTo(before, 0.1));
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(left(), greaterThan(before));
+    await settle(tester);
+    expect(find.byType(MeiloDock), findsOneWidget);
+  });
+
+  testWidgets('搜索首帧立即返回会取消底栏退场', (tester) async {
+    await pumpShell(tester);
+    await tester.tap(find.byKey(const Key('dock-lightweight-search')));
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(find.byType(MusicSearchView), findsNothing);
+    expect(find.byKey(const Key('dock-lightweight-search')).hitTestable(),
+        findsOneWidget);
+  });
 
   testWidgets('open: mid-transition both layers animate, settle at 8dp gap',
       (tester) async {

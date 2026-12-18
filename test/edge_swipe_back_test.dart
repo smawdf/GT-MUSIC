@@ -180,6 +180,84 @@ void main() {
           isTrue);
     });
 
+    testWidgets('连续拖动每 8333µs 更新时手势区域实例稳定，宿主接管时不重复平移',
+        (tester) async {
+      tester.view.physicalSize = screen;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final zoneFinder = find.byKey(const ValueKey<String>('ios-edge-swipe-zone'));
+      final childKey = GlobalKey();
+      var dismissed = 0;
+      final progress = <double>[];
+      await tester.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(size: screen),
+          child: IosEdgeSwipeBack(
+            enabled: true,
+            applyTranslation: false,
+            drawShadow: false,
+            onProgressChanged: progress.add,
+            onDismiss: () => dismissed++,
+            child: SizedBox.expand(key: childKey),
+          ),
+        ),
+      ));
+      final firstZone = tester.widget<GestureDetector>(zoneFinder);
+      final childRectBefore = tester.getRect(find.byKey(childKey));
+      final gesture = await tester.startGesture(const Offset(8, 400));
+      for (var i = 1; i <= 30; i++) {
+        await gesture.moveTo(Offset(8 + i * 5.0, 400));
+        await tester.pump(const Duration(microseconds: 8333));
+        expect(identical(tester.widget<GestureDetector>(zoneFinder), firstZone), isTrue);
+      }
+      expect(progress, isNotEmpty);
+      expect(tester.getRect(find.byKey(childKey)), childRectBefore);
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(dismissed, 1);
+    });
+
+    testWidgets('默认平移模式逐帧跟手且保持手势实例，释放后提交并移除阴影',
+        (tester) async {
+      tester.view.physicalSize = screen;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final zoneFinder = find.byKey(const ValueKey<String>('ios-edge-swipe-zone'));
+      const contentKey = ValueKey<String>('swipe-content');
+      var dismissed = 0;
+      await tester.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(size: screen),
+          child: IosEdgeSwipeBack(
+            onProgressChanged: (_) {},
+            onDismiss: () => dismissed++,
+            child: const SizedBox.expand(
+              child: ColoredBox(key: contentKey, color: Colors.white),
+            ),
+          ),
+        ),
+      ));
+
+      final firstZone = tester.widget<GestureDetector>(zoneFinder);
+      final gesture = await tester.startGesture(const Offset(8, 400));
+      for (var i = 1; i <= 30; i++) {
+        await gesture.moveTo(Offset(8 + i * 5.0, 400));
+        await tester.pump(const Duration(microseconds: 8333));
+        expect(identical(tester.widget<GestureDetector>(zoneFinder), firstZone), isTrue);
+        expect(tester.getTopLeft(find.byKey(contentKey)).dx, closeTo(i * 5.0, 1.0));
+        expect(find.byKey(const ValueKey<String>('ios-edge-swipe-shadow')), findsOneWidget);
+      }
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(dismissed, 1);
+      expect(tester.getTopLeft(find.byKey(contentKey)).dx, closeTo(screen.width, 1.0));
+      expect(find.byKey(const ValueKey<String>('ios-edge-swipe-shadow')), findsNothing);
+    });
+
     testWidgets('屏幕中部 x=200 右拖不触发边缘返回，不抢占中部横滑手势', (tester) async {
       tester.view.physicalSize = screen;
       tester.view.devicePixelRatio = 1;

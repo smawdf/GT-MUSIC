@@ -565,6 +565,9 @@ class CoverArt extends StatefulWidget {
   /// 只有需要在浅色页面上界定卡片边界时才显式打开。
   final bool showBorder;
 
+  /// 外层统一绘制投影时关闭，避免在拼贴内部或封面边缘重复投影。
+  final bool showShadow;
+
   /// 这一张封面**真的画出来了**（本地缓存命中的底图，或网络图解码完成）时
   /// 回调一次。播放页用它把「收藏星标的封面强调色」和「封面出现」锁在同一帧，
   /// 避免出现「星标先变成新歌的颜色、封面还在淡入」的半拍。
@@ -583,6 +586,7 @@ class CoverArt extends StatefulWidget {
     this.placeholderColor,
     this.decodeSize,
     this.showBorder = false,
+    this.showShadow = true,
     this.onImageReady,
   });
 
@@ -658,7 +662,7 @@ class _CoverArtState extends State<CoverArt> {
         // 列表里的小缩略图（≤64dp）**不画投影**：每行一颗高斯阴影就是一份
         // 离屏模糊，几十行同时滚动时光栅线程直接被拖死，而且 44dp 的小图上
         // 根本看不出这层阴影。大封面（播放页 / 详情页）保留投影撑层次。
-        boxShadow: widget.expand || widget.size <= 64
+        boxShadow: !widget.showShadow || widget.expand || widget.size <= 64
             ? const []
             : [
                 BoxShadow(
@@ -809,6 +813,8 @@ class PlaylistMosaicCover extends StatelessWidget {
     ];
     if (unique.length >= 4) {
       final half = size / 2;
+      Widget tile(int index) =>
+          CoverArt(url: unique[index], size: half, radius: 0, showShadow: false);
       return ClipRRect(
         key: const ValueKey<String>('playlist-mosaic-grid'),
         borderRadius: BorderRadius.circular(radius),
@@ -817,18 +823,8 @@ class PlaylistMosaicCover extends StatelessWidget {
           height: size,
           child: Column(
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  CoverArt(url: unique[0], size: half, radius: 0),
-                  CoverArt(url: unique[1], size: half, radius: 0),
-                ],
-              ),
-              Row(
-                children: <Widget>[
-                  CoverArt(url: unique[2], size: half, radius: 0),
-                  CoverArt(url: unique[3], size: half, radius: 0),
-                ],
-              ),
+              Row(children: [tile(0), tile(1)]),
+              Row(children: [tile(2), tile(3)]),
             ],
           ),
         ),
@@ -838,6 +834,7 @@ class PlaylistMosaicCover extends StatelessWidget {
       url: unique.isEmpty ? '' : unique.first,
       size: size,
       radius: radius,
+      showShadow: false,
       showBorder: showBorder,
     );
   }

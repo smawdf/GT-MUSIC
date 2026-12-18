@@ -560,7 +560,9 @@ class PlayerSheetTransition extends StatelessWidget {
             Positioned.fill(
               child: Transform.translate(
                 offset: rect.topLeft - target.topLeft,
-                child: ClipPath(
+                child: ClipRRect(
+                  key: const ValueKey<String>('player-sheet-viewport'),
+                  clipBehavior: Clip.antiAlias,
                   clipper: _PlayerViewportClipper(
                     Rect.fromLTWH(0, 0, rect.width, rect.height),
                     radius,
@@ -637,14 +639,14 @@ Widget _maybeFade({required double? opacity, required Widget child}) {
   return Opacity(opacity: opacity.clamp(0.0, 1.0), child: child);
 }
 
-class _PlayerViewportClipper extends CustomClipper<Path> {
+class _PlayerViewportClipper extends CustomClipper<RRect> {
   const _PlayerViewportClipper(this.rect, this.radius);
   final Rect rect;
   final double radius;
 
   @override
-  Path getClip(Size size) =>
-      Path()..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
+  RRect getClip(Size size) =>
+      RRect.fromRectAndRadius(rect, Radius.circular(radius));
 
   @override
   bool shouldReclip(_PlayerViewportClipper old) =>
