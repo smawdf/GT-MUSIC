@@ -11,6 +11,7 @@ import 'package:flutter/cupertino.dart' show CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart' show HapticFeedback;
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' show GlassBackdropGroup;
 
 import '../account/account_platform.dart';
 import '../account/account_store.dart';
@@ -61,6 +62,9 @@ const double _kSectionPadV = 12;
 
 /// 横滑行卡间距 12dp（HomeCardSpacing，Dimensions.kt）。
 const double _kCardSpacing = 12;
+
+// 外层已预载上下各 640dp，横向只提前准备约半张卡片。
+const _rowCache = ScrollCacheExtent.pixels(96);
 
 /// 首页方卡：封面圆角 8dp、外描边 0.5dp #8E8E93 α0.35（PlaylistCard.kt:162-166）。
 const double _kSquareRadius = 8;
@@ -1070,17 +1074,18 @@ class _HomeViewState extends State<HomeView> {
           top: 0,
           left: 0,
           right: 0,
-          child: ValueListenableBuilder<double>(
-            valueListenable: _collapse,
-            builder: (context, p, child) => IosTopBar(
-              key: const ValueKey<String>('home-top-bar'),
-              progress: p,
-              title: '首页',
-              // 首页内容是自绘滚动视图，顶栏得自己把状态栏那段盖上，否则上滑时
-              // 内容会从状态栏底下透出来。底衬跟页面面色一致，滚动中不露接缝。
-              includeStatusBar: true,
-              backgroundColor: MeiloSkin.pageTop(isDark),
-              actions: topActions,
+          // 回忆和账号不重叠，共用一次背景读取，避免滚动时分别采样。
+          child: GlassBackdropGroup(
+            child: ValueListenableBuilder<double>(
+              valueListenable: _collapse,
+              builder: (context, p, child) => IosTopBar(
+                key: const ValueKey<String>('home-top-bar'),
+                progress: p,
+                title: '首页',
+                includeStatusBar: true,
+                backgroundColor: MeiloSkin.pageTop(isDark),
+                actions: topActions,
+              ),
             ),
           ),
         ),
@@ -1192,6 +1197,7 @@ class _HomeViewState extends State<HomeView> {
           ),
         ),
         SnapRow(
+          scrollCacheExtent: _rowCache,
           height: height,
           step: cardWidth + _kCardSpacing,
           itemCount: entries.length,
@@ -1323,6 +1329,7 @@ class _HomeViewState extends State<HomeView> {
             ),
           ),
         SnapRow(
+          scrollCacheExtent: _rowCache,
           height: height,
           step: step,
           itemCount: block.books.length,
@@ -1666,6 +1673,7 @@ class _HomeViewState extends State<HomeView> {
           isDark,
           platformTitle('为你精选', platform),
           SnapRow(
+            scrollCacheExtent: _rowCache,
             key: ValueKey<String>(
               multi ? 'home-top-picks-${platform.id}' : 'home-top-picks',
             ),
@@ -1702,6 +1710,7 @@ class _HomeViewState extends State<HomeView> {
           isDark,
           platformTitle('热门歌单', platform),
           SnapRow(
+            scrollCacheExtent: _rowCache,
             height: _musicCardHeight(context, cardWidth),
             step: cardWidth + _kCardSpacing,
             itemCount: playlists.length,
@@ -1852,6 +1861,7 @@ class _HomeViewState extends State<HomeView> {
       isDark,
       title,
       SnapRow(
+        scrollCacheExtent: _rowCache,
         height: _songCardHeight(context, cardWidth),
         step: cardWidth + _kCardSpacing,
         itemCount: rows.length,
@@ -2447,8 +2457,10 @@ Widget _netImage(
           : CachedNetworkImage(
               imageUrl: src,
               fit: BoxFit.cover,
-              // 180ms 淡入：封面从网络回来时清晰可辨，滚动中不硬闪。
+              // 占位图叠在封面上方。与封面同时结束，避免默认的 1 秒淡出
+              // 在快速滚过多排时留下许多仍在绘制的占位层。
               fadeInDuration: const Duration(milliseconds: 180),
+              fadeOutDuration: const Duration(milliseconds: 180),
               // 网易云图床认 UA 不认 Referer（core/net_image.dart）。
               httpHeaders: imageHeadersFor(src),
               // 按显示尺寸解码，别按原始像素解码 —— 横滑时解码开销会顶到光栅线程。

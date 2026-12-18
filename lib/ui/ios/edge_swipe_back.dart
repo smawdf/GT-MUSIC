@@ -114,6 +114,7 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
   );
 
   double _progress = 0;
+  TickerMode? _page;
 
   // 每帧进度更新时复用手势识别器，仅重建平移内容和阴影。
   late final Widget _gestureZone = Positioned(
@@ -268,13 +269,19 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
     final p = _progress;
+    // 只暂停被拖动页内部的动画，手势自身的回弹控制器仍在外面运行。
+    // 连续拖动期间只变位移，不逐帧更新整页的 TickerMode。
+    final enabled = p == 0;
+    if (_page?.enabled != enabled || _page?.child != widget.child) {
+      _page = TickerMode(enabled: enabled, child: widget.child);
+    }
     // 结构恒定：宿主接管平移时仍保留这层 Transform（只是位移为 0），
     // 免得 applyTranslation 一变就把整棵子树重建一次、丢掉滚动位置。
     final Widget body = Transform.translate(
       key: const ValueKey<String>('ios-edge-swipe-content'),
       offset: widget.applyTranslation ? Offset(p * width, 0) : Offset.zero,
       // 内侧缓存：跟手拖拽每帧只平移 GPU 位图，页面永不重栅格。
-      child: RepaintBoundary(child: widget.child),
+      child: RepaintBoundary(child: _page),
     );
 
     const double shadowWidth = 18.0;

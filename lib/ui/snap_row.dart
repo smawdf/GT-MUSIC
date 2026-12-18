@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 /// 把一次滚动的落点直接算成「整卡位」。
 ///
@@ -105,6 +106,7 @@ class SnapRow extends StatefulWidget {
     required this.itemBuilder,
     this.padding = const EdgeInsets.symmetric(horizontal: 16),
     this.spacing = 12,
+    this.scrollCacheExtent,
     this.physics = const BouncingScrollPhysics(),
   });
 
@@ -122,6 +124,9 @@ class SnapRow extends StatefulWidget {
 
   /// 卡间距（默认 12）。
   final double spacing;
+
+  /// 垂直列表预先装入多排时，控制每排在水平方向提前装入的卡片数。
+  final ScrollCacheExtent? scrollCacheExtent;
 
   /// 边界物理（默认 iOS 回弹）；卡位吸附始终由 [SnapScrollPhysics] 负责。
   final ScrollPhysics physics;
@@ -149,14 +154,13 @@ class _SnapRowState extends State<SnapRow> {
       child: ListView.separated(
         controller: _controller,
         scrollDirection: Axis.horizontal,
+        scrollCacheExtent: widget.scrollCacheExtent,
         padding: widget.padding,
         physics: SnapScrollPhysics(step: widget.step, parent: widget.physics),
         itemCount: widget.itemCount,
         separatorBuilder: (_, _) => SizedBox(width: widget.spacing),
-        // 每张卡独立成一层重绘边界：横向滑动只移动已缓存的图层，
-        // 不会因为相邻卡的封面/倒影变化把整行一起重栅格化。
-        itemBuilder: (BuildContext context, int index) =>
-            RepaintBoundary(child: widget.itemBuilder(context, index)),
+        // ListView 默认给每个子项加重绘边界，卡片无需再套一层。
+        itemBuilder: widget.itemBuilder,
       ),
     );
   }

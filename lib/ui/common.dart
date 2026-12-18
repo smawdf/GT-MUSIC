@@ -1452,9 +1452,11 @@ class _MiniStripState extends State<_MiniStrip> {
     // SkinScope，也不再有磨砂 / 纯色分支。
     // 高度以**父级紧约束**为准，`height` 只在没有约束时（单测、预览）当名义值。
     //
-    // Shell 的两种形态现在都给 50（播放条与合并后的导航栏同高，2026-11-23 YG），
-    // 所以这一层眼下是恒等的；留着是因为它只重新排版、胶囊子树（封面 / 两行字）
-    // 仍是同一个 widget 实例，将来外壳改高度不必再动这里，也不会被写死值挡住。
+    // 底栏收放时宽度逐帧变，高度相同就复用手势和玻璃组件。
+    // 缓存仅在本次 build 有效，按压、换歌、主题变化都会重新创建。
+    final pressDuration = Motion.of(context, Motion.press);
+    double? lastHeight;
+    Widget? strip;
     return LayoutBuilder(
       builder: (context, constraints) {
         // 只认**紧约束**（Positioned(top/height) / SizedBox(height:) 给的）：
@@ -1465,10 +1467,23 @@ class _MiniStripState extends State<_MiniStrip> {
             constraints.maxHeight > 0 &&
             constraints.minHeight == constraints.maxHeight;
         final double h = pinned ? constraints.maxHeight : widget.height;
+        if (h == lastHeight) return strip!;
+        lastHeight = h;
         final radius = BorderRadius.circular(h / 2);
+        Widget glass(GlassQuality quality) => navGlassShell(
+          dark: widget.dark,
+          settings: widget.settings,
+          radius: radius,
+          height: h,
+          quality: quality,
+          press: _pressed ? 1.0 : 0.0,
+          child: ClipRRect(borderRadius: radius, child: widget.child),
+        );
+        late final resting = glass(GlassQuality.premium);
+        late final moving = glass(GlassQuality.standard);
         final body = AnimatedScale(
           scale: _pressed ? 0.972 : 1.0,
-          duration: Motion.of(context, Motion.press),
+          duration: pressDuration,
           curve: Curves.easeOutCubic,
           child: SizedBox(
             height: h,
@@ -1481,33 +1496,17 @@ class _MiniStripState extends State<_MiniStrip> {
             // IosFloatingSearchDock 那样完整露出来。
             child: ValueListenableBuilder<double>(
               valueListenable: widget.compact,
-              builder: (context, value, shellChild) => navGlassShell(
-                dark: widget.dark,
-                settings: widget.settings,
-                radius: radius,
-                height: h,
-                // 形变途中只降档（premium → standard 的轻量玻璃），**不再换平涂面**：
-                // 平涂那一层是一块 srcOver 渐变，和真玻璃互换时会在起/落那一帧
-                // 闪一下白（用户 2026-11-17 比对参考机时点出来的）。standard 仍是
-                // 玻璃（Impeller 下是不抓纹理的 fragment shader），过渡里看不出接缝。
-                quality: navGlassQuality(value),
-                flat: false,
-                // 按下时与 MeiloDock / IosGlassPillButton 同款 navGlassPress
-                // 光学增厚提亮。
-                press: _pressed ? 1.0 : 0.0,
-                child: ClipRRect(
-                  borderRadius: radius,
-                  child: shellChild!,
-                ),
-              ),
-              child: widget.child,
+              builder: (context, value, _) =>
+                  navGlassQuality(value) == GlassQuality.premium
+                      ? resting
+                      : moving,
             ),
           ),
         );
         final tap = widget.onTap;
         final drag = widget.onVerticalDragUpdate;
-        if (tap == null && drag == null) return body;
-        return GestureDetector(
+        if (tap == null && drag == null) return strip = body;
+        return strip = GestureDetector(
           dragStartBehavior: DragStartBehavior.down,
           onTapDown: tap == null ? null : (_) => _setPressed(true),
           onTapUp: tap == null ? null : (_) => _setPressed(false),

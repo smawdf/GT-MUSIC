@@ -133,6 +133,26 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    testWidgets('底栏收放时四格条只切换材质，连续位移复用同一棵组件树', (tester) async {
+      final progress = ValueNotifier<double>(0);
+      addTearDown(progress.dispose);
+      await tester.pumpWidget(host(progress));
+      final finder = find.byType(GlassTabBar);
+      final state = tester.state(finder);
+      progress.value = 0.05;
+      await tester.pump();
+      final moving = tester.widget<GlassTabBar>(finder);
+      for (final p in [0.16, 0.44, 0.75, 0.93, 0.47, 0.1]) {
+        progress.value = p;
+        await tester.pump(const Duration(microseconds: 8333));
+        expect(tester.widget(finder), same(moving));
+        expect(tester.getSize(find.byType(MeiloDock)).height, closeTo(60 - 10 * p, 0.01));
+      }
+      progress.value = 0;
+      await tester.pumpAndSettle();
+      expect(tester.state(finder), same(state));
+    });
+
     testWidgets('morph=0：展开态四格条在场，紧凑圆常驻挂载但透明', (tester) async {
       await pumpAt(tester, 0);
       expect(tester.takeException(), isNull);

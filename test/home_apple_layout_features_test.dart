@@ -4,6 +4,7 @@
 /// 纪律：不 await player.dispose()；假 client 不出真网络；不弹 toast 断言。
 library;
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart' show CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -293,6 +294,26 @@ void main() {
     );
     expect(hasIosRefresh, isTrue, reason: '音乐首页必须使用 iOS 原生下拉刷新');
     expect(find.byType(RefreshIndicator), findsNothing);
+  });
+
+  testWidgets('纵向预载的每排封面限制横向预取，横滑后仍会加载后续卡片', (tester) async {
+    await seedFeed(
+      news: List.generate(30, _song),
+      playlists: const [],
+    );
+    final mode = ModeController(AppMode.music);
+    addTearDown(mode.dispose);
+    await pumpHome(tester, state: AppState(), mode: mode);
+    final row = find.byType(SnapRow).first;
+    final covers = find.descendant(of: row, matching: find.byType(CachedNetworkImage));
+    expect(covers, findsNWidgets(3));
+    for (final image in tester.widgetList<CachedNetworkImage>(covers)) {
+      expect(image.fadeOutDuration, image.fadeInDuration);
+    }
+    expect(find.text('测试歌曲 5'), findsNothing);
+    await tester.drag(row, const Offset(-560, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('测试歌曲 5'), findsOneWidget);
   });
 
   testWidgets('单曲卡长按弹出 iOS 菜单，按下时缩放到 0.96', (tester) async {

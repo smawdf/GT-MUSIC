@@ -639,6 +639,39 @@ class Shell extends StatefulWidget {
   State<Shell> createState() => _ShellState();
 }
 
+/// 底栏的几何只在 0..1 内有意义。弹簧第一次到达边界就收工，
+/// 避免越界后持续刷新同一幅画面，又因回弹反复切换玻璃材质。
+class _DockSpring extends SpringSimulation {
+  _DockSpring(SpringDescription spring, double start, this.target, double speed)
+      : super(spring, start, target, speed);
+
+  final double target;
+
+  @override
+  bool isDone(double time) {
+    final position = super.x(time);
+    return (target == 1 ? position >= 1 : position <= 0) || super.isDone(time);
+  }
+
+  @override
+  double x(double time) => isDone(time) ? target : super.x(time);
+}
+
+/// 艺术家页是整屏不透明的。搜索列表和底部玻璃只需要绘制左侧露出的部分。
+class _SearchRevealClipper extends CustomClipper<Rect> {
+  const _SearchRevealClipper(this.fraction);
+
+  final double fraction;
+
+  @override
+  Rect getClip(Size size) =>
+      Rect.fromLTWH(0, 0, size.width * fraction, size.height);
+
+  @override
+  bool shouldReclip(_SearchRevealClipper oldClipper) =>
+      fraction != oldClipper.fraction;
+}
+
 class _ShellState extends State<Shell>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   late final AppState _state;
@@ -698,7 +731,7 @@ class _ShellState extends State<Shell>
   /// 0: 首页, 1: 发现, 2: 书库, 3: 设置。
   ///
   /// 加「首页」时整条索引往后顺延了一位 —— 返回键策略、底栏选中态、
-  /// [_TabTree] 的覆盖抑制全都按这个编号走，改一处必须同步全部。
+  /// [_CachedTree] 的覆盖抑制全都按这个编号走，改一处必须同步全部。
   int _tabIndex = 0;
 
   /// 已经打开过的 Tab。用 IndexedStack 保住它们的 State（首页的 feed、滚动位置等），
@@ -907,10 +940,12 @@ class _ShellState extends State<Shell>
     final _LayerEntry? top = _topEntry;
     final double edgeP = _edgeSwipeProgress.value.clamp(0.0, 1.0);
     // 左边缘跟手返回搜索层：58dp 按手势进度实时回落，完全跟手。
-    if (_topLayer == _Layer.search &&
-        edgeP > 0 &&
-        _edgeSwipeEntryId == top?.id) {
-      return 58.0 * (1.0 - edgeP);
+    if (edgeP > 0 && _edgeSwipeEntryId == top?.id) {
+      if (_topLayer == _Layer.search) return 58.0 * (1.0 - edgeP);
+      if (_layerStack.length > 1 &&
+          _layerStack[_layerStack.length - 2].layer == _Layer.search) {
+        return 58.0 * edgeP;
+      }
     }
     // 搜索层正在进出场：逐帧跟随全站统一的整页转场曲线，零 220ms 延迟。
     if (_topLayer == _Layer.search &&
@@ -3080,11 +3115,16 @@ class _ShellState extends State<Shell>
   /// 把底栏形变到 [compact]：目标值 + 同一条弹簧（继承当前速度，反向也顺）。
   void _dockTo(bool compact) {
     _dockCompact = compact;
+    final target = compact ? 1.0 : 0.0;
+    if (_dockMorph.value == target) {
+      if (_dockMorph.isAnimating) _dockMorph.stop();
+      return;
+    }
     _dockMorph.animateWith(
-      SpringSimulation(
+      _DockSpring(
         _kDockMorphSpring,
         _dockMorph.value,
-        compact ? 1 : 0,
+        target,
         _dockMorph.velocity,
       ),
     );
@@ -3546,12 +3586,24 @@ class _ShellState extends State<Shell>
                       top: false,
                       // 底栏恒为悬浮胶囊，底部安全区一律让开。
                       bottom: true,
-                      child: ListenableBuilder(
+                      child: _CachedTree(
                         // 只盯结构变化：底栏的字幕、封面、下载角标、选中态都
                         // 不是「每 200ms 变一次」的量。绑在 _state 上等于每
                         // 200ms 重建一次三块玻璃 + 跑马灯（Issue #9）。
                         listenable: _state.structuralChanges,
-                        builder: (context, _) {
+                        active: true,
+                        // 同为子页的搜索与艺术家之间只移动胶囊，不重建整套玻璃。
+                        inputs: (
+                          isDark,
+                          _tabIndex,
+                          _inSubpage,
+                          _has(_Layer.nowPlaying),
+                          _palBook.isEmpty ? null : _pal,
+                          skin.dockAutoCollapse,
+                          skin.showDockLabels,
+                          skin.letterSpacing,
+                        ),
+                        builder: () {
                           // 播放条在第一次播放后**常驻**：换集时 setEpisode 会把
                           // position 归零，若直接用它判断，播放条会先塌下去再弹出来
                           // （库的 AnimatedSize 300ms）—— 用户看到的「回缩再出现」。
@@ -3596,9 +3648,15 @@ class _ShellState extends State<Shell>
             ),
             builder: (context, dockChild) {
               final double lift = _miniPlayerSearchBottom();
-              return Transform.translate(
-                offset: Offset(0, -lift),
-                child: dockChild!,
+              // 位移只重绘底栏。为向上移动预留命中范围，不改变实际测量高度。
+              return RepaintBoundary(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 58),
+                  child: Transform.translate(
+                    offset: Offset(0, -lift),
+                    child: RepaintBoundary(child: dockChild!),
+                  ),
+                ),
               );
             },
           ),
@@ -4078,7 +4136,13 @@ class _ShellState extends State<Shell>
     // 包装层保持不变，切换动画目标时不能销毁被覆盖页面的 State。
     //
     // 位移进度由动画局部更新，重绘边界放在位移内侧，复用页面绘制结果。
-    final cachedSwipeChild = RepaintBoundary(child: swipeChild);
+    final cachedSwipeChild = RepaintBoundary(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {},
+        child: swipeChild,
+      ),
+    );
     // static const：18dp 左缘线性渐变阴影条，与 IosSubpageStack /
     // IosEdgeSwipeBack 同一观感；零全屏高斯模糊，零每帧对象重建。
     const shadowBoxDecoration = BoxDecoration(
@@ -4121,6 +4185,19 @@ class _ShellState extends State<Shell>
         );
       },
     );
+    // 视差只改外层的位移和遮罩。焦点与时钟只在切换可见性时更新。
+    Widget page({required bool visible}) => ExcludeFocus(
+      excluding: !visible || isClosing,
+      child: TickerMode(
+        enabled: visible && (!isClosing || layer == _Layer.nowPlaying),
+        child: IgnorePointer(
+          ignoring: !visible || isClosing,
+          child: content,
+        ),
+      ),
+    );
+    late final visiblePage = page(visible: true);
+    late final hiddenPage = page(visible: false);
     // 栈顶在进场/退场时，它**下面那一层**也要一起显示：否则过渡期会先露出
     // 更底下的 Tab 页（例：从歌单进播放页，收起时先闪一下「首页」才跳回歌单）。
     // 边缘跟手返回时同理：紧挨栈顶下面那一层要露出来做视差。
@@ -4139,8 +4216,7 @@ class _ShellState extends State<Shell>
         animation: idx == topIdx - 1
             ? _layerParallaxEntries
             : const AlwaysStoppedAnimation<double>(1),
-        child: content,
-        builder: (context, inner) {
+        builder: (context, _) {
           final bool animatingTop =
               (_animEntryId == _topEntry?.id && _layerEnter.value < 1) ||
               (_topLayer == _Layer.nowPlaying &&
@@ -4162,7 +4238,6 @@ class _ShellState extends State<Shell>
           // 把被盖住的搜索页整棵重挂（搜索词/结果全丢）。
           double underShift = 0;
           double underDim = 0;
-          double underScale = 1.0;
           if (show && edgeSwiping && edgeP > 0) {
             underShift = edgeSwipeUnderlayShift(edgeP, screenWidth);
             underDim = 0.14 * (1 - edgeP);
@@ -4177,16 +4252,17 @@ class _ShellState extends State<Shell>
               underDim = 0.10 * topT;
             }
           }
+          final clipSearch = show &&
+              layer == _Layer.search &&
+              idx == topIdx - 1 &&
+              _topLayer == _Layer.artist &&
+              !(edgeSwiping && animatingTop);
           final Widget shown = Stack(
             fit: StackFit.expand,
             children: <Widget>[
-              Transform.scale(
-                scale: underScale,
-                alignment: Alignment.center,
-                child: Transform.translate(
-                  offset: Offset(underShift, 0),
-                  child: inner,
-                ),
+              Transform.translate(
+                offset: Offset(underShift, 0),
+                child: show ? visiblePage : hiddenPage,
               ),
               if (underDim > 0.001)
                 IgnorePointer(
@@ -4196,21 +4272,19 @@ class _ShellState extends State<Shell>
                 ),
             ],
           );
-          return Offstage(
-            offstage: !show &&
-                !(_topLayer == _Layer.nowPlaying && idx == topIdx - 1),
-            child: ExcludeFocus(
-              excluding: !show || isClosing,
-              child: TickerMode(
-                enabled: show,
-                child: IgnorePointer(
-                  ignoring: !show || isClosing,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {},
-                    child: shown,
-                  ),
-                ),
+          // 视差更新时不把更下层的背景和已覆盖的页面一同标脏。
+          return RepaintBoundary(
+            child: Offstage(
+              offstage: !show &&
+                  !(_topLayer == _Layer.nowPlaying && idx == topIdx - 1),
+              child: ClipRect(
+                clipBehavior: clipSearch ? Clip.hardEdge : Clip.none,
+                clipper: clipSearch
+                    ? _SearchRevealClipper(
+                        edgeSwiping ? edgeP : 1 - _layerEnter.value,
+                      )
+                    : null,
+                child: shown,
               ),
             ),
           );
@@ -4438,7 +4512,7 @@ class _ShellState extends State<Shell>
             if (_visitedTabs.contains(i))
               TickerMode(
                 enabled: i == _tabIndex,
-                child: _TabTree(
+                child: _CachedTree(
                   listenable: _state.structuralChanges,
                   active: i == _tabIndex && _layerStack.isEmpty,
                   inputs: (_pal, widget.rules, _effectiveThemeController),
@@ -4549,15 +4623,14 @@ class _ShellState extends State<Shell>
   }
 }
 
-/// 管理主 Tab 视图树在未被覆盖时响应 [AppState] 更新，
-/// 被全屏覆盖（播放/搜索）期间暂停触发 setState 重绘，并在切回前台时按需同步最新状态。
-class _TabTree extends StatefulWidget {
+/// 复用主 Tab 或底栏，输入或结构状态变化时才更新。被覆盖的 Tab 在恢复时同步。
+class _CachedTree extends StatefulWidget {
   final Listenable listenable;
   final bool active;
   final Object inputs;
   final Widget Function() builder;
 
-  const _TabTree({
+  const _CachedTree({
     required this.listenable,
     required this.active,
     required this.inputs,
@@ -4565,10 +4638,10 @@ class _TabTree extends StatefulWidget {
   });
 
   @override
-  State<_TabTree> createState() => _TabTreeState();
+  State<_CachedTree> createState() => _CachedTreeState();
 }
 
-class _TabTreeState extends State<_TabTree> {
+class _CachedTreeState extends State<_CachedTree> {
   Widget? _page;
   bool _dirty = true;
 
@@ -4579,7 +4652,7 @@ class _TabTreeState extends State<_TabTree> {
   }
 
   @override
-  void didUpdateWidget(covariant _TabTree oldWidget) {
+  void didUpdateWidget(covariant _CachedTree oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.listenable != widget.listenable) {
       oldWidget.listenable.removeListener(_onStateChange);

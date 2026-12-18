@@ -235,187 +235,173 @@ class MeiloDock extends StatelessWidget {
             ? _tabSpecsCache!.specs
             : _buildTabSpecs(tabs, tabsKey, showLabels, ink);
 
-        return AnimatedBuilder(
-          animation: morph,
-          builder: (context, _) {
-            final progress = morph.value.clamp(0.0, 1.0);
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            // 四格条只按展开尺寸排版。中途改变宽高会让库里每个标签、
+            // 焦点和手势组件逐帧重建，透明后仍会继续触发内部弹簧。
+            final width = math.max(0.0, constraints.maxWidth - height - gap);
+            final perTab = tabsSpec.isEmpty ? width : width / tabsSpec.length;
+            Widget bar(GlassQuality quality) => RepaintBoundary(
+              child: GlassTabBar.minimizable(
+                tabs: tabsSpec,
+                selectedIndex: index,
+                onTabSelected: onSelected,
+                // 永不进入库的收起分支：收起态见下面自己的圆。
+                minimized: false,
+                onMinimizedTabTap: onExpand,
+                // 只占落位、不画玻璃：四格条按每格宽度收在左侧，
+                // 右侧那块由共享搜索圆接管（见上方注释）。
+                tabWidth: perTab,
+                barHeight: height,
+                minimizedBarHeight: kDockCompactDiameter,
+                barBorderRadius: radius,
+                // 外距（dockSide / dockBottom）与行高都由 Shell 给，组件内不再留。
+                horizontalPadding: 0,
+                verticalPadding: 0,
+                spacing: gap,
+                tabPadding: const EdgeInsets.symmetric(
+                  horizontal: 4,
+                ),
+                iconLabelSpacing: 4,
+                iconSize: MeiloSkin.dockIcon,
+                labelFontSize: showLabels
+                    ? MeiloSkin.dockLabel
+                    : 0,
+                selectedLabelStyle: label.copyWith(
+                  color: accentColor,
+                ),
+                unselectedLabelStyle: label.copyWith(
+                  color: ink.withValues(alpha: 0.72),
+                ),
+                selectedIconColor: accentColor,
+                unselectedIconColor: ink.withValues(
+                  alpha: 0.72,
+                ),
+                // 选中胶囊是半透白（白 α 0.30 / 0.22，见
+                // `dockIndicatorColor`）：底色透出玻璃，图标与
+                // 文字仍吃封面的动态换色；只有 `selectedIconColor`
+                // / `selectedLabelStyle` 着色，块本身不吃 accent。
+                indicatorColor: dockIndicatorColor(dark),
+                // 整条底栏不再施加彩色交互光晕：那层色会把玻璃面
+                // 渲染成一块带色塑料，与「中性透镜」的口径冲突。
+                interactionGlowColor: null,
+                showIndicator: true,
+                quality: quality,
+                settings: settings,
+                enableBlend: false,
+                groupBackdrop: true,
+                pressScale: 1.02,
+              ),
+            );
+
+            late final restingBar = bar(GlassQuality.premium);
+            late final movingBar = bar(GlassQuality.standard);
             final reduced = Motion.reduced(context);
-            // navHide 中途的整条 Dock 在父级分数 Opacity(saveLayer) 里：premium
-            // 会在离屏层内再抓一遍全屏背景（明显掉帧）。只在这段窗口降档，
-            // 静止/落定仍走 premium 真玻璃。
-            final GlassQuality effectiveQuality = navGlassQuality(
-              progress,
-            ) == GlassQuality.standard ||
-                    fading
-                ? GlassQuality.standard
-                : GlassQuality.premium;
-            // 这一帧的底栏高度：展开 60（= [MeiloSkin.dockHeight]）→ 合并 50
-            // （与迷你条、两颗紧凑圆同高）。
-            final double dockHeight = lerpDouble(
-              height,
-              kDockCompactDiameter,
-              progress,
-            )!;
-            // P1-5：右侧搜索圆的直径走**同一条**插值（展开 60 → 紧凑 50，
-            // 与导航栏等高 → 与迷你条等高），行高只有一个来源。
-            // 关键是它不再参与下面那层 `Transform.scale(scaleX: …)`：搜索圆全程
-            // 钉在 right: 0，只缩直径，不横向压扁、也不左移 —— 所以过渡里不会出现
-            // 「大圆被压扁 + 小圆淡入」两枚同时可见的搜索圆。
-            final double searchDiameter = dockHeight;
-            // 两态**同时常驻**，只做透明度交叉：
-            //  · 展开态用库的 minimizable，但始终 `minimized: false` —— 库一旦由
-            //    假变真会把整棵子树换成另一块玻璃（内部 `if (isSearchActive)` 那条），
-            //    新玻璃首绘那一帧就是用户说的「一帧白」。
-            //  · 紧凑态自己画：左侧选中圆恒 50、只淡入淡出（缩到底那一帧一行三件同高）；
-            //    右侧搜索圆不淡入淡出，它是展开态那颗本身，只跟着 [searchDiameter] 收。
-            // 两端 opacity 是 0 / 1：Flutter 在 0 时直接跳过绘制，静止态只有一棵
-            // 玻璃面在跑；只有过渡那 200~300ms 两边同时在场。
-            return SizedBox(
-              // 行高跟着形变从 60 收到 50（= 迷你条高）：2026-11-23 YG 的口径是
-              // 「合并也变成 50，就是导航栏缩小成和播放条一样高的」。这里高度只有
-              // 一个来源（本 SizedBox + 库的 barHeight），库内部不再自己收高，
-              // 两条几何不会打架（2026-11-17 那帧白就是这么来的）。
-              height: dockHeight,
-              child: Stack(
-                children: <Widget>[
-                  // 展开态四格条：重叠交叉淡出 + 水平收缩，朝左侧紧凑圆液态收拢。
-                  //
-                  // 这里**不再**给 `GlassTabBar.minimizable` 传 `trailingButton`
-                  // 的透明假按钮（原 `Opacity(0, Icon(search))`）：那颗药丸本身是
-                  // 一整套完整的液态玻璃圆着色器，正好叠在右侧共享搜索圆的
-                  // `_CompactGlassCircle` 正下方 —— 同一位置双份玻璃。改成用
-                  // `tabWidth` 给四格条留出与原来完全一致的右侧落位（`总宽 −
-                  // 搜索圆直径 − 缝`，与原 trailing 药丸预留的 `barHeight + gap`
-                  // 逐像素相同），却少画一层玻璃。
-                  _MorphFade(
-                    opacity: dockBarFadeOpacity(progress),
-                    child: Transform.scale(
-                      key: const Key('dock-bar-morph-scale'),
-                      alignment: Alignment.centerLeft,
-                      scaleX: dockBarMorphScaleX(progress, reduced: reduced),
-                      scaleY: 1.0,
-                      child: IgnorePointer(
-                        ignoring: progress > 0.45,
-                        child: LayoutBuilder(
-                          builder: (context, barConstraints) {
-                            // 右侧留给共享搜索圆：直径 + 一道缝（与原库内
-                            // trailing 药丸的 `targetH + spacing` 一致）。
-                            final double reserved = searchDiameter + gap;
-                            final double inner = math.max(
-                              0.0,
-                              barConstraints.maxWidth - reserved,
-                            );
-                            final double perTab = tabsSpec.isEmpty
-                                ? inner
-                                : inner / tabsSpec.length;
-                            return GlassTabBar.minimizable(
-                              tabs: tabsSpec,
-                              selectedIndex: index,
-                              onTabSelected: onSelected,
-                              // 永不进入库的收起分支：收起态见下面自己的圆。
-                              minimized: false,
-                              onMinimizedTabTap: onExpand,
-                              // 只占落位、不画玻璃：四格条按每格宽度收在左侧，
-                              // 右侧那块由共享搜索圆接管（见上方注释）。
-                              tabWidth: perTab,
-                              barHeight: dockHeight,
-                              minimizedBarHeight: kDockCompactDiameter,
-                              barBorderRadius: radius,
-                              // 外距（dockSide / dockBottom）与行高都由 Shell 给，组件内不再留。
-                              horizontalPadding: 0,
-                              verticalPadding: 0,
-                              spacing: gap,
-                              tabPadding: const EdgeInsets.symmetric(
-                                horizontal: 4,
+            return AnimatedBuilder(
+              animation: morph,
+              builder: (context, _) {
+                final progress = morph.value.clamp(0.0, 1.0);
+                final effectiveQuality = fading
+                    ? GlassQuality.standard
+                    : navGlassQuality(progress);
+                final dockHeight = lerpDouble(
+                  height,
+                  kDockCompactDiameter,
+                  progress,
+                )!;
+                final searchDiameter = dockHeight;
+                final opacity = dockBarFadeOpacity(progress);
+                // 搜索圆收窄时让出的宽度仍由四格条占用，缩放原点固定在左上角。
+                final stretch = width > 0 ? 1 + (height - dockHeight) / width : 1.0;
+                return SizedBox(
+                  height: dockHeight,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: <Widget>[
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        width: width,
+                        height: height,
+                        child: _MorphFade(
+                          opacity: opacity,
+                          child: Transform.scale(
+                            key: const Key('dock-bar-morph-scale'),
+                            alignment: Alignment.topLeft,
+                            scaleX: dockBarMorphScaleX(progress, reduced: reduced),
+                            scaleY: dockHeight / height,
+                            child: Transform.scale(
+                              alignment: Alignment.topLeft,
+                              scaleX: stretch,
+                              scaleY: 1,
+                              child: IgnorePointer(
+                                ignoring: progress > 0.45,
+                                child: TickerMode(
+                                  enabled: opacity > 0,
+                                  child: effectiveQuality == GlassQuality.premium
+                                      ? restingBar
+                                      : movingBar,
+                                ),
                               ),
-                              iconLabelSpacing: 4,
-                              iconSize: MeiloSkin.dockIcon,
-                              labelFontSize: showLabels
-                                  ? MeiloSkin.dockLabel
-                                  : 0,
-                              selectedLabelStyle: label.copyWith(
-                                color: accentColor,
-                              ),
-                              unselectedLabelStyle: label.copyWith(
-                                color: ink.withValues(alpha: 0.72),
-                              ),
-                              selectedIconColor: accentColor,
-                              unselectedIconColor: ink.withValues(
-                                alpha: 0.72,
-                              ),
-                              // 选中胶囊是半透白（白 α 0.30 / 0.22，见
-                              // `dockIndicatorColor`）：底色透出玻璃，图标与
-                              // 文字仍吃封面的动态换色；只有 `selectedIconColor`
-                              // / `selectedLabelStyle` 着色，块本身不吃 accent。
-                              indicatorColor: dockIndicatorColor(dark),
-                              // 整条底栏不再施加彩色交互光晕：那层色会把玻璃面
-                              // 渲染成一块带色塑料，与「中性透镜」的口径冲突。
-                              interactionGlowColor: null,
-                              showIndicator: true,
-                              quality: effectiveQuality,
-                              settings: settings,
-                              enableBlend: false,
-                              groupBackdrop: true,
-                              pressScale: 1.02,
-                            );
-                          },
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      // 紧凑圆：选中 Tab（常驻挂载）。
+                      Positioned(
+                        left: 0,
+                        // 居中在当帧行高里：p=0 时行高 60、圆 50，顶到 5；落定后行高
+                        // 也是 50，两者重合，正好与迷你条同高。
+                        top: (dockHeight - kDockCompactDiameter) / 2,
+                        width: kDockCompactDiameter,
+                        height: kDockCompactDiameter,
+                        child: _CompactGlassCircle(
+                          key: const Key('dock-compact-tab'),
+                          dark: dark,
+                          settings: settings,
+                          quality: effectiveQuality,
+                          icon: tabs[index].activeIcon ?? tabs[index].icon,
+                          // 紧凑圆同样只染图标：玻璃面本身保持中性，
+                          // 不再叠一层封面色径向洗光（那块色让选中态变成「彩色圆」）。
+                          color: accentColor,
+                          semantic: tabs[index].label,
+                          onTap: onExpand,
+                          visible: dockCompactCircleOpacity(progress),
+                          scale: dockCompactCircleScale(progress, reduced: reduced),
+                        ),
+                      ),
+                      // 搜索圆（P1-5）：展开态与紧凑态**共用这一枚**，钉死在 right: 0，
+                      // 而且不在上面那层 Transform.scale 里 —— 形变途中它只按
+                      // [searchDiameter] 收直径（60 → 50），既不横向压扁也不左移，
+                      // 所以过渡里始终只有一枚可见的搜索圆。
+                      Positioned(
+                        right: 0,
+                        top: (dockHeight - searchDiameter) / 2,
+                        width: searchDiameter,
+                        height: searchDiameter,
+                        child: _CompactGlassCircle(
+                          key: const Key('dock-compact-search'),
+                          // 既有测试按这个 key 找「轻量档的搜索圆」；轻量档自己的圆已经
+                          // 撤掉了（那也是被压扁的那一颗），搜索圆全场只剩这一枚，
+                          // 于是 key 落在共享圆的点按层上。
+                          buttonKey: const Key('dock-lightweight-search'),
+                          dark: dark,
+                          settings: settings,
+                          quality: effectiveQuality,
+                          diameter: searchDiameter,
+                          icon: AppIcons.search,
+                          color: ink.withValues(alpha: 0.72),
+                          semantic: '搜索',
+                          onTap: onSearch,
+                          // 它就是展开态那颗搜索圆，全程在场：不再淡入淡出，
+                          // 也不做绽放缩放（直径已经由 searchDiameter 承担形变）。
+                          visible: 1.0,
+                        ),
+                      ),
+                    ],
                   ),
-                  // 紧凑圆：选中 Tab（常驻挂载）。
-                  Positioned(
-                    left: 0,
-                    // 居中在当帧行高里：p=0 时行高 60、圆 50，顶到 5；落定后行高
-                    // 也是 50，两者重合，正好与迷你条同高。
-                    top: (dockHeight - kDockCompactDiameter) / 2,
-                    width: kDockCompactDiameter,
-                    height: kDockCompactDiameter,
-                    child: _CompactGlassCircle(
-                      key: const Key('dock-compact-tab'),
-                      dark: dark,
-                      settings: settings,
-                      quality: effectiveQuality,
-                      icon: tabs[index].activeIcon ?? tabs[index].icon,
-                      // 紧凑圆同样只染图标：玻璃面本身保持中性，
-                      // 不再叠一层封面色径向洗光（那块色让选中态变成「彩色圆」）。
-                      color: accentColor,
-                      semantic: tabs[index].label,
-                      onTap: onExpand,
-                      visible: dockCompactCircleOpacity(progress),
-                      scale: dockCompactCircleScale(progress, reduced: reduced),
-                    ),
-                  ),
-                  // 搜索圆（P1-5）：展开态与紧凑态**共用这一枚**，钉死在 right: 0，
-                  // 而且不在上面那层 Transform.scale 里 —— 形变途中它只按
-                  // [searchDiameter] 收直径（60 → 50），既不横向压扁也不左移，
-                  // 所以过渡里始终只有一枚可见的搜索圆。
-                  Positioned(
-                    right: 0,
-                    top: (dockHeight - searchDiameter) / 2,
-                    width: searchDiameter,
-                    height: searchDiameter,
-                    child: _CompactGlassCircle(
-                      key: const Key('dock-compact-search'),
-                      // 既有测试按这个 key 找「轻量档的搜索圆」；轻量档自己的圆已经
-                      // 撤掉了（那也是被压扁的那一颗），搜索圆全场只剩这一枚，
-                      // 于是 key 落在共享圆的点按层上。
-                      buttonKey: const Key('dock-lightweight-search'),
-                      dark: dark,
-                      settings: settings,
-                      quality: effectiveQuality,
-                      diameter: searchDiameter,
-                      icon: AppIcons.search,
-                      color: ink.withValues(alpha: 0.72),
-                      semantic: '搜索',
-                      onTap: onSearch,
-                      // 它就是展开态那颗搜索圆，全程在场：不再淡入淡出，
-                      // 也不做绽放缩放（直径已经由 searchDiameter 承担形变）。
-                      visible: 1.0,
-                    ),
-                  ),
-                ],
-              ),
+                );
+              },
             );
           },
         );

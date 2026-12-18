@@ -6,6 +6,7 @@ import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' show GlassBackdropGroup;
 
 import '../artist_detail.dart';
 import '../core/meilo_skin.dart';
@@ -1213,10 +1214,17 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
                         ),
                       ),
               ),
-              _topBar(
-                heroHeight: heroHeight,
-                topInset: topInset,
-                title: detail?.profile.name ?? widget.row.title,
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: GlassBackdropGroup(
+                  child: _topBar(
+                    heroHeight: heroHeight,
+                    topInset: topInset,
+                    title: detail?.profile.name ?? widget.row.title,
+                  ),
+                ),
               ),
             ],
           ),
@@ -1237,56 +1245,51 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           40.0,
           double.infinity,
         ).toDouble();
-    return Positioned(
-      top: 0,
-      left: 0,
-      right: 0,
-      child: DetailScrollTopBar(
-        scrollOffset: _offset,
-        topInset: topInset,
-        title: title,
-        titleKey: const ValueKey('artist-topbar-title'),
-        backdropKey: const ValueKey('artist-topbar-backdrop'),
-        tintFace: TintFace(_tint),
-        collapseStart: collapseStart,
-        collapseEnd: (collapseStart + 48)
-            .clamp(88.0, double.infinity)
-            .toDouble(),
-        leading: SizedBox(
-          width: 44,
-          height: 44,
-          child: Center(
-            child: IosGlassPillButton(
-              onTap: widget.onClose,
-              semanticLabel: '返回',
-              dark: true,
-              width: 38,
-              height: 38,
-              child: const KeyedSubtree(
-                key: ValueKey('artist-back'),
-                child: Icon(
-                  AppIcons.playlistBack,
-                  size: MeiloSkin.fabIcon,
-                  color: Colors.white,
-                ),
+    return DetailScrollTopBar(
+      scrollOffset: _offset,
+      topInset: topInset,
+      title: title,
+      titleKey: const ValueKey('artist-topbar-title'),
+      backdropKey: const ValueKey('artist-topbar-backdrop'),
+      tintFace: TintFace(_tint),
+      collapseStart: collapseStart,
+      collapseEnd: (collapseStart + 48)
+          .clamp(88.0, double.infinity)
+          .toDouble(),
+      leading: SizedBox(
+        width: 44,
+        height: 44,
+        child: Center(
+          child: IosGlassPillButton(
+            onTap: widget.onClose,
+            semanticLabel: '返回',
+            dark: true,
+            width: 38,
+            height: 38,
+            child: const KeyedSubtree(
+              key: ValueKey('artist-back'),
+              child: Icon(
+                AppIcons.playlistBack,
+                size: MeiloSkin.fabIcon,
+                color: Colors.white,
               ),
             ),
           ),
         ),
-        trailing: <Widget>[
-          SizedBox(
-            width: 44,
-            height: 44,
-            child: Center(child: _topBarFavorite()),
-          ),
-          const SizedBox(width: 8),
-          SizedBox(
-            width: 44,
-            height: 44,
-            child: Center(child: _topBarMore()),
-          ),
-        ],
       ),
+      trailing: <Widget>[
+        SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(child: _topBarFavorite()),
+        ),
+        const SizedBox(width: 8),
+        SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(child: _topBarMore()),
+        ),
+      ],
     );
   }
 
