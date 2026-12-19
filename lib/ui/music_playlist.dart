@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
@@ -18,6 +18,8 @@ import 'detail_scroll_header.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
+import '../library_playlist.dart';
+import '../playlist_pages.dart';
 import '../library_store.dart';
 import '../music_feed.dart';
 import '../models.dart';
@@ -109,13 +111,19 @@ class MusicPlaylistPage extends StatefulWidget {
 
 class _MusicPlaylistPageState extends State<MusicPlaylistPage>
     with TickerProviderStateMixin {
-  List<MusicSong>? _songs;
+  PlaylistPages? _pages;
+  ValueListenable<TickerModeData>? _waitingForVisibility;
+  List<MusicSong>? get _songs => _pages?.songs;
   String? _error;
   bool _busy = false;
   bool _favorite = false;
   bool _accountBusy = false;
-  bool _moreBusy = false;
-  bool _moreDone = false;
+  bool get _moreBusy => _pages?.busy ?? false;
+  bool get _pageFailed => _pages?.failed ?? false;
+  int get _offset => _pages?.offset ?? 0;
+  bool get _hasMore => _pages?.hasMore ?? false;
+  bool _downloadingAll = false;
+  Timer? _searchTimer;
   bool _expanded = false;
   int _loadGen = 0;
 
@@ -126,10 +134,6 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
   /// 歌单内查找与排序（只看视图，不改 [MusicPlaylist] 的原始曲目顺序）。
   String _query = '';
   PlaylistSortMode _sortMode = PlaylistSortMode.defaultOrder;
-
-  /// 上一批回来多少首：源站没给总首数时（[MusicPlaylist.trackCount] 为 0），
-  /// 靠它判断「这一页是满的，可能还有下一页」。
-  int _lastBatch = 0;
 
   /// 整页底色：从歌单封面抽一颗主色，归一化后铺满整页（与专辑页、歌手页
   /// 同一配方，见 [TintFace]）。抽不到色就用兜底的中性深灰蓝。
@@ -178,8 +182,26 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
     updatePlaylistScrollOffset(_scroll.offset, _scrollOffset);
   }
 
+  // 后台补队列可以继续，歌单被盖住时只在重新可见后刷新一次列表。
+  void _onPagesChanged() {
+    if (!mounted) return;
+    final mode = TickerMode.getValuesNotifier(context);
+    if (!mode.value.enabled) {
+      if (_waitingForVisibility == mode) return;
+      _waitingForVisibility?.removeListener(_onPagesChanged);
+      _waitingForVisibility = mode..addListener(_onPagesChanged);
+      return;
+    }
+    _waitingForVisibility?.removeListener(_onPagesChanged);
+    _waitingForVisibility = null;
+    setState(() {});
+  }
+
   @override
   void dispose() {
+    _waitingForVisibility?.removeListener(_onPagesChanged);
+    _pages?.onChanged = null;
+    _searchTimer?.cancel();
     _tintGen++;
     _tintTimer?.cancel();
     _tintTimer = null;
@@ -220,19 +242,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
     return result;
   }
 
-  LibraryEntry get _entry {
-    final pl = widget.playlist;
-    return LibraryEntry(
-      kind: LibraryKind.playlist,
-      sourceId: pl.source.id,
-      id: pl.mid.isNotEmpty ? pl.mid : '${pl.id}',
-      name: pl.name,
-      cover: pl.cover,
-      artist: pl.desc,
-      trackCount: pl.trackCount,
-      quality: pl.quality,
-    );
-  }
+  LibraryEntry get _entry => playlistEntry(widget.playlist);
 
   Future<void> _loadFavorite() async {
     try {
@@ -276,13 +286,53 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
     }
   }
 
-  void _downloadAll() {
-    final songs = _songs;
-    if (songs == null || songs.isEmpty) return;
+  Future<void> _downloadAll() async {
+    if (_downloadingAll || (_songs?.isEmpty ?? true)) return;
     final cb = widget.onDownloadAll;
     if (cb == null) return;
-    cb(songs);
-    showToast('已加入下载队列 · ${songs.length} 首');
+    if (widget.playlist.source == MusicPlatform.migu) {
+      showToast('咪咕音源暂不支持下载');
+      return;
+    }
+    final gen = _loadGen;
+    setState(() => _downloadingAll = true);
+    try {
+      await _fillPages();
+      if (!mounted || gen != _loadGen) return;
+      if (_hasMore || _pageFailed) {
+        showToast('曲目未能全部取完，请重试');
+        return;
+      }
+      final songs = _songs!
+          .where((song) => song.source != MusicPlatform.migu)
+          .toList(growable: false);
+      if (songs.isEmpty) {
+        showToast('咪咕音源暂不支持下载');
+        return;
+      }
+      cb(songs);
+      showToast('已加入下载队列 · ${songs.length} 首');
+    } finally {
+      if (mounted) setState(() => _downloadingAll = false);
+    }
+  }
+
+  void _queryChanged(String value) {
+    _searchTimer?.cancel();
+    setState(() => _query = value);
+    if (value.trim().isEmpty || !_hasMore) return;
+    _searchTimer = Timer(
+      const Duration(milliseconds: 300),
+      () => _fillPages(query: value),
+    );
+  }
+
+  Future<void> _fillPages({String? query}) async {
+    final gen = _loadGen;
+    while (mounted && gen == _loadGen && _hasMore) {
+      if (query != null && _query != query) return;
+      if (!await _loadMore()) return;
+    }
   }
 
   Future<void> _load() async {
@@ -295,10 +345,12 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
       final songs = await fetch(widget.playlist);
       if (!mounted || gen != _loadGen) return;
       setState(() {
-        _songs = songs;
-        _lastBatch = songs.length;
-        _moreDone = false;
-        _moreBusy = false;
+        _pages?.onChanged = null;
+        _pages = PlaylistPages(
+          widget.playlist,
+          songs,
+          fetchPage: widget.pageFetcher,
+        )..onChanged = _onPagesChanged;
         _error = songs.isEmpty ? '这个歌单没有取到曲目' : null;
       });
       // 封面与标题在骨架屏里已经可见：数据回来时保持稳定，避免「先透明
@@ -316,95 +368,53 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
     }
   }
 
-  /// 「加载更多」：再要一页曲目接到尾巴上。
-  ///
-  /// 网易云一次给 200 首、酷狗歌单一次只给 40 首却常有几百首，所以这页必须
-  /// 能翻。回来空表就把那行键收起来，不留一颗按了没反应的键。
-  Future<void> _loadMore() async {
-    final songs = _songs;
-    if (songs == null || _moreBusy || _moreDone) return;
-    final gen = _loadGen;
-    setState(() => _moreBusy = true);
-    try {
-      final fetch =
-          widget.pageFetcher ??
-          (MusicPlaylist pl, int offset) =>
-              MusicFeed.songsPage(pl, offset: offset);
-      final next = await fetch(widget.playlist, songs.length);
-      if (!mounted || gen != _loadGen) return;
-      setState(() {
-        if (next.isEmpty) {
-          _moreDone = true;
-        } else {
-          final seen = <String>{for (final s in songs) s.playRid};
-          _songs = <MusicSong>[
-            ...songs,
-            ...next.where((s) => seen.add(s.playRid)),
-          ];
-        }
-        _lastBatch = next.length;
-      });
-    } catch (_) {
-      // 取不回来就留着那行键，用户还能再点一次。
-    } finally {
-      if (mounted && gen == _loadGen) setState(() => _moreBusy = false);
-    }
-  }
+  Future<bool> _loadMore() => _pages!.loadMore();
 
   /// 档案行说「417 首」而列表只有一屏：剩下的数印在「加载更多」那行上。
   int get _leftCount {
     final total = widget.playlist.trackCount;
-    final left = total - (_songs?.length ?? 0);
+    final left = total - _offset;
     return left < 0 ? 0 : left;
   }
 
-  bool get _hasMore {
-    if (_moreDone) return false;
-    final songs = _songs;
-    if (songs == null || songs.isEmpty) return false;
+  String get _progress {
     final total = widget.playlist.trackCount;
-    if (total > 0) return songs.length < total;
-    return _lastBatch >= 20;
+    return total > 0 ? '$_offset/$total' : '$_offset 首';
+  }
+
+  bool get _showMoreRow {
+    if (!_hasMore) return false;
+    if (_pageFailed) return true;
+    // 查找和下载会主动查到空页。普通浏览继续沿用未知总数时的满页判断。
+    if (_query.trim().isNotEmpty) return false;
+    return _moreBusy || widget.playlist.trackCount > 0 || _offset >= 20;
   }
 
   Future<void> _play(MusicSong song, {bool shuffle = false}) async {
     if (_busy) return;
-    // 先把真正要起播的那首定下来再拦截：随机播放时用户点的是任意一行，
-    // 之前只检查被点的 song，洗牌后起播曲可能是咪咕（无试听地址），
-    // 状态却已经写完、甚至已经开始 onOpenBook，造成时序错位。
-    final chosen = shuffle
-        ? ([...(_songs ?? const <MusicSong>[])]..shuffle(math.Random()))
-        : _songs;
-    if (shuffle && (chosen == null || chosen.isEmpty)) return;
-    final currentSong = shuffle ? chosen!.first : song;
-    if (currentSong.source == MusicPlatform.migu) {
+    final pages = _pages;
+    if (pages == null || pages.songs.isEmpty) return;
+    final songs = shuffle ? ([...pages.songs]..shuffle()) : pages.songs;
+    final start = shuffle ? 0 : songs.indexOf(song);
+    if (start < 0) return;
+    if (songs[start].source == MusicPlatform.migu) {
       showToast('咪咕没有试听地址');
       return;
     }
     setState(() => _busy = true);
     try {
-      // 随机播放：整张歌单一起入队，但队列顺序被打乱，指针落在 0。
-      final songs = chosen;
-      final current = currentSong;
-      final book = musicBook(current);
-      widget.state.adoptRemote(book);
-      // 点歌单里的某一首 = 从这一首开始顺序听完这张歌单。音乐模式的待播清单
-      // 就是靠这一步填满的：不排列表的话，放完一首就只能停在那里（听书模式
-      // 的「下一回」对单集专辑无意义）。整张列表一起入队，指针落在被点的那首。
-      if (songs != null && songs.length > 1) {
-        // 整张歌单一起收编进内存库 —— 不这么做的话，队列里除当前这首以外
-        // 全是「未知曲目」：待播清单要画封面和曲名，查的是 db，不是这份列表。
-        final books = [for (final s in songs) musicBook(s)];
-        widget.state.adoptMany(books);
-        widget.state.queue.setList(
-          [for (final b in books) QueueItem(b.id, 1)],
-          startAt: shuffle ? 0 : songs.indexOf(song),
-          shuffle: shuffle,
-        );
-      } else {
-        widget.state.queue.setSingle(book.id, 1);
+      // 当前歌曲也包含在首批里，入库一次即可。后续页只追加，不动播放指针。
+      final books = [for (final s in songs) musicBook(s)];
+      widget.state.adoptMany(books);
+      widget.state.queue.setList(
+        [for (final b in books) QueueItem(b.id, 1)],
+        startAt: start,
+        shuffle: shuffle,
+      );
+      if (widget.fetcher == null || widget.pageFetcher != null) {
+        unawaited(pages.appendToQueue(widget.state));
       }
-      await widget.onOpenBook(book.id);
+      await widget.onOpenBook(books[start].id);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -486,7 +496,11 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                               const SizedBox(height: 20),
                               _actions(),
                               const SizedBox(height: 22),
-                              IosSectionHeader('曲目 ${songs.length}'),
+                              IosSectionHeader(
+                                _downloadingAll
+                                    ? '正在获取曲目 $_progress'
+                                    : '曲目 ${songs.length}',
+                              ),
                               if (songs.isEmpty)
                                 Padding(
                                   padding: const EdgeInsets.symmetric(
@@ -502,8 +516,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                                   sortKey: const ValueKey('playlist-sort-btn'),
                                   query: _query,
                                   mode: _sortMode,
-                                  onQueryChanged: (v) =>
-                                      setState(() => _query = v),
+                                  onQueryChanged: _queryChanged,
                                   onModeChanged: (m) =>
                                       setState(() => _sortMode = m),
                                 ),
@@ -517,14 +530,23 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
                                       children: [
-                                        IosFooterText('歌单内没有匹配的歌曲'),
+                                        IosFooterText(
+                                          _pageFailed
+                                              ? '已加载的曲目中没有匹配的歌曲'
+                                              : _hasMore
+                                              ? '正在查找更多曲目…'
+                                              : '歌单内没有匹配的歌曲',
+                                        ),
                                         const SizedBox(height: 8),
                                         Pressable(
-                                          onTap: () => setState(() {
-                                            _query = '';
-                                            _sortMode =
-                                                PlaylistSortMode.defaultOrder;
-                                          }),
+                                          onTap: () {
+                                            _searchTimer?.cancel();
+                                            setState(() {
+                                              _query = '';
+                                              _sortMode =
+                                                  PlaylistSortMode.defaultOrder;
+                                            });
+                                          },
                                           builder: (context, pressed) => Text(
                                             '清空筛选',
                                             style:
@@ -558,8 +580,9 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                             itemBuilder: (context, index) =>
                                 _row(shown[index], index),
                           ),
-                          if (_hasMore) SliverToBoxAdapter(child: _moreRow()),
                         ],
+                        if (_showMoreRow)
+                          SliverToBoxAdapter(child: _moreRow()),
                         // 底栏高度运行时实测：订阅后换曲 / 迷你条出现时
                         // 留白立刻跟上。
                         ListenableBuilder(
@@ -617,13 +640,19 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
             iconColor: _favorite ? const Color(0xFFFF6B81) : Colors.white,
             onTap: _toggleFavorite,
           ),
-          if (widget.onDownloadAll != null) ...[
+          if (widget.onDownloadAll != null &&
+              widget.playlist.source != MusicPlatform.migu) ...[
             const SizedBox(width: 8),
             _glassCircle(
               key: const ValueKey('playlist-download'),
-              label: '下载全部',
+              label: _downloadingAll
+                  ? '正在获取曲目 $_progress'
+                  : '下载全部',
               icon: AppIcons.download,
-              onTap: (_songs?.isNotEmpty ?? false) ? _downloadAll : null,
+              loading: _downloadingAll,
+              onTap: (_songs?.isNotEmpty ?? false) && !_downloadingAll
+                  ? _downloadAll
+                  : null,
             ),
           ],
         ],
@@ -638,6 +667,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
     required IconData icon,
     required VoidCallback? onTap,
     Color iconColor = Colors.white,
+    bool loading = false,
   }) {
     final live = onTap != null;
     return IosGlassPillButton(
@@ -648,11 +678,13 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
       quality: GlassQuality.premium,
       semanticLabel: label,
       onTap: onTap,
-      child: Icon(
-        icon,
-        size: 20,
-        color: live ? iconColor : Colors.white.withValues(alpha: 0.45),
-      ),
+      child: loading
+          ? const CupertinoActivityIndicator(radius: 9, color: Colors.white)
+          : Icon(
+              icon,
+              size: 20,
+              color: live ? iconColor : Colors.white.withValues(alpha: 0.45),
+            ),
     );
   }
 
@@ -942,6 +974,10 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
         if (!mounted) return;
         await showAddToPlaylistSheet(context: context, song: song);
       case 'download':
+        if (song.source == MusicPlatform.migu) {
+          showToast('咪咕音源暂不支持下载');
+          return;
+        }
         widget.onDownloadAll?.call([song]);
         showToast('已加入下载队列 · 1 首');
     }
@@ -998,7 +1034,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
         onTap: () => unawaited(_shareSong(song)),
       ),
     ];
-    if (widget.onDownloadAll != null) {
+    if (widget.onDownloadAll != null && song.source != MusicPlatform.migu) {
       actions.add(
         IosContextAction(
           label: '下载这首歌',
@@ -1092,7 +1128,9 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
         dividerColor: Colors.white.withValues(alpha: 0.10),
         children: [
           IosListRow(
-            title: _moreBusy ? '正在取…' : '加载更多',
+            title: _moreBusy
+                ? '正在取…'
+                : (_pageFailed ? '加载失败，点击重试' : '加载更多'),
             titleColor: Colors.white,
             trailing: _moreBusy
                 ? SizedBox(
@@ -1110,7 +1148,11 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage>
                         .copyWith(color: Colors.white.withValues(alpha: 0.55)),
                   )
                 : null,
-            onTap: _moreBusy ? null : _loadMore,
+            onTap: _moreBusy
+                ? null
+                : _query.trim().isEmpty
+                ? _loadMore
+                : () => _fillPages(query: _query),
           ),
         ],
       ),

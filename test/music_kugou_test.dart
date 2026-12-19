@@ -7,6 +7,7 @@ import 'package:gt_listen/music_feed.dart';
 import 'package:gt_listen/music_kugou.dart';
 import 'package:gt_listen/music_platform.dart';
 import 'package:gt_listen/music_quality.dart';
+import 'package:gt_listen/music_search.dart' show parseKugouPlaylists;
 import 'package:gt_listen/source.dart';
 
 /// 酷狗的纯解析：榜单索引 / 曲目（rank 与 special 同形）/ 精选歌单 / 封面尺寸位。
@@ -56,6 +57,93 @@ void main() {
       expect(parseToplists(json, limit: 2).length, 2);
       expect(parseToplists({'data': 'x'}), isEmpty);
     });
+  });
+
+  test('榜单从 40 首首包切换为 50 首分页时只交回未读曲目', () async {
+    final client = KugouMusicClient(
+      coverLimit: 0,
+      getter: (uri, _) async {
+        final page = int.parse(uri.queryParameters['page']!);
+        final size = int.parse(uri.queryParameters['pagesize']!);
+        final start = (page - 1) * size;
+        return jsonEncode({
+          'data': {
+            'info': [
+              for (var i = start; i < start + size; i++)
+                {'hash': 'H$i', 'songname': '歌曲 $i', 'timelen': 180000},
+            ],
+          },
+        });
+      },
+    );
+    addTearDown(client.close);
+    const chart = MusicPlaylist(id: 1, name: '热歌', kind: 'toplist');
+    final first = await client.songs(chart);
+    final second = await client.songsPage(chart, offset: first.length);
+    final third = await client.songsPage(chart, offset: first.length + second.length);
+    expect(first, hasLength(40));
+    expect(second, hasLength(10));
+    expect([...first, ...second, ...third].map((s) => s.name),
+        List.generate(100, (i) => '歌曲 $i'));
+  });
+
+  test('榜单过滤第 45 条无效数据后继续取到第 100 条', () async {
+    final calls = <(int, int)>[];
+    final client = KugouMusicClient(
+      coverLimit: 0,
+      getter: (uri, _) async {
+        final page = int.parse(uri.queryParameters['page']!);
+        final size = int.parse(uri.queryParameters['pagesize']!);
+        calls.add((page, size));
+        final start = (page - 1) * size;
+        return jsonEncode({
+          'data': {
+            'info': [
+              for (var i = start; i < start + size && i < 100; i++)
+                {'hash': i == 44 ? '' : 'H$i', 'songname': '歌曲 $i', 'timelen': 180000},
+            ],
+          },
+        });
+      },
+    );
+    addTearDown(client.close);
+    const chart = MusicPlaylist(id: 1, name: '热歌', kind: 'toplist');
+    var page = await client.songs(chart) as MusicSongPage;
+    final tracks = [...page];
+    while (page.hasMore) {
+      expect(calls.length, lessThan(5));
+      page = await client.songsPage(chart, offset: page.nextOffset) as MusicSongPage;
+      tracks.addAll(page);
+    }
+    expect(tracks.map((s) => s.name), [for (var i = 0; i < 100; i++) if (i != 44) '歌曲 $i']);
+    expect(calls, [(1,40),(1,50),(2,50),(3,50)]);
+  });
+
+  test('从搜索打开的 special 歌单可翻页，整页无效时继续前进', () async {
+    final playlist = parseKugouPlaylists(
+      '{"status":1,"data":{"info":[{"specialid":123,"specialname":"夜跑","songcount":90}]}}',
+    ).single.playlist!;
+    final pages = <int>[];
+    final client = KugouMusicClient(getter: (uri, _) async {
+      final page = int.parse(uri.queryParameters['page']!);
+      pages.add(page);
+      return jsonEncode({'data':{'total':90, 'info':[
+        for (var i = 0; i < (page == 2 ? 40 : 10); i++)
+          {'hash':page == 2 ? '' : 'H$i','songname':'歌曲 $i'},
+      ]}});
+    });
+    addTearDown(client.close);
+    final result = await client.songsPage(playlist, offset: 40) as MusicSongPage;
+    expect(pages, [2,3]);
+    expect(result, hasLength(10));
+    expect(result.nextOffset, 90);
+    expect(result.hasMore, isFalse);
+  });
+
+  test('榜单业务失败向上抛出，不把失败当作末页', () async {
+    final client = KugouMusicClient(getter: (_,_) async => '{"status":0,"errcode":20028}');
+    addTearDown(client.close);
+    await expectLater(client.songsPage(const MusicPlaylist(id: 1, name: '榜', kind: 'toplist'), offset: 50), throwsA(isA<MusicFeedException>()));
   });
 
   group('parseRankSongs', () {
@@ -611,7 +699,7 @@ String _oneRank(String name, String? filename) => jsonEncode(<String, Object?>{
         'hash': 'H1',
         'songname': name,
         'timelen': 180000,
-        if (filename != null) 'filename': filename,
+        'filename': ?filename,
       },
     ],
   },

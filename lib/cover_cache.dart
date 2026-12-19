@@ -57,9 +57,9 @@ class CoverCache {
   /// 当前封面缓存占用：多少张、多少字节。
   ///
   /// 口径与 [pathFor] 一致（一个 url 一张 `.img`；`.part` 是没下完的半截，
-  /// 不计入）。读不出来就当没有 —— 设置页的「我的缓存」是只读统计，
-  /// 不该把那一页带崩。
-  static Future<CacheUsage> usage() async {
+  /// 不计入）。只读统计默认吞掉扫描错误，避免把设置页带崩；清理后的核验
+  /// 要传 [strict]，免得把扫描失败误报成「已经清空」。
+  static Future<CacheUsage> usage({bool strict = false}) async {
     var bytes = 0;
     var count = 0;
     try {
@@ -71,6 +71,7 @@ class CoverCache {
         count += 1;
       }
     } catch (_) {
+      if (strict) rethrow;
       return CacheUsage.empty;
     }
     return CacheUsage(bytes, count);

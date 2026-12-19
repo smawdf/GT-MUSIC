@@ -1,11 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/app_mode.dart';
 import 'package:gt_listen/library_store.dart';
+import 'package:gt_listen/music_book.dart';
 import 'package:gt_listen/music_feed.dart';
+import 'package:gt_listen/music_platform.dart';
+import 'package:gt_listen/playlist_pages.dart';
 import 'package:gt_listen/state.dart';
 import 'package:gt_listen/ui/ios/app_icons.dart';
 import 'package:gt_listen/ui/music_playlist.dart';
+import 'package:gt_listen/ui/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 歌单详情页：曲目渲染、点一行开播（先入库再交给主壳）、失败与空态。
@@ -26,6 +32,7 @@ const _songs = <MusicSong>[
 ];
 
 Widget _host({
+  MusicPlaylist playlist = _playlist,
   required AppState state,
   required Future<void> Function(String bookId) onOpenBook,
   Future<List<MusicSong>> Function(MusicPlaylist playlist)? fetcher,
@@ -37,7 +44,7 @@ Widget _host({
     home: ModeScope(
       controller: ModeController(),
       child: MusicPlaylistPage(
-        playlist: _playlist,
+        playlist: playlist,
         state: state,
         onOpenBook: onOpenBook,
         onClose: () {},
@@ -241,6 +248,212 @@ void main() {
 
     expect(find.text('加载更多'), findsNothing);
     expect(find.text('漠河舞厅'), findsOneWidget);
+  });
+
+  testWidgets('第一页已有匹配也会查到末页，偏移按去重前推进', (tester) async {
+    final offsets = <int>[];
+    await tester.pumpWidget(
+      _host(
+        playlist: const MusicPlaylist(id: 91, name: '多页搜索', trackCount: 6),
+        state: AppState(),
+        onOpenBook: (_) async {},
+        fetcher: (_) async => _songs,
+        pageFetcher: (_, offset) async {
+          offsets.add(offset);
+          if (offset == 3) {
+            return [
+              _songs.last,
+              const MusicSong(id: 4, name: '中间曲', artist: '甲'),
+            ];
+          }
+          return const [MusicSong(id: 5, name: '漠河末页', artist: '乙')];
+        },
+      ),
+    );
+    await _settle(tester);
+    await tester.enterText(find.byType(EditableText), '漠河');
+    await tester.pump(const Duration(milliseconds: 350));
+    await _settle(tester);
+    expect(find.text('漠河舞厅'), findsOneWidget);
+    expect(find.text('漠河末页'), findsOneWidget);
+    expect(offsets, [3, 5]);
+  });
+
+  testWidgets('下载与搜索共用在途页，失败后重试一次提交全量', (tester) async {
+    final offsets = <int>[];
+    final downloads = <List<MusicSong>>[];
+    final gate = Completer<List<MusicSong>>();
+    await tester.pumpWidget(
+      _host(
+        playlist: const MusicPlaylist(id: 92, name: '下载多页', trackCount: 5),
+        state: AppState(),
+        onOpenBook: (_) async {},
+        onDownloadAll: downloads.add,
+        fetcher: (_) async => _songs,
+        pageFetcher: (_, offset) async {
+          offsets.add(offset);
+          if (offsets.length == 1) return gate.future;
+          return const [
+            MusicSong(id: 4, name: '补齐甲', artist: 'A'),
+            MusicSong(id: 5, name: '补齐乙', artist: 'B'),
+          ];
+        },
+      ),
+    );
+    await _settle(tester);
+    final download = find.byKey(const ValueKey('playlist-download'));
+    await tester.enterText(find.byType(EditableText), '补齐');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(download);
+    await _settle(tester);
+    expect(offsets, [3]);
+    expect(downloads, isEmpty);
+    expect(find.text('歌单内没有匹配的歌曲'), findsNothing);
+    gate.completeError(Exception('temporary'));
+    await _settle(tester);
+    expect(downloads, isEmpty);
+    expect(toastMsg.value, '曲目未能全部取完，请重试');
+    expect(find.text('加载失败，点击重试'), findsOneWidget);
+    await tester.tap(download);
+    await _settle(tester);
+    expect(offsets, [3, 3]);
+    expect(downloads.single.map((song) => song.id), [1, 2, 3, 4, 5]);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('清空搜索停止继续取页，返回重复页不会反复请求或提交', (tester) async {
+    final offsets = <int>[];
+    final gate = Completer<List<MusicSong>>();
+    final downloads = <List<MusicSong>>[];
+    await tester.pumpWidget(
+      _host(
+        playlist: const MusicPlaylist(id: 93, name: '未知总数'),
+        state: AppState(),
+        onOpenBook: (_) async {},
+        onDownloadAll: downloads.add,
+        fetcher: (_) async => _songs,
+        pageFetcher: (_, offset) async {
+          offsets.add(offset);
+          return gate.future;
+        },
+      ),
+    );
+    await _settle(tester);
+    await tester.enterText(find.byType(EditableText), '找不到');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.enterText(find.byType(EditableText), '');
+    gate.complete(const [MusicSong(id: 4, name: '新增', artist: '甲')]);
+    await _settle(tester);
+    expect(offsets, [3]);
+    await tester.tap(find.byKey(const ValueKey('playlist-download')));
+    await _settle(tester);
+    expect(offsets, [3, 4]);
+    expect(downloads, isEmpty);
+    expect(find.text('加载失败，点击重试'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('播放和下载共享原始游标，去重后仍然补到最后一首', (tester) async {
+    final offsets = <int>[];
+    final downloads = <List<MusicSong>>[];
+    final played = <String>[];
+    final gate = Completer<List<MusicSong>>();
+    final state = AppState();
+    final page = _host(
+      playlist: const MusicPlaylist(id: 94, name: '榜单', trackCount: 7),
+      state: state,
+      onOpenBook: (id) async => played.add(id),
+      onDownloadAll: downloads.add,
+      fetcher: (_) async => MusicSongPage(_songs, nextOffset: 4, hasMore: true),
+      pageFetcher: (_, offset) async {
+        offsets.add(offset);
+        if (offset == 4) return gate.future;
+        return MusicSongPage(const [
+          MusicSong(id: 5, name: '最后一首', artist: '乙'),
+        ], nextOffset: 7, hasMore: false);
+      },
+    );
+    await tester.pumpWidget(TickerMode(enabled: true, child: page));
+    await _settle(tester);
+    await tester.tap(find.text('起风了'));
+    await _settle(tester);
+    expect(played, [musicBook(_songs[1]).id]);
+    expect(state.queue.length, 3);
+    await tester.tap(find.byKey(const ValueKey('playlist-download')));
+    await _settle(tester);
+    expect(offsets, [4]);
+    gate.complete(MusicSongPage([
+      _songs.last, const MusicSong(id: 4, name: '中间曲目', artist: '甲'),
+    ], nextOffset: 6, hasMore: true));
+    await _settle(tester);
+    expect(offsets, [4, 6]);
+    expect(state.queue.length, 5);
+    expect(state.queue.current?.bookId, played.single);
+    expect(downloads.single.map((song) => song.id), [1, 2, 3, 4, 5]);
+    expect(find.text('最后一首'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('已知总数还有缺口，短包和空页都不能误报整单下载成功', (tester) async {
+    final downloads = <List<MusicSong>>[];
+    final offsets = <int>[];
+    await tester.pumpWidget(_host(
+      playlist: const MusicPlaylist(id: 95, name: '缺页', trackCount: 5),
+      state: AppState(),
+      onOpenBook: (_) async {},
+      onDownloadAll: downloads.add,
+      fetcher: (_) async => MusicSongPage(_songs, nextOffset: 3, hasMore: false),
+      pageFetcher: (_, offset) async {
+        offsets.add(offset);
+        return MusicSongPage(const [], nextOffset: offset, hasMore: false);
+      },
+    ));
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('playlist-download')));
+    await _settle(tester);
+    expect(offsets, [3]);
+    expect(downloads, isEmpty);
+    expect(find.text('加载失败，点击重试'), findsOneWidget);
+    expect(toastMsg.value, '曲目未能全部取完，请重试');
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('咪咕歌单的顶栏和歌曲菜单都不显示无效下载入口', (tester) async {
+    final downloads = <List<MusicSong>>[];
+    await tester.pumpWidget(_host(
+      playlist: const MusicPlaylist(id: 96, name: '咪咕', source: MusicPlatform.migu),
+      state: AppState(),
+      onOpenBook: (_) async {},
+      onDownloadAll: downloads.add,
+      fetcher: (_) async => const [
+        MusicSong(id: 10, name: '示例歌曲', artist: '甲', rid: 'mg:10:20', source: MusicPlatform.migu),
+      ],
+    ));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('playlist-download')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('playlist-song-menu-10')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('加入播放队列'), findsOneWidget);
+    expect(find.text('下载这首歌'), findsNothing);
+    expect(downloads, isEmpty);
+  });
+
+  test('未知总数取到空页正常结束，销毁后到达的分页不会写队列', () async {
+    final state = AppState();
+    state.queue.setSingle('first', 1);
+    const playlist = MusicPlaylist(id: 97, name: '未知总数');
+    final pages = PlaylistPages(playlist, _songs, fetchPage: (_, _) async => []);
+    expect(await pages.loadMore(), isFalse);
+    expect(pages.failed, isFalse);
+    expect(pages.hasMore, isFalse);
+    final gate = Completer<List<MusicSong>>();
+    final delayed = PlaylistPages(playlist, _songs, fetchPage: (_, _) => gate.future);
+    final pending = delayed.appendToQueue(state);
+    state.dispose();
+    gate.complete(const [MusicSong(id: 4, name: '晚到', artist: '甲')]);
+    await pending;
+    expect(state.queue.length, 1);
   });
 
   testWidgets('空歌单给一句人话，不留空白页', (tester) async {

@@ -1095,7 +1095,11 @@ class PlayerService {
         }
       }
       final saved = prefs.getString(_kMode);
-      if (saved != null) setMode(saved);
+      if (saved != null &&
+          const ['all', 'one', 'shuffle', 'off'].contains(saved)) {
+        setMode(saved);
+        state.queue.setAutoPlay(false);
+      }
     } catch (_) {
       // 读不到就保持默认顺序连播，不值得拦住启动。
     }
@@ -2200,14 +2204,20 @@ class PlayerService {
         if (gen == _crossfadePrepGen) _crossfadePrepPending = false;
         return;
       }
-      if (_disposed || gen != _crossfadePrepGen || loadGen != _gen) {
-        _crossfadePrepPending = false;
+      if (_disposed ||
+          gen != _crossfadePrepGen ||
+          loadGen != _gen ||
+          _crossfadeNextItem() != next) {
+        if (gen == _crossfadePrepGen) _crossfadePrepPending = false;
         return;
       }
-      _crossfadePrepPending = false;
       final source = CrossfadeSource(url, headers: headers);
       _preparedCrossfadeSource = source;
-      crossfade.prepareNext(key, source);
+      try {
+        await crossfade.prepareNext(key, source);
+      } finally {
+        if (gen == _crossfadePrepGen) _crossfadePrepPending = false;
+      }
     }());
   }
 
@@ -3317,6 +3327,7 @@ class PlayerService {
   }
 
   Future<void> play() async {
+    state.cancelPendingPlay();
     _failedWhileIntendingPlay = false;
     _bufferingStallTicks = 0;
     _readyStallTicks = 0;
@@ -3408,6 +3419,7 @@ class PlayerService {
     bool userInitiated = true,
     bool fadeOut = true,
   }) async {
+    if (userInitiated) state.cancelPendingPlay();
     // 用户重复点暂停：第一次的平滑淡出正在进行，直接返回，不能在 else 分支
     // 把音量猛地拉回 effectiveVolume；但系统中断/耳机拔出必须打断淡出立即暂停。
     if (_fadingOutToPause && userInitiated && fadeOut) return;
@@ -3950,6 +3962,23 @@ class PlayerService {
     await _player.setSpeed(v);
   }
 
+  /// 把 [AppState.speed] 立刻写回已装载的底层播放器。
+  ///
+  /// 恢复默认设置 / 导入备份会在 [AppState.reloadFromPrefs] 里直接改写 speed，
+  /// 不会走 [setSpeed]；下次 load 才会同步，用户这段时间听到的仍是旧倍速。
+  /// 这里只碰倍速：没有已装载音源就不唤醒平台通道，也不 play / seek / 恢复暂停。
+  Future<bool> syncSpeedToLoadedPlayer() async {
+    final speed = state.speed;
+    if (_disposed || !speed.isFinite || speed <= 0) return false;
+    if (!_hasLoadedCurrentTrack) return true;
+    try {
+      await _player.setSpeed(speed);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 音量 0..1（播放页底部滑杆 / Apple Music 的音量槽位）。
   Future<void> setVolume(double v) async {
     _cancelFade();
@@ -4212,8 +4241,9 @@ class PlayerService {
           _hasLoadedCurrentTrack &&
           q.shouldRestartOnPrev(state.position)) {
         await _restartCurrent();
-        return true;
       }
+      // 清空待播后只保留当前章节，上一首也不能跳回已删除的章节。
+      return true;
     }
     if (!q.hasMultiple) return false;
     // 播过 3 秒再按「上一首」是重播当前这首 —— 这是单曲（音乐）的肌肉记忆。

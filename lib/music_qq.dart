@@ -260,7 +260,12 @@ class QqMusicClient implements MusicClient {
     if (playlist.isToplist) {
       return _topSongs(playlist.id, offset: offset, limit: limit);
     }
-    return _dissSongs(playlist.id, offset: offset, limit: limit);
+    return _dissSongs(
+      playlist.id,
+      offset: offset,
+      limit: limit,
+      encHostUin: playlist.mid,
+    );
   }
 
   /// 歌手曲目分页的便捷出口：直接收 singerMid，不必先包 [MusicPlaylist]。

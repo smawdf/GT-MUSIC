@@ -7,7 +7,8 @@ import 'ios/kit.dart';
 import 'ios/nav.dart';
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/cupertino.dart' show CupertinoSliverRefreshControl;
+import 'package:flutter/cupertino.dart'
+    show CupertinoActivityIndicator, CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart' show HapticFeedback;
@@ -28,6 +29,7 @@ import '../models.dart';
 import '../music_feed.dart';
 import '../music_book.dart';
 import '../music_platform.dart';
+import '../playlist_pages.dart';
 import '../queue.dart';
 import '../remote_catalog.dart';
 import '../song_queue.dart';
@@ -189,6 +191,9 @@ class HomeView extends StatefulWidget {
     this.onOpenHistory,
     this.onOpenAccount,
     this.onOpenReplay,
+    this.loadFeed,
+    this.loadPlaylist,
+    this.loadPlaylistPage,
   });
 
   final AppState state;
@@ -207,6 +212,11 @@ class HomeView extends StatefulWidget {
   /// 不惊动既有测试 —— 测试里直接 pump 这两个页面时不带该参数，写成 required
   /// 会让整个测试文件编译不过（测试只读）。
   final ValueChanged<MusicPlaylist>? onOpenPlaylist;
+
+  /// 允许用可控的异步响应验证乱序到达、滚动和快捷播放。
+  final Future<MusicFeed> Function(MusicPlatform, String?)? loadFeed;
+  final Future<List<MusicSong>> Function(MusicPlaylist)? loadPlaylist;
+  final PlaylistPageFetcher? loadPlaylistPage;
 
   /// 「每日推荐 · 查看全部」：Shell 压一层完整竖排列表页。
   final void Function(List<MusicSong> songs)? onOpenDaily;
@@ -229,7 +239,10 @@ class _HomeViewState extends State<HomeView> {
   /// 折叠进度只驱动顶栏这一小块；滚动本身绝不 setState 整页。
   /// 听书与音乐各用一套控制器，切模式不再互相污染滚动位置/折叠进度。
   final ScrollController _bookScroll = ScrollController();
-  final ScrollController _musicScroll = ScrollController();
+  late final ScrollController _musicScroll = ScrollController(
+    onAttach: (p) => p.isScrollingNotifier.addListener(_onMusicActivity),
+    onDetach: (p) => p.isScrollingNotifier.removeListener(_onMusicActivity),
+  );
   final ValueNotifier<double> _bookCollapse = ValueNotifier<double>(0);
   final ValueNotifier<double> _musicCollapse = ValueNotifier<double>(0);
 
@@ -253,7 +266,11 @@ class _HomeViewState extends State<HomeView> {
   }
 
   void _onBookScroll() => _syncCollapse(_bookScroll, _bookCollapse);
-  void _onMusicScroll() => _syncCollapse(_musicScroll, _musicCollapse);
+  void _onMusicScroll() {
+    _syncCollapse(_musicScroll, _musicCollapse);
+    // jumpTo(0) 不一定改变 isScrollingNotifier。
+    if (_feedsDeferred && _musicScroll.offset <= 0.5) _onMusicActivity();
+  }
 
   void _syncCollapse(ScrollController controller, ValueNotifier<double> progress) {
     if (!controller.hasClients) return;
@@ -309,6 +326,50 @@ class _HomeViewState extends State<HomeView> {
   /// 已取到内容的平台。渲染顺序不看这个 map，走 [_sources].enabled。
   final Map<MusicPlatform, MusicFeed> _feeds = <MusicPlatform, MusicFeed>{};
 
+  /// 正在浏览的快照。后到的源允许追加，插到已显示分区之前则等回顶再合并。
+  final _visibleFeeds = <MusicPlatform, MusicFeed>{};
+  bool _feedsDeferred = false;
+  bool _waitForTop = false;
+
+  void _onMusicActivity() {
+    if (!_feedsDeferred || !_musicScroll.hasClients) return;
+    final position = _musicScroll.position;
+    if (position.isScrollingNotifier.value ||
+        (_waitForTop && position.pixels > 0.5)) {
+      return;
+    }
+    // 列表可能在布局过程中结束回弹。
+    scheduleMicrotask(() {
+      if (mounted && _feedsDeferred) _publishFeeds();
+    });
+  }
+
+  void _publishFeeds() {
+    final position = _musicScroll.hasClients ? _musicScroll.position : null;
+    if (position != null && position.isScrollingNotifier.value) {
+      _feedsDeferred = true;
+      _waitForTop = false;
+      return;
+    }
+    final order = _sources.enabled;
+    final lastVisible = position != null && position.pixels > 0.5
+        ? order.lastIndexWhere(_visibleFeeds.containsKey)
+        : -1;
+    _feedsDeferred = false;
+    for (var i = 0; i < order.length; i++) {
+      final platform = order[i];
+      final feed = _feeds[platform];
+      if (feed == null || identical(feed, _visibleFeeds[platform])) continue;
+      if (i <= lastVisible) {
+        _feedsDeferred = true;
+      } else {
+        _visibleFeeds[platform] = feed;
+      }
+    }
+    _waitForTop = _feedsDeferred;
+    setState(() {});
+  }
+
   /// 取数失败的平台。一家挂了不该让整屏变错误页 —— 其余几家还有内容。
   final Set<MusicPlatform> _failedOf = <MusicPlatform>{};
 
@@ -349,6 +410,7 @@ class _HomeViewState extends State<HomeView> {
   @override
   void dispose() {
     widget.state.structuralChanges.removeListener(_syncSourcesFromState);
+    _quickPlayTarget.dispose();
     _unbindScroll();
     _bookScroll.dispose();
     _musicScroll.dispose();
@@ -370,6 +432,10 @@ class _HomeViewState extends State<HomeView> {
     if (!mounted) return;
     setState(() {
       _feeds.removeWhere((platform, _) => !next.isOn(platform));
+      _visibleFeeds
+        ..clear()
+        ..addAll(_feeds);
+      _feedsDeferred = false;
       _failedOf.removeWhere((platform) => !next.isOn(platform));
     });
     if (_musicStarted && _cookiesLoaded) {
@@ -430,7 +496,7 @@ class _HomeViewState extends State<HomeView> {
     }
     // 命中缓存时 [_loadMissing] 走的是「无事可做」那条早返回，不会 setState；
     // 这里补一次，否则首屏会一直停在骨架上（有缓存却显示不出来）。
-    if (cacheHit && mounted) setState(() {});
+    if (cacheHit) _publishFeeds();
     await _loadMissing();
   }
 
@@ -459,17 +525,22 @@ class _HomeViewState extends State<HomeView> {
     return id == null ? null : AccountPlatform.byId(id);
   }
 
-  /// 只拉还缺的平台，**并发**取（谁先回来谁先上屏，渲染顺序仍按来源顺序）。
-  ///
-  /// 早先是逐家 await：慢网下第三家要等前两家都回，首页末尾要好几秒才补齐。
-  /// 三家互不依赖，并发没有副作用，首屏反而更快。
+  Future<MusicFeed> _fetchFeed(MusicPlatform platform) {
+    final cookie = _cookies[platform.id];
+    return widget.loadFeed?.call(platform, cookie) ??
+        MusicFeed.load(platform: platform, cookie: cookie);
+  }
+
+  /// 请求并发，优先显示已有缓存和最先可用的内容，慢源不阻塞首屏。
   Future<void> _loadMissing() async {
+    final gen = ++_musicGen;
     final missing = <MusicPlatform>[
       for (final platform in _sources.enabled)
         if (!_feeds.containsKey(platform) && !_failedOf.contains(platform))
           platform,
     ];
     if (missing.isEmpty) {
+      _syncMusicSeed();
       if (mounted && (_musicLoading || _musicFailed != _feeds.isEmpty)) {
         setState(() {
           _musicLoading = false;
@@ -478,7 +549,6 @@ class _HomeViewState extends State<HomeView> {
       }
       return;
     }
-    final gen = ++_musicGen;
     if (mounted) {
       setState(() {
         _musicLoading = true;
@@ -490,27 +560,24 @@ class _HomeViewState extends State<HomeView> {
     ]);
     if (!mounted || gen != _musicGen) return;
     _syncMusicSeed();
-    setState(() {
-      _musicLoading = false;
-      _musicFailed = _feeds.isEmpty;
-    });
+    _musicLoading = false;
+    _musicFailed = _feeds.isEmpty;
+    _publishFeeds();
   }
 
   Future<void> _loadOneMusic(int gen, MusicPlatform platform) async {
     try {
-      final feed = await MusicFeed.load(
-        platform: platform,
-        cookie: _cookies[platform.id],
-      );
+      final feed = await _fetchFeed(platform);
       if (!mounted || gen != _musicGen || !_sources.isOn(platform)) return;
       if (feed.isEmpty) {
-        setState(() => _failedOf.add(platform));
+        _failedOf.add(platform);
         return;
       }
-      setState(() => _feeds[platform] = feed);
+      _feeds[platform] = feed;
+      _publishFeeds();
     } catch (_) {
       if (!mounted || gen != _musicGen || !_sources.isOn(platform)) return;
-      setState(() => _failedOf.add(platform));
+      _failedOf.add(platform);
     }
   }
 
@@ -520,20 +587,23 @@ class _HomeViewState extends State<HomeView> {
   /// 为什么首页要管这件事：冷启动恢复出来的播放是**单曲队列**，队列里根本没有
   /// 下一首；用户按「下一首」时引擎得拿一条现成的列表补目标。历史排前面（那是
   /// 他刚听过的），再接各平台每日推荐 —— 于是「下一首」接的是上一次往下听的顺序。
-  void _syncMusicSeed() {
-    _state.setMusicSeed(<BookAudio>[
-      ..._state.history
-          .where((h) => isMusicBookId(h.id))
-          .map((h) => _state.book(h.id))
-          .whereType<BookAudio>()
-          .where((b) => b.total <= 1),
-      for (final platform in _sources.enabled) ...<BookAudio>[
-        ...?_feeds[platform]?.news.map(musicBook),
-        ...?_feeds[platform]?.sections
-            .expand((section) => section.songs)
-            .map(musicBook),
-      ],
-    ]);
+  void _syncMusicSeed() => _state.setMusicSeed(_seedBooks());
+
+  // setMusicSeed 取满 40 条就会停止，不用给整张首页构造播放对象。
+  Iterable<BookAudio> _seedBooks() sync* {
+    yield* _state.history
+        .where((h) => isMusicBookId(h.id))
+        .map((h) => _state.book(h.id))
+        .whereType<BookAudio>()
+        .where((b) => b.total <= 1);
+    for (final platform in _sources.enabled) {
+      final feed = _feeds[platform];
+      if (feed == null) continue;
+      yield* feed.news.map(musicBook);
+      for (final section in feed.sections) {
+        yield* section.songs.map(musicBook);
+      }
+    }
   }
 
   /// 重试要清缓存：上一轮可能只成功了一半，不清就会一直拿到同一份残缺结果。
@@ -542,6 +612,8 @@ class _HomeViewState extends State<HomeView> {
     final gen = ++_musicGen;
     setState(() {
       _feeds.clear();
+      _visibleFeeds.clear();
+      _feedsDeferred = false;
       _failedOf.clear();
       _musicFailed = false;
       _musicLoading = true;
@@ -559,9 +631,7 @@ class _HomeViewState extends State<HomeView> {
 
   /// 下拉刷新（音乐模式）：清缓存 → 重读账号 → 重取三家。
   ///
-  /// 全程**不动** [_feeds]：setState 清空会让列表 sliver 卸载，CupertinoSliver
-  /// RefreshControl 跟着重建，下拉动画断在半路，中间还要闪一帧骨架。旧数据留在
-  /// 屏上，谁先回来谁替换（[_reloadMusic]），清缓存保证拿到的不是上一轮那份。
+  /// 保留屏上的快照，等各家都返回再合并，避免下拉动画中途反复重排。
   Future<void> _refreshMusic() async {
     MusicFeed.clearCache();
     final gen = ++_musicGen;
@@ -575,7 +645,9 @@ class _HomeViewState extends State<HomeView> {
     if (!mounted || gen != _musicGen) return;
     _syncMusicSeed();
     // 全程都失败且原先也没有内容时才落到错误页；有旧数据就继续显示旧的。
-    setState(() => _musicFailed = _feeds.isEmpty);
+    _musicLoading = false;
+    _musicFailed = _feeds.isEmpty;
+    _publishFeeds();
   }
 
   /// 强制重取一家（[MusicFeed.load] 没有 force 参数，它的强制入口就是「不读
@@ -584,20 +656,15 @@ class _HomeViewState extends State<HomeView> {
   /// 失败/空结果直接返回：刷新失败不该把已经上屏的内容换成错误页。
   Future<void> _reloadMusic(int gen, MusicPlatform platform) async {
     try {
-      final feed = await MusicFeed.load(
-        platform: platform,
-        cookie: _cookies[platform.id],
-      );
+      final feed = await _fetchFeed(platform);
       if (!mounted ||
           gen != _musicGen ||
           !_sources.isOn(platform) ||
           feed.isEmpty) {
         return;
       }
-      setState(() {
-        _feeds[platform] = feed;
-        _failedOf.remove(platform);
-      });
+      _feeds[platform] = feed;
+      _failedOf.remove(platform);
     } catch (_) {
       // 保留旧数据，下一次下拉再试。
     }
@@ -654,17 +721,11 @@ class _HomeViewState extends State<HomeView> {
 
   /// 改来源：立刻落盘（[_state]），界面按新顺序重排。
   void _applySources(MusicSources next) {
+    // setHomeRecSources 同步通知 _syncSourcesFromState，补拉也只走那一次。
     _state.setHomeRecSources(
       enabledIds: next.enabledIds,
       orderIds: next.orderIds,
     );
-    setState(() {
-      _sources = next;
-      // 关掉的平台把内容丢掉：再打开时重新取，别让用户看到两小时前的旧推荐。
-      _feeds.removeWhere((platform, _) => !next.isOn(platform));
-      _failedOf.removeWhere((platform) => !next.isOn(platform));
-    });
-    unawaited(_loadMissing());
   }
 
   /// 在顺序表里把第 [from] 个挪到第 [to] 个位置。
@@ -687,8 +748,67 @@ class _HomeViewState extends State<HomeView> {
     await widget.onOpenBook(book.id);
   }
 
-  void _openPlaylist(MusicPlaylist playlist) =>
-      widget.onOpenPlaylist?.call(playlist);
+  final _quickPlayTarget = ValueNotifier<MusicPlaylist?>(null);
+  int _quickPlayGen = 0;
+
+  void _openPlaylist(MusicPlaylist playlist) {
+    _quickPlayGen++;
+    _quickPlayTarget.value = null;
+    widget.onOpenPlaylist?.call(playlist);
+  }
+
+  Future<void> _quickPlay(MusicPlaylist playlist) async {
+    if (_quickPlayTarget.value == playlist) return;
+    final gen = ++_quickPlayGen;
+    _quickPlayTarget.value = playlist;
+    final ticker = TickerMode.getValuesNotifier(context);
+    final queue = _state.queue;
+    final intents = _state.playIntentChanges;
+    // 等歌单时用户已切歌、切页或点了另一张卡，迟到的响应不能抢走播放。
+    void cancel() {
+      if (!mounted || gen != _quickPlayGen) return;
+      _quickPlayGen++;
+      _quickPlayTarget.value = null;
+    }
+
+    void checkVisible() {
+      if (!ticker.value.enabled) cancel();
+    }
+
+    queue.addListener(cancel);
+    intents.addListener(cancel);
+    ticker.addListener(checkVisible);
+    try {
+      final songs = await (widget.loadPlaylist ?? MusicFeed.songsOf)(playlist);
+      if (!mounted || gen != _quickPlayGen) return;
+      if (songs.isEmpty) {
+        showToast('这个歌单没有取到曲目');
+        return;
+      }
+      if (songs.first.source == MusicPlatform.migu) {
+        showToast('咪咕没有试听地址');
+        return;
+      }
+      if (!ticker.value.enabled || ModalRoute.of(context)?.isCurrent == false) return;
+      queue.removeListener(cancel);
+      intents.removeListener(cancel);
+      ticker.removeListener(checkVisible);
+      final state = _state;
+      enqueueSongs(state, songs, songs.first);
+      if (widget.loadPlaylist == null || widget.loadPlaylistPage != null) {
+        final pages = PlaylistPages(playlist, songs, fetchPage: widget.loadPlaylistPage);
+        unawaited(pages.appendToQueue(state));
+      }
+      await widget.onOpenBook(musicBook(songs.first).id);
+    } catch (_) {
+      if (mounted && gen == _quickPlayGen) showToast('播放失败，请稍后重试');
+    } finally {
+      intents.removeListener(cancel);
+      queue.removeListener(cancel);
+      ticker.removeListener(checkVisible);
+      if (mounted && gen == _quickPlayGen) _quickPlayTarget.value = null;
+    }
+  }
 
   // ── 卡片长按 / 上下文菜单 ────────────────────────────────────────────────
 
@@ -1593,6 +1713,21 @@ class _HomeViewState extends State<HomeView> {
       return '${platform.label} · $title';
     }
 
+    // 只有进入横排预载范围的卡片才处理艺术家名、时长和点击回调。
+    _SongRowData songAt(List<MusicSong> songs, int index) {
+      final song = songs[index];
+      return _SongRowData(
+        title: song.name,
+        subtitle: song.subtitleCompact,
+        metric: song.lengthLabel,
+        cover: song.cover,
+        badge: song.source.label,
+        bookId: song.toRemote().localId,
+        onTap: () => _openSong(song, songs),
+        onLongPress: (ctx) => _showSongMenu(ctx, song),
+      );
+    }
+
     /// 某个平台自己的推荐货架（QQ 音乐的「每日30首」「猜你想听」等）。
     ///
     /// **整段照原样出，一段都不跳过**：这些货架本来就是该平台首页的内容，
@@ -1600,7 +1735,7 @@ class _HomeViewState extends State<HomeView> {
     /// 早先为了让拖动排序在顶部生效，把 QQ 的「每日30首」抽去混排、再用
     /// `skip` 把这一段的标题藏起来 —— 用户明确否掉了那个做法。
     void addSections(MusicPlatform platform) {
-      final feed = _feeds[platform];
+      final feed = _visibleFeeds[platform];
       if (feed == null || feed.sections.isEmpty) return;
       for (final section in feed.sections) {
         if (section.songs.isEmpty) continue;
@@ -1610,19 +1745,8 @@ class _HomeViewState extends State<HomeView> {
             isDark,
             platformTitle(section.title, platform),
             cardWidth,
-            <_SongRowData>[
-              for (final song in section.songs)
-                _SongRowData(
-                  title: song.name,
-                  subtitle: song.subtitleCompact,
-                  metric: song.lengthLabel,
-                  cover: song.cover,
-                  badge: song.source.label,
-                  bookId: musicBook(song).id,
-                  onTap: () => _openSong(song, section.songs),
-                  onLongPress: (ctx) => _showSongMenu(ctx, song),
-                ),
-            ],
+            section.songs.length,
+            (i) => songAt(section.songs, i),
           ),
         );
       }
@@ -1639,19 +1763,8 @@ class _HomeViewState extends State<HomeView> {
           isDark,
           platformTitle('每日推荐', platform),
           cardWidth,
-          <_SongRowData>[
-            for (final song in songs)
-              _SongRowData(
-                title: song.name,
-                subtitle: song.subtitleCompact,
-                metric: song.lengthLabel,
-                cover: song.cover,
-                badge: song.source.label,
-                bookId: musicBook(song).id,
-                onTap: () => _openSong(song, songs),
-                onLongPress: (ctx) => _showSongMenu(ctx, song),
-              ),
-          ],
+          songs.length,
+          (i) => songAt(songs, i),
           onMore: widget.onOpenDaily == null
               ? null
               : () => widget.onOpenDaily!(songs),
@@ -1685,7 +1798,8 @@ class _HomeViewState extends State<HomeView> {
               isDark: isDark,
               index: i,
               onTap: () => _openPlaylist(playlists[i]),
-              onQuickPlay: () => _openPlaylist(playlists[i]),
+              quickPlayTarget: _quickPlayTarget,
+              onQuickPlay: () => _quickPlay(playlists[i]),
               onLongPress: (ctx) {
                 final RenderBox? box = ctx.findRenderObject() as RenderBox?;
                 if (box == null || !box.hasSize) return;
@@ -1727,9 +1841,15 @@ class _HomeViewState extends State<HomeView> {
 
     if (history.isNotEmpty) {
       add(
-        _songSection(context, isDark, '继续聆听', cardWidth, <_SongRowData>[
-          for (final entry in history)
-            _SongRowData(
+        _songSection(
+          context,
+          isDark,
+          '继续聆听',
+          cardWidth,
+          history.length,
+          (i) {
+            final entry = history[i];
+            return _SongRowData(
               title: entry.title,
               subtitle: entry.artist,
               metric: _historyLength(entry),
@@ -1764,8 +1884,9 @@ class _HomeViewState extends State<HomeView> {
                 );
                 _showSongMenu(context, song);
               },
-            ),
-        ]),
+            );
+          },
+        ),
       );
     }
 
@@ -1778,7 +1899,7 @@ class _HomeViewState extends State<HomeView> {
     // 还要靠藏标题来「假装」排序生效。
     var topPicksDone = false;
     for (final platform in _sources.enabled) {
-      final feed = _feeds[platform];
+      final feed = _visibleFeeds[platform];
       if (feed == null) continue;
       // ① 平台自己的货架：整段照原样出，一段都不跳过。
       addSections(platform);
@@ -1795,7 +1916,20 @@ class _HomeViewState extends State<HomeView> {
       }
     }
 
-    if (_musicLoading) {
+    if (_waitForTop && _feedsDeferred) {
+      add(Center(
+        child: TextButton(
+          onPressed: () {
+            if (Motion.reduced(context)) {
+              _musicScroll.jumpTo(0);
+            } else {
+              _musicScroll.animateTo(0, duration: Motion.base, curve: Curves.easeOutCubic);
+            }
+          },
+          child: const Text('有新推荐，回到顶部查看'),
+        ),
+      ));
+    } else if (_musicLoading) {
       add(
         Padding(
           padding: const EdgeInsets.symmetric(
@@ -1849,11 +1983,13 @@ class _HomeViewState extends State<HomeView> {
   }
 
   /// 单曲排也是横滑方卡：首页的音乐内容只有卡，没有竖行（规格 §2.5）。
-  Widget _songSection(    BuildContext context,
+  Widget _songSection(
+    BuildContext context,
     bool isDark,
     String title,
     double cardWidth,
-    List<_SongRowData> rows, {
+    int count,
+    _SongRowData Function(int) rowAt, {
     VoidCallback? onMore,
   }) {
     return _musicSection(
@@ -1864,17 +2000,17 @@ class _HomeViewState extends State<HomeView> {
         scrollCacheExtent: _rowCache,
         height: _songCardHeight(context, cardWidth),
         step: cardWidth + _kCardSpacing,
-        itemCount: rows.length,
-        itemBuilder: (context, i) => _SongCard(
-          data: rows[i],
-          width: cardWidth,
-          isDark: isDark,
-          isActive: isActiveMusicTrack(
-            _state,
-            bookId: rows[i].bookId,
-          ),
-          playing: _state.playing,
-        ),
+        itemCount: count,
+        itemBuilder: (context, i) {
+          final row = rowAt(i);
+          return _SongCard(
+            data: row,
+            width: cardWidth,
+            isDark: isDark,
+            isActive: isActiveMusicTrack(_state, bookId: row.bookId),
+            playing: _state.playing,
+          );
+        },
       ),
       onMore: onMore,
     );
@@ -2736,7 +2872,8 @@ class _TopPicksCard extends StatelessWidget {
     required this.onTap,
     required this.index,
     this.onLongPress,
-    this.onQuickPlay,
+    required this.quickPlayTarget,
+    required this.onQuickPlay,
   });
 
   final MusicPlaylist playlist;
@@ -2744,7 +2881,8 @@ class _TopPicksCard extends StatelessWidget {
   final VoidCallback onTap;
   final int index;
   final void Function(BuildContext context)? onLongPress;
-  final VoidCallback? onQuickPlay;
+  final ValueNotifier<MusicPlaylist?> quickPlayTarget;
+  final VoidCallback onQuickPlay;
 
   @override
   Widget build(BuildContext context) {
@@ -2869,30 +3007,39 @@ class _TopPicksCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                // 右下角 32dp 磨砂玻璃快速播放键。
+                // 可见圆钮仍在原位，四周各加 6dp 透明点击区。
                 Positioned(
-                  right: 12,
-                  bottom: 14,
-                  child: Pressable(
-                    key: ValueKey<String>('top-picks-play-$index'),
-                    onTap: onQuickPlay,
-                    builder: (context, pressed) => Container(
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Colors.white.withValues(
-                          alpha: pressed ? 0.42 : 0.24,
+                  right: 6,
+                  bottom: 8,
+                  child: Semantics(
+                    button: true,
+                    label: '播放${playlist.name}',
+                    child: Pressable(
+                      key: ValueKey<String>('top-picks-play-$index'),
+                      onTap: onQuickPlay,
+                      builder: (context, pressed) => Container(
+                        margin: const EdgeInsets.all(6),
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Colors.white.withValues(
+                            alpha: pressed ? 0.42 : 0.24,
+                          ),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.45),
+                            width: 0.5,
+                          ),
                         ),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.45),
-                          width: 0.5,
+                        child: ValueListenableBuilder<MusicPlaylist?>(
+                          valueListenable: quickPlayTarget,
+                          builder: (_, target, _) => target == playlist
+                              ? const CupertinoActivityIndicator(
+                                  color: Colors.white,
+                                  radius: 8,
+                                )
+                              : Icon(AppIcons.play, size: 17, color: Colors.white),
                         ),
-                      ),
-                      child: Icon(
-                        AppIcons.play,
-                        size: 17,
-                        color: Colors.white,
                       ),
                     ),
                   ),

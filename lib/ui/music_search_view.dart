@@ -18,6 +18,7 @@ import '../book_search.dart';
 import '../custom_playlist_store.dart';
 import '../hot_words.dart';
 import '../library_search.dart';
+import '../library_playlist.dart';
 import '../library_store.dart';
 import '../local_music.dart';
 import '../models.dart';
@@ -298,15 +299,11 @@ class MusicSearchViewState extends State<MusicSearchView>
 
   String _keyword = '';
 
-  /// 每页条数（固定）。「加载更多」是真翻页，不再靠加大它整表重查。
-  int _limit = kMusicSearchLimit;
-
-  /// 翻页偏移：每页 [kMusicSearchLimit]，点「加载更多」前进一页。
-  int _offset = 0;
+  static const _limit = kMusicSearchLimit;
+  Map<MusicSearchSource, int> _nextOffsets = const {};
+  int _failedSources = 0;
   bool _loadingMore = false;
-
-  /// 上一页还回满了/有新增，才继续摆「加载更多」。
-  bool _hasMore = false;
+  bool get _hasMore => _nextOffsets.isNotEmpty;
 
   /// 当前类型。换类型 = 换接口，不是给同一张表加过滤条件。
   MusicSearchKind _kind = MusicSearchKind.song;
@@ -345,7 +342,7 @@ class MusicSearchViewState extends State<MusicSearchView>
   /// 用同一个 _seq 会把主表的「在查」状态也一起拖住。
   int _biliSeq = 0;
   List<RemoteBook> _bili = const <RemoteBook>[];
-  // B站结果可能上千条：先只建前 30 行，避免一次铺 1000 个 IosListRow 卡死首帧。
+  // 每次展示 30 条，滚动到视口附近才构建对应的行。
   int _biliShown = 30;
   bool _biliLoading = false;
   String? _biliError;
@@ -419,11 +416,10 @@ class MusicSearchViewState extends State<MusicSearchView>
       _scope = _SearchScope.online;
       _src = null;
       _keyword = seed;
-      _limit = kMusicSearchLimit;
       _rows = const <MusicSearchRow>[];
-      _offset = 0;
-      _hasMore = false;
+      _nextOffsets = const {};
       _loadingMore = false;
+      _failedSources = 0;
       _loading = false;
       _error = null;
       _bili = const <RemoteBook>[];
@@ -703,11 +699,10 @@ class MusicSearchViewState extends State<MusicSearchView>
       _keyword = kw;
       // 用户自己输入了词（包括清词）就不该再靠空闲搜索锁停留在热搜页。
       if (kw.isNotEmpty) _stayInIdleSearch = false;
-      _limit = kMusicSearchLimit;
       _rows = const <MusicSearchRow>[];
-      _offset = 0;
-      _hasMore = false;
+      _nextOffsets = const {};
       _loadingMore = false;
+      _failedSources = 0;
       _loading = false;
       _error = null;
       _bili = const <RemoteBook>[];
@@ -719,7 +714,7 @@ class MusicSearchViewState extends State<MusicSearchView>
     });
   }
 
-  Future<void> _run() async {
+  Future<void> _run({bool includeBili = true}) async {
     _debounce?.cancel();
     final kw = _keyword;
     if (kw.isEmpty) return;
@@ -740,13 +735,17 @@ class MusicSearchViewState extends State<MusicSearchView>
     final sources = _sources;
     setState(() {
       _loading = true;
+      _nextOffsets = const {};
+      _loadingMore = false;
+      _failedSources = 0;
       _error = null;
     });
     // 「全部」时 B 站与五家并行问，各自结算：它慢、也不该拖住主表的第一屏。
     // 选了某一家平台就只问那一家，不再捎带 B 站。
-    if (_src == null) unawaited(_runBili(kw));
+    if (_src == null && includeBili) unawaited(_runBili(kw));
     try {
-      final rawRows = await _searchRows(kind, kw, sources);
+      final page = await _searchRows(kind, kw, {for (final s in sources) s: 0});
+      final rawRows = page.rows;
       if (!mounted || seq != _seq) return;
       final rows = kind == MusicSearchKind.song
           ? rankSongSearchRows(
@@ -757,17 +756,18 @@ class MusicSearchViewState extends State<MusicSearchView>
           : rawRows;
       setState(() {
         _rows = rows;
-        _offset = 0;
-        _hasMore = rows.length >= _limit;
-        _loadingMore = false;
+        _nextOffsets = page.next;
+        _failedSources = page.failed.length;
+        if (rows.isEmpty && page.failed.isNotEmpty) {
+          _error = '部分源站没有响应，稍后再试';
+        }
         _loading = false;
-        // 标题只写关键词：类型已经在分段控件上亮着，写进句子只是重复。
-        _error = rows.isEmpty ? '没有找到「$kw」' : null;
       });
     } catch (_) {
       if (!mounted || seq != _seq) return;
       setState(() {
         _loading = false;
+        _rows = const <MusicSearchRow>[];
         _error = '源站没有响应，稍后再试';
       });
     }
@@ -825,26 +825,29 @@ class MusicSearchViewState extends State<MusicSearchView>
     }
   }
 
-  Future<List<MusicSearchRow>> _searchRows(
+  Future<MusicSearchPage> _searchRows(
     MusicSearchKind kind,
     String keyword,
-    List<MusicSearchSource> sources, {
-    int offset = 0,
-  }) {
+    Map<MusicSearchSource, int> offsets,
+  ) async {
     final paged = widget.pagedSearcher;
-    if (paged != null) return paged(kind, keyword, sources, _limit, offset);
     final injected = widget.rowSearcher;
-    if (injected != null) {
-      // 注入版只有一页（单测用），翻页时回空表示到底。
-      if (offset > 0) return Future.value(const <MusicSearchRow>[]);
-      return injected(kind, keyword, sources);
+    if (paged == null && injected == null) {
+      return _search.rowsPage(kind, keyword, offsets: offsets, limit: _limit);
     }
-    return _search.rows(
-      kind,
-      keyword,
-      sources: sources,
-      limit: _limit,
-      offset: offset,
+    // 外部注入的检索器合并所有来源，沿用单个页码。
+    final sources = offsets.keys.toList();
+    final offset = offsets.values.first;
+    final rows = paged == null
+        ? await injected!(kind, keyword, sources)
+        : await paged(kind, keyword, sources, _limit, offset);
+    return (
+      rows: rows,
+      next: {
+        if (paged != null && rows.length >= _limit)
+          for (final source in sources) source: offset + _limit,
+      },
+      failed: const <MusicSearchSource>{},
     );
   }
 
@@ -856,16 +859,16 @@ class MusicSearchViewState extends State<MusicSearchView>
     setState(() {
       _surface = _Surface.music;
       _kind = kind;
-      _limit = kMusicSearchLimit;
-      _offset = 0;
-      _hasMore = false;
+      _nextOffsets = const {};
       _loadingMore = false;
-      // 保留上一屏结果做淡出：切换平台时先别把列表抽空，
-      // 否则会闪一帧空白再进 loading，很生硬。
+      _failedSources = 0;
+      // 旧结果仅供淡出，加载期间禁止点击。
       _error = null;
     });
     // B 站不吃类型，换分段不必再问一次（它只按关键词搜视频）。
-    if (_keyword.isNotEmpty && _src is! _BiliPick) _run();
+    if (_keyword.isNotEmpty && _src is! _BiliPick) {
+      _run(includeBili: _bili.isEmpty && !_biliLoading && _biliError == null);
+    }
   }
 
   void _pickSource(_Pick? pick) {
@@ -876,11 +879,10 @@ class MusicSearchViewState extends State<MusicSearchView>
     setState(() {
       _surface = _Surface.music;
       _src = pick;
-      _limit = kMusicSearchLimit;
-      _offset = 0;
-      _hasMore = false;
+      _nextOffsets = const {};
       _loadingMore = false;
-      // 同 `_pickKind`：旧结果先留着淡出，别闪空屏。
+      _failedSources = 0;
+      // 加载期间沿用上一次的列表做淡出。
       _error = null;
       // 换到某一家平台时把 B 站那段清掉：它只属于「全部」和「B站」两格。
       if (pick is _PlatformPick) {
@@ -1957,10 +1959,26 @@ class MusicSearchViewState extends State<MusicSearchView>
                 IosKit.rowInset,
                 0,
               ),
-              child: Text(
-                _error ?? '没有找到「$_keyword」',
-                style: MeiloType.caption1(tracking)
-                    .copyWith(color: MeiloSkin.sub(dark)),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      _error ?? '没有找到「$_keyword」',
+                      style: MeiloType.caption1(tracking)
+                          .copyWith(color: MeiloSkin.sub(dark)),
+                    ),
+                  ),
+                  if (_error != null)
+                    SurfaceChip(
+                      label: '重试',
+                      dark: dark,
+                      onTap: () => _run(includeBili: false),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -1978,19 +1996,21 @@ class MusicSearchViewState extends State<MusicSearchView>
               icon: _error != null ? AppIcons.cloudOff : AppIcons.search,
               title: _error ?? '没有找到「$_keyword」',
               message: _error == null ? '换个歌名、艺术家，或少打一个字' : null,
-              action: SurfaceChip(
-                label: '重试',
-                dark: dark,
-                onTap: _run,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 8,
-                ),
-                labelStyle: MeiloType.footnote(tracking).copyWith(
-                  color: MeiloSkin.text(dark),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
+              action: _error == null
+                  ? null
+                  : SurfaceChip(
+                      label: '重试',
+                      dark: dark,
+                      onTap: () => _run(includeBili: false),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 8,
+                      ),
+                      labelStyle: MeiloType.footnote(tracking).copyWith(
+                        color: MeiloSkin.text(dark),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
             ),
           ),
         ),
@@ -2027,7 +2047,7 @@ class MusicSearchViewState extends State<MusicSearchView>
       ],
       // 有编号的普通结果列表：标题写 `${_kind.label}（${_rows.length}）`。
       SliverToBoxAdapter(
-        child: _sectionHeading('${_kind.label}（${_rows.length}）', dark, tracking),
+        child: _sectionHeading('${_rows.first.kind.label}（${_rows.length}）', dark, tracking),
       ),
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
@@ -2035,11 +2055,14 @@ class MusicSearchViewState extends State<MusicSearchView>
           duration: Motion.fast,
           curve: Curves.easeOut,
           opacity: _loading && _rows.isNotEmpty ? 0.35 : 1,
-          sliver: IosGroupedSliver(
-            dark: dark,
-            itemCount: listed.length,
-            itemBuilder: (context, index) =>
-                _row(listed[index], dark, tracking),
+          sliver: SliverIgnorePointer(
+            ignoring: _loading,
+            sliver: IosGroupedSliver(
+              dark: dark,
+              itemCount: listed.length,
+              itemBuilder: (context, index) =>
+                  _row(listed[index], dark, tracking),
+            ),
           ),
         ),
       ),
@@ -2054,7 +2077,9 @@ class MusicSearchViewState extends State<MusicSearchView>
             ),
             child: Center(
               child: SurfaceChip(
-                label: (_loading || _loadingMore) ? '正在加载…' : '加载更多',
+                label: (_loading || _loadingMore)
+                    ? '正在加载…'
+                    : _moreLabel,
                 dark: dark,
                 onTap: (_loading || _loadingMore) ? null : _loadMore,
                 padding: const EdgeInsets.symmetric(
@@ -2409,26 +2434,16 @@ class MusicSearchViewState extends State<MusicSearchView>
       );
       return;
     }
-    final playlist = MusicPlaylist(
-      id: int.tryParse(entry.id) ?? 0,
-      mid: int.tryParse(entry.id) == null ? entry.id : '',
-      name: entry.name,
-      cover: entry.cover,
-      trackCount: entry.trackCount,
-      source:
-          MusicSearchSource.tryOfId(entry.sourceId)?.platform ??
-          MusicPlatform.netease,
-      kind: entry.kind == LibraryKind.album
-          ? 'album'
-          : (entry.kind == LibraryKind.artist ? 'artist' : 'playlist'),
-      quality: entry.quality,
-    );
-    widget.onOpenPlaylist(playlist);
+    widget.onOpenPlaylist(playlistFromEntry(entry));
   }
 
-  /// 再要一页：真正的翻页 —— offset 前进一页，把新结果**追加**到已有列表后面
-  /// 并去重（同源同 id 不重复）。不再靠「加大 limit 整表重查」：各家页大小有
-  /// 上限，limit 加到某处就不再回新数据，用户看到的就是「加载不完」。
+  String get _moreLabel {
+    if (_failedSources == 0) return '加载更多';
+    if (_failedSources == _nextOffsets.length) return '加载失败，点击重试';
+    return '加载更多并重试失败来源';
+  }
+
+  /// 失败的来源补原页，正常的来源继续取下一页。
   Future<void> _loadMore() async {
     if (_loading || _loadingMore || !_hasMore) return;
     final kw = _keyword;
@@ -2438,15 +2453,21 @@ class MusicSearchViewState extends State<MusicSearchView>
     final sources = _sources;
     setState(() => _loadingMore = true);
     try {
-      final next = _offset + _limit;
-      final rows = await _searchRows(kind, kw, sources, offset: next);
+      final page = await _searchRows(kind, kw, _nextOffsets);
+      final rows = page.rows;
       if (!mounted || seq != _seq) return;
-      final seen = <String>{
-        for (final r in _rows) '${r.source.id}|${r.id}|${r.kind.index}',
-      };
+      // QQ 的搜索建议给数字 ID，专辑列表给 mid。同一张专辑按 mid 识别。
+      String key(MusicSearchRow row) {
+        final useMid = row.source == MusicSearchSource.qq &&
+            row.kind == MusicSearchKind.album && row.mid.isNotEmpty;
+        final id = useMid ? row.mid : row.id;
+        return '${row.source.id}|$id|${row.kind.index}';
+      }
+
+      final seen = _rows.map(key).toSet();
       final add = <MusicSearchRow>[];
       for (final r in rows) {
-        if (seen.add('${r.source.id}|${r.id}|${r.kind.index}')) add.add(r);
+        if (seen.add(key(r))) add.add(r);
       }
       final rankedAdd = kind == MusicSearchKind.song
           ? rankSongSearchRows(
@@ -2457,15 +2478,18 @@ class MusicSearchViewState extends State<MusicSearchView>
           : add;
       setState(() {
         _rows = <MusicSearchRow>[..._rows, ...rankedAdd];
-        _offset = next;
-        _hasMore = add.isNotEmpty;
+        _nextOffsets = {
+          for (final e in page.next.entries)
+            if (add.isNotEmpty || page.failed.contains(e.key)) e.key: e.value,
+        };
         _loadingMore = false;
+        _failedSources = page.failed.length;
       });
     } catch (_) {
       if (!mounted || seq != _seq) return;
       setState(() {
         _loadingMore = false;
-        _hasMore = false;
+        _failedSources = _nextOffsets.length;
       });
     }
   }
@@ -2618,10 +2642,23 @@ class MusicSearchViewState extends State<MusicSearchView>
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
-            child: Text(
-              'B站搜索暂时无响应，请轻点重试',
-              style: MeiloType.caption1(tracking)
-                  .copyWith(color: MeiloSkin.faint(dark)),
+            child: Semantics(
+              button: true,
+              child: Pressable(
+                onTap: () => _runBili(_keyword),
+                builder: (_, pressed) => ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'B站搜索暂时无响应，请轻点重试',
+                      style: MeiloType.caption1(tracking).copyWith(
+                        color: pressed ? MeiloSkin.faint(dark) : MeiloSkin.sub(dark),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -2631,25 +2668,18 @@ class MusicSearchViewState extends State<MusicSearchView>
       SliverToBoxAdapter(
         child: _biliHeader('B站（${_bili.length}）', dark, tracking),
       ),
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
-          child: IosGroupedCard(
-            dark: dark,
-            children: <Widget>[
-              for (final book in _bili.take(_biliShown))
-                _biliRow(book, dark, tracking),
-              if (_bili.length > _biliShown)
-                IosListRow(
-                  title: '显示更多（还有 ${_bili.length - _biliShown} 条）',
-                  onTap: () => setState(
-                    () => _biliShown = (_biliShown + 30)
-                        .clamp(30, _bili.length)
-                        .toInt(),
-                  ),
-                ),
-            ],
-          ),
+      SliverPadding(
+        padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+        sliver: IosGroupedSliver(
+          dark: dark,
+          itemCount: _bili.length > _biliShown ? _biliShown + 1 : _bili.length,
+          itemBuilder: (context, index) {
+            if (index < _biliShown) return _biliRow(_bili[index], dark, tracking);
+            return IosListRow(
+              title: '显示更多（还有 ${_bili.length - _biliShown} 条）',
+              onTap: () => setState(() => _biliShown += 30),
+            );
+          },
         ),
       ),
     ];

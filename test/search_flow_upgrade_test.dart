@@ -285,19 +285,21 @@ void main() {
     await tester.pump(const Duration(seconds: 3)); // drain toast timer
   });
 
-  testWidgets('点第二首歌：整批队列落位且 startAt 指向被点那首，shuffle=false', (
+  testWidgets('排序后点歌：整批队列落位且 startAt 指向被点那首，shuffle=false', (
     tester,
   ) async {
     final state = AppState();
+    final picked = songRow('夜曲', source: MusicSearchSource.kugou);
+    final opened = <String>[];
     await pumpView(
       tester,
       state: state,
       rowSearcher: (kind, kw, sources) async => <MusicSearchRow>[
         songRow('晴天'),
-        songRow('夜曲', source: MusicSearchSource.kugou),
+        picked,
         songRow('稻香', source: MusicSearchSource.netease),
       ],
-      onOpenBook: (id) async {},
+      onOpenBook: (id) async => opened.add(id),
     );
     await tester.enterText(find.byType(EditableText), '周杰伦');
     await settle(tester);
@@ -311,7 +313,9 @@ void main() {
     await tester.pump();
 
     expect(state.queue.length, 3);
-    expect(state.queue.index, 1, reason: 'startAt 指向被点的第二首');
+    final pickedId = picked.song!.toRemote().localId;
+    expect(state.queue.current?.bookId, pickedId);
+    expect(opened, [pickedId]);
     expect(state.queue.shuffle, isFalse);
     expect(state.musicSeed, hasLength(3));
   });

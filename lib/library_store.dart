@@ -22,6 +22,8 @@ class LibraryEntry {
     this.trackCount = 0,
     this.aliases = '',
     this.quality = '',
+    this.creatorMid = '',
+    this.playlistKind = '',
   });
 
   final LibraryKind kind;
@@ -38,8 +40,17 @@ class LibraryEntry {
   final int trackCount;
   final String aliases;
   final String quality;
+  final String creatorMid;
+  final String playlistKind;
 
-  String get key => '${kind.name}:$sourceId:$id';
+  String get key {
+    // QQ、酷狗的榜单与普通歌单各有独立的编号空间。
+    if (kind == LibraryKind.playlist && playlistKind == 'toplist' &&
+        (sourceId == 'qq' || sourceId == 'kg')) {
+      return 'playlist:$sourceId:toplist:$id';
+    }
+    return '${kind.name}:$sourceId:$id';
+  }
 
   Map<String, Object?> toJson() => <String, Object?>{
     'kind': kind.name,
@@ -52,6 +63,8 @@ class LibraryEntry {
     'trackCount': trackCount,
     'aliases': aliases,
     'quality': quality,
+    'creatorMid': creatorMid,
+    'playlistKind': playlistKind,
   };
 
   static bool hasValidJsonShape(Object? raw) {
@@ -71,6 +84,8 @@ class LibraryEntry {
       'date',
       'aliases',
       'quality',
+      'creatorMid',
+      'playlistKind',
     ]) {
       if (m.containsKey(key) && m[key] is! String) return false;
     }
@@ -102,6 +117,8 @@ class LibraryEntry {
       trackCount: m['trackCount'] is num ? (m['trackCount'] as num).toInt() : 0,
       aliases: '${m['aliases'] ?? ''}',
       quality: '${m['quality'] ?? ''}',
+      creatorMid: '${m['creatorMid'] ?? ''}',
+      playlistKind: '${m['playlistKind'] ?? ''}',
     );
   }
 }
@@ -130,6 +147,8 @@ class LibraryPin {
     this.trackCount = 0,
     this.aliases = '',
     this.quality = '',
+    this.creatorMid = '',
+    this.playlistKind = '',
   });
 
   final LibraryPinKind kind;
@@ -153,6 +172,8 @@ class LibraryPin {
   final int trackCount;
   final String aliases;
   final String quality;
+  final String creatorMid;
+  final String playlistKind;
 
   bool get isSong => kind == LibraryPinKind.song;
 
@@ -178,6 +199,8 @@ class LibraryPin {
     trackCount: e.trackCount,
     aliases: e.aliases,
     quality: e.quality,
+    creatorMid: e.creatorMid,
+    playlistKind: e.playlistKind,
   );
 
   /// 收听历史 / 收藏里的一首歌 → 置顶项。没有本地书 id 就没有可播的东西，
@@ -221,6 +244,8 @@ class LibraryPin {
       trackCount: trackCount,
       aliases: aliases,
       quality: quality,
+      creatorMid: creatorMid,
+      playlistKind: playlistKind,
     );
   }
 
@@ -237,6 +262,8 @@ class LibraryPin {
     'trackCount': trackCount,
     'aliases': aliases,
     'quality': quality,
+    'creatorMid': creatorMid,
+    'playlistKind': playlistKind,
   };
 
   /// 落盘一行能不能读成一条置顶。字段类型不对就整行拒收 —— 半条置顶画出来
@@ -259,6 +286,8 @@ class LibraryPin {
       'date',
       'aliases',
       'quality',
+      'creatorMid',
+      'playlistKind',
     ]) {
       if (m.containsKey(key) && m[key] is! String) return false;
     }
@@ -289,6 +318,8 @@ class LibraryPin {
       trackCount: m['trackCount'] is num ? (m['trackCount'] as num).toInt() : 0,
       aliases: '${m['aliases'] ?? ''}',
       quality: '${m['quality'] ?? ''}',
+      creatorMid: '${m['creatorMid'] ?? ''}',
+      playlistKind: '${m['playlistKind'] ?? ''}',
     );
   }
 }

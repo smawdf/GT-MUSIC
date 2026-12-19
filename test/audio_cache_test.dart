@@ -101,6 +101,46 @@ void main() {
       expect(usage.isEmpty, isTrue);
     });
 
+    test('整集与孤儿分块并存时，清空后占用归零', () async {
+      final completed = await cached('t_clear', 'completed');
+      final marker = File('${completed.path}.done');
+      final orphan = await AudioCache.fileFor('t_clear', 'orphan');
+      final stalePart = File('${orphan.path}.part');
+      await stalePart.writeAsBytes(List<int>.filled(2048, 6));
+      await stalePart.setLastModified(
+        DateTime.now().subtract(const Duration(hours: 3)),
+      );
+
+      await AudioCache.clear();
+
+      expect(await completed.exists(), isFalse);
+      expect(await marker.exists(), isFalse);
+      expect(await stalePart.exists(), isFalse);
+      final usage = await AudioCache.usage();
+      expect(usage.count, 0);
+      expect(usage.bytes, 0);
+    });
+
+    test('已登记写权的陈旧分块在 clear 和 trim 中保留，释放后可清', () async {
+      final writing = await AudioCache.fileFor('t_clear', 'claimed');
+      final claimedPart = File('${writing.path}.part');
+      await claimedPart.writeAsBytes(List<int>.filled(2048, 7));
+      await claimedPart.setLastModified(
+        DateTime.now().subtract(const Duration(hours: 3)),
+      );
+      expect(AudioCache.claimWriting('t_clear', 'claimed'), isTrue);
+      try {
+        await AudioCache.clear();
+        await AudioCache.trim();
+        expect(await claimedPart.exists(), isTrue);
+      } finally {
+        AudioCache.releaseWriting('t_clear', 'claimed');
+      }
+
+      await AudioCache.clear();
+      expect(await claimedPart.exists(), isFalse);
+    });
+
     test('预加载留下的 .part 会被 drop 一起带走', () async {
       final file = await AudioCache.fileFor('t_part', 'r1');
       final part = File('${file.path}.part');

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/account/account_store.dart';
 import 'package:gt_listen/audio_cache.dart';
@@ -68,6 +69,12 @@ void main() {
           .map((text) => text.style?.fontSize)
           .toList();
       expect(sizes, contains(34.0));
+      final previewText = tester.widget<Text>(find.text('让每一个字都落在心跳上'));
+      expect(previewText.maxLines, isNull);
+      expect(previewText.style?.height, closeTo(1.34, 0.0001));
+      final sample = tester.widget<Text>(find.text('这一句唱完，下一句就会亮起'));
+      expect(sample.maxLines, isNull);
+      expect(sample.style?.height, closeTo(1.35, 0.0001));
 
       final sliders = find.byType(IosSlider);
       expect(sliders, findsNWidgets(2));
@@ -75,6 +82,34 @@ void main() {
           contains('sp'));
       expect(tester.widget<IosSlider>(sliders.at(1)).valueLabel!(300),
           '+0.3s');
+    });
+
+    testWidgets('窄屏大字号下预览样例自然换行且不裁切', (tester) async {
+      final state = AppState();
+      state.markLyricScale(lyricScaleForFontSize(40));
+      await tester.pumpWidget(_host(MediaQuery(
+        data: const MediaQueryData(
+          size: Size(320, 700),
+          textScaler: TextScaler.linear(1.5),
+        ),
+        child: SizedBox(
+          width: 288,
+          child: LyricLivePreviewCard(state: state, dark: false),
+        ),
+      )));
+      await tester.pumpAndSettle();
+
+      final first = find.text('让每一个字都落在心跳上');
+      final second = find.text('这一句唱完，下一句就会亮起');
+      expect(first, findsOneWidget);
+      expect(second, findsOneWidget);
+      for (final finder in <Finder>[first, second]) {
+        final paragraph = tester.renderObject<RenderParagraph>(finder);
+        expect(paragraph.didExceedMaxLines, isFalse);
+      }
+      final firstBottom = tester.getBottomRight(first).dy;
+      final secondTop = tester.getTopLeft(second).dy;
+      expect(secondTop, greaterThan(firstBottom));
     });
 
     testWidgets('减动效下偏移胶囊直接落终态，无 pending 动画', (tester) async {

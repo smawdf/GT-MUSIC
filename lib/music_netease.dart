@@ -249,12 +249,13 @@ class NeteaseClient {
   Future<List<NeteasePlaylistRow>> searchPlaylists(
     String keyword, {
     int limit = 20,
+    int offset = 0,
   }) async {
     final kw = keyword.trim();
     if (kw.isEmpty) return const [];
     final uri = Uri.parse(
       '$_searchBase/api/search/get/web?s=${Uri.encodeQueryComponent(kw)}'
-      '&type=1000&offset=0&limit=$limit',
+      '&type=1000&offset=$offset&limit=$limit',
     );
     final map = await _getJson(uri);
     final result = map['result'];

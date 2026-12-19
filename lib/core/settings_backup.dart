@@ -10,6 +10,7 @@ import '../library_store.dart';
 import '../lx_script_store.dart';
 import '../models.dart';
 import '../music_quality.dart';
+import '../preload.dart' show kMaxPreloadAhead;
 import '../smart_failover.dart';
 
 /// 「数据与存储 → 备份与恢复」的唯一实现。
@@ -57,6 +58,7 @@ class SettingsBackup {
     'app.mode',
     'app.theme_mode',
     'set.autoResume',
+    'set.autoCheckUpdate',
     'set.crossFade',
     'set.crossFadeSec',
     'set.gaplessPlayback',
@@ -73,6 +75,9 @@ class SettingsBackup {
     // 「关掉 EQ 之前用的是哪一支」：不备份的话，换台机器恢复完再打开 EQ
     // 永远只剩 bassBoost，用户的自定义档位白调。
     'set.eqLastPreset',
+    // 自定义曲线在关闭 EQ 主开关时仍然要留住，否则恢复备份后第一次打开
+    // EQ 就只剩一支预设，用户调了半天的 5 段曲线全没了。
+    'set.eqLastCustomBands',
     'set.eqBands',
     'pref.speed',
     'pref.lyricScale',
@@ -207,7 +212,8 @@ class SettingsBackup {
         if (await _write(prefs, key, clean)) {
           // 旧版备份只有三档模式，不能让本机残留的新格式盖住这次恢复。
           if (key == 'set.playMode' &&
-              !prefsIn.containsKey('set.queueMode') &&
+              _sanitizeSetting('set.queueMode', prefsIn['set.queueMode']) ==
+                  null &&
               const ['all', 'one', 'shuffle', 'off'].contains(clean)) {
             await prefs.remove('set.queueMode');
           }
@@ -319,7 +325,8 @@ class SettingsBackup {
           final mode = jsonDecode(value);
           if (mode is Map &&
               const ['off', 'all', 'one'].contains(mode['repeat']) &&
-              mode['shuffle'] is bool) {
+              mode['shuffle'] is bool &&
+              (!mode.containsKey('autoPlay') || mode['autoPlay'] is bool)) {
             return value;
           }
         } catch (_) {}
@@ -329,6 +336,7 @@ class SettingsBackup {
         if (value is! String || !EqPreset.isValidId(value)) return null;
         return value;
       case 'set.eqBands':
+      case 'set.eqLastCustomBands':
         return _validEqBandsJson(value) ? value : null;
       case 'pref.lyricOffsetByRid':
         return value is String && _validLyricOffsetByRidJson(value)
@@ -356,10 +364,7 @@ class SettingsBackup {
             : null;
       case 'app.mode':
       case 'app.theme_mode':
-      case 'set.playMode':
       case 'set.moreSort':
-      case 'pref.lyricAlign':
-      case 'pref.lyricFont':
       case 'set.musicDiscoverCat':
       case 'set.musicQuality':
       case 'skin.theme_preset':
@@ -373,6 +378,7 @@ class SettingsBackup {
       case 'set.pauseHistory':
       case 'set.meshStatic':
       case 'set.autoResume':
+      case 'set.autoCheckUpdate':
       case 'set.lyricTrans':
       case 'set.lyricRomaji':
       case 'set.lyricSimplified':
@@ -393,15 +399,52 @@ class SettingsBackup {
       case 'skin.dock_labels':
       case 'set.wifiOnlyPreload':
         return value is bool ? value : null;
+      case 'set.playMode':
+        return value is String &&
+                const ['all', 'one', 'shuffle', 'off'].contains(value)
+            ? value
+            : null;
+      case 'pref.lyricAlign':
+        return value is String &&
+                LyricAlign.values.any((mode) => mode.id == value)
+            ? value
+            : null;
+      case 'pref.lyricFont':
+        return value is String &&
+                LyricFont.values.any((font) => font.id == value)
+            ? value
+            : null;
       case 'set.preloadAhead':
+        return value is int && value >= 0 && value <= kMaxPreloadAhead
+            ? value
+            : null;
       case 'pref.lyricOffset':
+        return value is int && value >= kLyricOffsetMin && value <= kLyricOffsetMax ? value : null;
       case 'skin.accent':
         return value is int ? value : null;
       case 'set.crossFadeSec':
         return value is int && value >= 0 && value <= 12 ? value : null;
       case 'pref.speed':
+        return value is double &&
+                value.isFinite &&
+                value > 0.1 &&
+                value <= 4.0
+            ? value
+            : null;
       case 'pref.lyricScale':
+        return value is double &&
+                value.isFinite &&
+                value >= kLyricScaleMin &&
+                value <= kLyricScaleMax
+            ? value
+            : null;
       case 'pref.lyricGlowSpeed':
+        return value is double &&
+                value.isFinite &&
+                value >= 0.5 &&
+                value <= 2.0
+            ? value
+            : null;
       case 'skin.letter_spacing':
         return value is double && value.isFinite ? value : null;
       case 'skin.liquid_sound_volume':

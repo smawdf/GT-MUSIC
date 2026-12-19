@@ -334,6 +334,24 @@ void main() {
       expect(param['enc_host_uin'], 'fromCreator');
     });
 
+    test('歌单续页也带首包的创建者标识和指定偏移', () async {
+      final uris = <Uri>[];
+      final client = QqMusicClient(
+        getter: (uri, _) async {
+          uris.add(uri);
+          return jsonEncode(dissBody(code: 0, songs: [song()]));
+        },
+      );
+      addTearDown(client.close);
+      await client.songsPage(
+        const MusicPlaylist(id: 211113, name: '日推', mid: 'fromCreator'),
+        offset: 40,
+      );
+      final param = requestPayload(uris.single);
+      expect(param['song_begin'], 40);
+      expect(param['enc_host_uin'], 'fromCreator');
+    });
+
     test('没 mid 且 req_1.code=80120 时重试官方 uin 并解析曲目', () async {
       final uris = <Uri>[];
       final songs = await fetchSongs(

@@ -111,12 +111,13 @@ class CrossfadeController {
   static const int maxSeconds = 12;
 
   CrossfadeDeck? _deck;
-  /// 当前 deck 归哪一代 prepare 所有。更新代号时必须同时转移它，
-  /// 否则旧 prepare 的收尾会误停掉新一代已经准备好的副轨。
-  int _deckGen = 0;
+
+  // 同一个副轨只能串行 stop / prepare。旧的 setUrl 可能已经发到底层，
+  // 即使忽略它的回调也不能让它在新歌之后完成。
+  Future<void> _deckWork = Future<void>.value();
+  String? _preparingKey;
   String? _preparedKey;
   int _operationGen = 0;
-  bool _preparing = false;
   bool _crossfading = false;
   bool _disposed = false;
   Timer? _timer;
@@ -124,7 +125,7 @@ class CrossfadeController {
 
   bool get isDisposed => _disposed;
   bool get isCrossfading => _crossfading;
-  bool get isPrepared => _preparedKey != null && !_preparing;
+  bool get isPrepared => _preparedKey != null;
   bool isPreparedFor(String key) => isPrepared && _preparedKey == key;
   String? get preparedKey => _preparedKey;
 
@@ -135,62 +136,35 @@ class CrossfadeController {
   ///
   /// [key] 唯一标识一条待播项（音乐用 bookId:epIndex，听书用 rid）。
   /// 同一 key 已经备好（或正在备）时不重复干活；换 key 时先停掉旧轨。
-  Future<void> prepareNext(String key, CrossfadeSource source) async {
-    if (_disposed || key.isEmpty) return;
-    if (_preparedKey == key) return;
-    if (_preparing) {
-      // 连续两次 prepare：旧的一次即使还在 await，也绝不能抢先标记 prepared。
-      _operationGen++;
-      _preparing = false;
+  Future<void> prepareNext(String key, CrossfadeSource source) {
+    if (_disposed || key.isEmpty || _preparedKey == key) {
+      return Future<void>.value();
     }
-    // 一次 prepare 只认一个代号：cancel / startCrossfade / promoteGapless
-    // 递增 _operationGen 后，旧 prepare 的 await 回调就不再写回状态。
+    if (_preparingKey == key) return _deckWork;
+    if (_crossfading) _stopMix(notifyCancel: true);
     final gen = ++_operationGen;
-    // 只有拿到 deck 所有权的一代才能停掉它；随后 prepare 会立刻接管。
-    final ownsDeck = _deckGen == gen || _deck == null;
-    if (_crossfading) _stopMix();
     _preparedKey = null;
-    _preparing = true;
-
-    final deck = _deck ??= deckFactory();
-    _deckGen = gen;
-    // 旧 key 的轨还挂在 deck 上：必须等 stop() 完成再 prepare，
-    // 否则 stop() 的 just_audio pause()/stop() 会与 setUrl() 竞态。
-    if (ownsDeck) {
+    _preparingKey = key;
+    return _deckWork = _deckWork.then((_) async {
+      if (_disposed || gen != _operationGen) return;
       try {
-        await deck.stop();
+        final deck = _deck ??= deckFactory();
+        await _stopDeck(deck);
+        if (_disposed || gen != _operationGen) return;
+        await deck.prepare(source.url, source.headers);
+        if (!_disposed && gen == _operationGen) _preparedKey = key;
       } catch (_) {
-        // 停旧轨失败不阻塞新轨准备。
+        // 装载失败时让播放器回到单轨切歌，下次可以重试同一首。
+      } finally {
+        if (gen == _operationGen) _preparingKey = null;
       }
-    }
-    // 等 prepare 期间若代号作废，只有仍拥有这块 deck 的旧代才能停它 ——
-    // 新一代 prepare 已经接管时，旧代停轨会把新歌静音。
-    void stopIfStale() {
-      if ((_disposed || gen != _operationGen) && _deckGen == gen) {
-        unawaited(deck.stop().catchError((Object _) {}));
-      }
-    }
+    });
+  }
 
+  Future<void> _stopDeck(CrossfadeDeck deck) async {
     try {
-      await deck.prepare(source.url, source.headers);
-      stopIfStale();
-    } catch (_) {
-      // 预装载失败：绝不能把 prepared 标记写回去，否则交接时会拿到空轨。
-      stopIfStale();
-      if (!_disposed && gen == _operationGen) {
-        _preparedKey = null;
-        _preparing = false;
-      }
-      return;
-    }
-    if (_disposed || gen != _operationGen) {
-      if (_deckGen == gen) {
-        unawaited(deck.stop().catchError((Object _) {}));
-      }
-      return;
-    }
-    _preparedKey = key;
-    _preparing = false;
+      await deck.stop();
+    } catch (_) {}
   }
 
   /// 在 [duration] 内按约 50ms 步进驱动等功率双轨重叠混音。
@@ -216,7 +190,7 @@ class CrossfadeController {
 
     // 预热也可能仍在进行，先作废旧代号，避免混音开始后又把副轨标记成 prepared。
     final gen = ++_operationGen;
-    _preparing = false;
+    _preparingKey = null;
     _crossfading = true;
     _activeCancel = onCancel;
     final totalMs = duration.inMilliseconds.clamp(1, maxSeconds * 1000);
@@ -261,7 +235,7 @@ class CrossfadeController {
     if (_crossfading) _stopMix(notifyCancel: true);
     // 作废尚未完成的 prepare / 旧混音，使它们不能覆盖本次衔接的结果。
     _operationGen++;
-    _preparing = false;
+    _preparingKey = null;
     final volume = targetVolume.clamp(0.0, 1.0);
     unawaited(deck.setVolume(volume).catchError((Object _) {}));
     unawaited(deck.play().catchError((Object _) {}));
@@ -286,20 +260,23 @@ class CrossfadeController {
     if (_disposed) return;
     _stopMix(notifyCancel: true);
     _operationGen++;
-    _preparing = false;
+    _preparingKey = null;
     _preparedKey = null;
     final deck = _deck;
     if (deck != null) {
-      unawaited(deck.stop().catchError((Object _) {}));
+      // 下一次 prepare 也必须等这次 stop 完成。
+      _deckWork = _deckWork.then((_) async {
+        if (!_disposed) await _stopDeck(deck);
+      });
     }
   }
 
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
-    _stopMix();
+    _stopMix(notifyCancel: true);
     _operationGen++;
-    _preparing = false;
+    _preparingKey = null;
     _preparedKey = null;
     final deck = _deck;
     _deck = null;

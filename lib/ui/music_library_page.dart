@@ -18,6 +18,7 @@ import '../core/meilo_type.dart';
 import '../core/skin_controller.dart';
 import '../custom_playlist_store.dart';
 import '../downloaded_library.dart';
+import '../library_playlist.dart';
 import '../library_store.dart';
 import '../models.dart';
 import '../music_book.dart';
@@ -690,7 +691,7 @@ class _MusicListPageState extends State<MusicListPage>
                 length: '',
                 onTap: openAlbum == null
                     ? null
-                    : () => openAlbum(_playlistOf(e)),
+                    : () => openAlbum(playlistFromEntry(e)),
                 onDelete: () => _removeFavorite(e.key),
               ),
             )
@@ -756,7 +757,7 @@ class _MusicListPageState extends State<MusicListPage>
                 onDelete: () => _removeFavorite(e.key),
                 onTap: openList == null
                     ? null
-                    : () => openList(_playlistOf(e, kind: 'playlist')),
+                    : () => openList(playlistFromEntry(e)),
               ),
             )
             .toList(growable: false);
@@ -801,24 +802,6 @@ class _MusicListPageState extends State<MusicListPage>
   Future<void> _removeFavorite(String key) async {
     await LibraryStore.remove(key);
     await _loadLibrary();
-  }
-
-  /// 收藏条目 → 能点开的歌单对象（专辑页认 kind 'album'，QQ 专辑还要 mid）。
-  MusicPlaylist _playlistOf(LibraryEntry e, {String kind = 'album'}) {
-    final platform =
-        MusicSearchSource.tryOfId(e.sourceId)?.platform ??
-        MusicPlatform.netease;
-    final numeric = int.tryParse(e.id);
-    return MusicPlaylist(
-      id: numeric ?? 0,
-      mid: numeric == null ? e.id : '',
-      name: e.name,
-      cover: e.cover,
-      trackCount: e.trackCount,
-      source: platform,
-      kind: kind,
-      quality: e.quality,
-    );
   }
 
   Future<void> _playLiked(List<MusicSong> list, MusicSong song) async {
@@ -1100,7 +1083,7 @@ class _MusicListPageState extends State<MusicListPage>
   /// 收藏专辑的「播放 / 下一首播放」：拉一页曲目后整张入队。
   Future<void> _playAlbumEntry(LibraryEntry e, {required bool next}) async {
     try {
-      final songs = await MusicFeed.songsOf(_playlistOf(e));
+      final songs = await MusicFeed.songsOf(playlistFromEntry(e));
       if (!mounted) return;
       if (songs.isEmpty) {
         showToast('这张专辑暂时没有可播放的歌曲');

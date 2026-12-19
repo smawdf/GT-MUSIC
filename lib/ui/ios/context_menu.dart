@@ -17,6 +17,7 @@ import '../../core/meilo_skin.dart';
 import '../../core/meilo_type.dart';
 import '../../core/motion.dart';
 import '../../core/skin_controller.dart';
+import '../../library_playlist.dart';
 import '../../library_store.dart';
 import '../../music_feed.dart';
 import '../common.dart' show CoverArt;
@@ -195,16 +196,7 @@ Future<void> showPlaylistContextMenu({
   required MusicPlaylist playlist,
   required VoidCallback onOpen,
 }) async {
-  final entry = LibraryEntry(
-    kind: LibraryKind.playlist,
-    sourceId: playlist.source.id,
-    id: playlist.mid.isNotEmpty ? playlist.mid : '${playlist.id}',
-    name: playlist.name,
-    cover: playlist.cover,
-    artist: playlist.desc,
-    trackCount: playlist.trackCount,
-    quality: playlist.quality,
-  );
+  final entry = playlistEntry(playlist);
   final bool saved = await LibraryStore.contains(entry);
   if (!context.mounted) return;
 

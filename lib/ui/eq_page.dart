@@ -480,7 +480,8 @@ class _EqNumberAxisConsoleState extends State<_EqNumberAxisConsole>
     );
   }
 
-  /// 顶部状态栏：左「当前预设 + 一句听感」，右「重置平坦」。
+  /// 顶部状态栏：常规宽度保持「徽标 + 听感 + 重置」同一行；窄屏或放大
+  /// 字号时改为「徽标 + 重置」一行、听感左对齐另起一行，整句自然折行。
   Widget _header(BuildContext context) {
     final tracking = iosTracking(context);
     final dark = widget.dark;
@@ -489,48 +490,72 @@ class _EqNumberAxisConsoleState extends State<_EqNumberAxisConsole>
     final blurb = widget.enabled
         ? _presetBlurb(widget.preset)
         : _kPresetBlurbs['off']!;
-    return Row(
-      children: [
-        Container(
-          key: const ValueKey<String>('eq-preset-badge'),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-          decoration: BoxDecoration(
-            color: (widget.enabled ? accent : MeiloSkin.faint(dark)).withValues(
-              alpha: widget.enabled ? 0.14 : 0.12,
-            ),
-            borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
-          ),
-          child: Text(
-            label,
-            maxLines: 1,
-            softWrap: false,
-            style: MeiloType.style(
-              size: 12,
-              weight: FontWeight.w600,
-              tracking: tracking,
-              color: widget.enabled ? accent : MeiloSkin.sub(dark),
-            ),
-          ),
+    final style = MeiloType.footnote(tracking)
+        .copyWith(color: MeiloSkin.sub(dark));
+    final badge = Container(
+      key: const ValueKey<String>('eq-preset-badge'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: (widget.enabled ? accent : MeiloSkin.faint(dark)).withValues(
+          alpha: widget.enabled ? 0.14 : 0.12,
         ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            blurb,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: MeiloType.footnote(tracking)
-                .copyWith(color: MeiloSkin.sub(dark)),
-          ),
-        ),
-        const SizedBox(width: 6),
-        _ResetFlatButton(
-          enabled: _canReset,
-          accent: accent,
-          dark: dark,
+        borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        softWrap: false,
+        style: MeiloType.style(
+          size: 12,
+          weight: FontWeight.w600,
           tracking: tracking,
-          onTap: widget.onReset,
+          color: widget.enabled ? accent : MeiloSkin.sub(dark),
         ),
-      ],
+      ),
+    );
+    final reset = _ResetFlatButton(
+      enabled: _canReset,
+      accent: accent,
+      dark: dark,
+      tracking: tracking,
+      onTap: widget.onReset,
+    );
+    Widget blurbText() => Text(blurb, textAlign: TextAlign.left, style: style);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final stacked = constraints.maxWidth < 310 || scale > 1.1;
+        if (stacked) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: badge,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  reset,
+                ],
+              ),
+              const SizedBox(height: 5),
+              blurbText(),
+            ],
+          );
+        }
+        return Row(
+          children: [
+            badge,
+            const SizedBox(width: 8),
+            Expanded(child: blurbText()),
+            const SizedBox(width: 6),
+            reset,
+          ],
+        );
+      },
     );
   }
 
@@ -606,25 +631,28 @@ class _ResetFlatButton extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: enabled ? onTap : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(AppIcons.restore, size: 14, color: color),
-              const SizedBox(width: 3),
-              Text(
-                '重置平坦',
-                maxLines: 1,
-                softWrap: false,
-                style: MeiloType.style(
-                  size: 12,
-                  weight: FontWeight.w600,
-                  tracking: tracking,
-                  color: color,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(AppIcons.restore, size: 14, color: color),
+                const SizedBox(width: 3),
+                Text(
+                  '重置平坦',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: MeiloType.style(
+                    size: 12,
+                    weight: FontWeight.w600,
+                    tracking: tracking,
+                    color: color,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -1106,10 +1134,16 @@ class _EqPresetGrid extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         const gap = 8.0;
+        // 320dp 屏放大到 1.3 倍文字后，3 列只剩约 86dp，副标第二个字就会被
+        // 裁掉。窄屏且字号放大时退到 2 列；常规 390dp 仍是原来的 3 列。
+        final scale = MediaQuery.textScalerOf(context).scale(14);
+        final compact = constraints.maxWidth < 360 && scale > 14;
+        final columns = compact ? 2 : 3;
         // 向下取整到整 dp：`(411.4 - 16) / 3 = 131.8` 这类小数宽度乘 3 再
         // 加上两个 gap 会比可用宽度多半像素，`Wrap` 只好把第 3 个挤到下一行，
         // 3 列网格就断成 2+1 的孤行。取整后 `3 * 131 + 16 = 409 <= 411.4`。
-        final width = ((constraints.maxWidth - gap * 2) / 3).floorToDouble();
+        final width = ((constraints.maxWidth - gap * (columns - 1)) / columns)
+            .floorToDouble();
         return Wrap(
           spacing: gap,
           runSpacing: gap,
@@ -1155,6 +1189,11 @@ class _EqPresetTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scale = (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(
+      1.0,
+      2.0,
+    );
+    final height = 68 + 40 * (scale - 1);
     return Semantics(
       button: true,
       selected: selected,
@@ -1163,7 +1202,7 @@ class _EqPresetTile extends StatelessWidget {
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Container(
-          height: 68,
+          height: height,
           padding: const EdgeInsets.fromLTRB(9, 8, 8, 8),
           decoration: BoxDecoration(
             color: selected

@@ -25,6 +25,9 @@ class P0FakeDeck implements CrossfadeDeck {
   Map<String, String>? preparedHeaders;
   int playCount = 0;
   int stopCount = 0;
+  final prepared = <String>[];
+  Completer<void>? holdPrepare;
+  final prepareStarted = Completer<void>();
   @override
   bool playing = false;
 
@@ -36,6 +39,9 @@ class P0FakeDeck implements CrossfadeDeck {
 
   @override
   Future<void> prepare(String url, [Map<String, String>? headers]) async {
+    prepared.add(url);
+    if (!prepareStarted.isCompleted) prepareStarted.complete();
+    if (holdPrepare != null) await holdPrepare!.future;
     preparedUrl = url;
     preparedHeaders = headers;
     playing = false;
@@ -314,6 +320,28 @@ void main() {
       expect(deck.preparedUrl, 'https://x/new.mp3');
       await controller.dispose();
     });
+
+    for (final cancel in [false, true]) {
+      test('副轨装载中换歌，取消=$cancel，旧 URL 不覆盖新歌且同曲共享请求', () async {
+        final gate = Completer<void>();
+        final deck = P0FakeDeck()..holdPrepare = gate;
+        final controller = CrossfadeController(deckFactory: () => deck);
+        addTearDown(controller.dispose);
+        final old = controller.prepareNext('old', const CrossfadeSource('old'));
+        await deck.prepareStarted.future;
+        if (cancel) controller.cancel();
+        deck.holdPrepare = null;
+        final next = controller.prepareNext('new', const CrossfadeSource('new'));
+        final duplicate = controller.prepareNext('new', const CrossfadeSource('new'));
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.isPrepared, isFalse);
+        gate.complete();
+        await Future.wait([old, next, duplicate]);
+        expect(deck.prepared, ['old', 'new']);
+        expect(deck.preparedUrl, 'new');
+        expect(controller.isPreparedFor('new'), isTrue);
+      });
+    }
 
     test('startCrossfade 之后 prepareNext 仍可用', () async {
       final deck = P0FakeDeck();

@@ -8,6 +8,8 @@
 ///    QQ「每日30首」之前。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/app_mode.dart';
@@ -175,10 +177,12 @@ void main() {
     required ModeController mode,
     List<String> order = const <String>['qq', 'wy'],
     void Function(List<MusicSong> songs)? onOpenDaily,
+    Future<MusicFeed> Function(MusicPlatform, String?)? loadFeed,
+    double height = 2600,
   }) async {
     tester.view.devicePixelRatio = 1;
     // 高视口：所有板块都在同一屏构建，方便比较纵向顺序。
-    tester.view.physicalSize = const Size(390, 2600);
+    tester.view.physicalSize = Size(390, height);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     state.homeRecEnabledIds = order;
@@ -192,6 +196,7 @@ void main() {
           onOpenLibrary: () {},
           onOpenSearch: () {},
           onOpenDaily: onOpenDaily,
+          loadFeed: loadFeed,
         ),
         mode: mode,
       ),
@@ -204,6 +209,72 @@ void main() {
 
   double topOf(WidgetTester tester, Finder finder) =>
       tester.getTopLeft(finder).dy;
+
+  testWidgets('拖动时晚到的源不挪动已有分区，停稳后追加，回顶再按优先级合并', (tester) async {
+    await seedNetease();
+    final mode = ModeController(AppMode.music);
+    addTearDown(mode.dispose);
+    final qq = Completer<MusicFeed>();
+    final kg = Completer<MusicFeed>();
+    final calls = <MusicPlatform>[];
+    await pumpHome(
+      tester,
+      state: AppState(),
+      mode: mode,
+      height: 480,
+      order: ['qq', 'wy', 'kg'],
+      loadFeed: (source, _) {
+        calls.add(source);
+        return source == MusicPlatform.qq ? qq.future : kg.future;
+      },
+    );
+    expect(calls, [MusicPlatform.qq, MusicPlatform.kugou]);
+    final wyPicks = find.byKey(const ValueKey('home-top-picks-wy'));
+    final qqPicks = find.byKey(const ValueKey('home-top-picks-qq'));
+    final list = find.byKey(const PageStorageKey('view-home-music'));
+    final controller = tester.widget<CustomScrollView>(list).controller!;
+    final finger = await tester.startGesture(const Offset(240, 370));
+    await finger.moveBy(const Offset(0, -100));
+    await finger.moveBy(const Offset(0, -50));
+    await tester.pump();
+    expect(controller.offset, greaterThan(0));
+    final anchor = topOf(tester, wyPicks);
+    qq.complete(MusicFeed(
+      platform: MusicPlatform.qq,
+      playlists: [_playlist(20, MusicPlatform.qq)],
+    ));
+    kg.complete(MusicFeed(
+      platform: MusicPlatform.kugou,
+      news: [_song(30, MusicPlatform.kugou)],
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(topOf(tester, wyPicks), anchor);
+    expect(qqPicks, findsNothing);
+    final kgTitle = find.text('酷狗 · 每日推荐', skipOffstage: false);
+    expect(kgTitle, findsNothing);
+    await finger.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(topOf(tester, wyPicks), anchor);
+    expect(qqPicks, findsNothing);
+    expect(controller.position.isScrollingNotifier.value, isFalse);
+    expect(kgTitle, findsOneWidget);
+    final showNew = find.text('有新推荐，回到顶部查看');
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pump();
+    await tester.ensureVisible(showNew);
+    await tester.tap(showNew);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(controller.offset, 0);
+    expect(showNew, findsNothing);
+    expect(qqPicks, findsOneWidget);
+    expect(wyPicks, findsNothing);
+    expect(calls, hasLength(2));
+  });
 
   testWidgets('QQ 排第 1：主页首屏独立完整出现「每日30首」，且早于网易云内容', (tester) async {
     await seedNetease();

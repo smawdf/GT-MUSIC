@@ -15,6 +15,7 @@ import '../audio_crossfade.dart';
 import '../app_info.dart';
 import '../app_update.dart';
 import '../audio_cache.dart';
+import 'confirm_sheet.dart';
 import '../audio_output.dart';
 import '../core/lyric_style.dart';
 import '../core/meilo_skin.dart';
@@ -81,7 +82,7 @@ Color? _qualityAccent(MusicQuality q) => switch (q) {
 /// 播放 → 外观 → 下载 → 数据 → 支持。原来只有五项，且归类含糊 —— 缓存叫
 /// 「我的缓存」、备份恢复没有落脚点、倍速与片头片尾只在播放页里改得到。
 enum SettingsGroup {
-  account('账号', '网易云 / QQ 音乐 / 酷狗 / B站', AppIcons.account),
+  account('账号', '网易云 / QQ 音乐 / 酷狗', AppIcons.account),
   playback('播放与音质', null, AppIcons.playback),
   lyrics('歌词显示', null, AppIcons.lyrics),
   appearance('外观与主题', null, AppIcons.appearance),
@@ -215,9 +216,11 @@ class SettingsViewState extends State<SettingsView> {
 
   /// 当前占用；null = 还在统计。板块行的一句话摘要直接读它。
   CacheUsage? _cacheUsage;
+  bool _cacheScanFailed = false;
 
   /// 正在清空：清空按钮变灰，避免连点。
   bool _clearing = false;
+  bool _clearConfirming = false;
 
   /// 正在导出 / 恢复设置备份。两个按钮共用一个 busy 态：备份是同一段
   /// 剪贴板内容的读与写，同时来一次会互相覆盖。
@@ -341,17 +344,27 @@ class SettingsViewState extends State<SettingsView> {
   ///
   /// 统计要扫目录，得走异步；进页面时读一次就够，播放中新增的缓存下次
   /// 进来再看得到（这里不做监听，避免播放时反复扫盘）。
+  Future<CacheUsage> _readAudioUsage() =>
+      widget.loadCacheUsage?.call() ?? AudioCache.usage(strict: true);
+
   Future<void> _reloadUsage() async {
     final scan = ++_cacheScan;
     CacheUsage usage;
     try {
-      usage = await (widget.loadCacheUsage ?? AudioCache.usage)();
+      usage = await _readAudioUsage();
     } catch (_) {
-      usage = CacheUsage.empty;
+      // 清空后紧跟着又统计一次时，两次扫描可能并发；只认最后发起的那次。
+      if (mounted && scan == _cacheScan) {
+        setState(() => _cacheScanFailed = true);
+      }
+      return;
     }
     // 清空后紧跟着又统计一次时，两次扫描可能并发；只认最后发起的那次。
     if (!mounted || scan != _cacheScan) return;
-    setState(() => _cacheUsage = usage);
+    setState(() {
+      _cacheUsage = usage;
+      _cacheScanFailed = false;
+    });
   }
 
   /// 改完上限之后的「再数一遍」。
@@ -378,19 +391,14 @@ class SettingsViewState extends State<SettingsView> {
     try {
       await DownloadedLibraryStore.shared.loadVerified(state: widget.state);
     } catch (_) {
-      // 读不出来就退回队列口径，不弹错。
+      // 读不出来就保留上一次的核实结果，不弹错。
     }
     if (!mounted) return;
     setState(() {});
   }
 
-  /// 已下载曲目数：磁盘索引与本会话队列取并集（任何一个都不会重复计数）。
-  int get _downloadTotal {
-    final indexed = DownloadedLibraryStore.shared.index.length;
-    final queued =
-        widget.downloads?.tasks.where((t) => t.isComplete).length ?? 0;
-    return indexed > queued ? indexed : queued;
-  }
+  /// 已下载曲目数：只认磁盘索引里核实过文件存在的条目。
+  int get _downloadTotal => DownloadedLibraryStore.shared.index.length;
 
   /// Android 后台/电池优化诊断。非 Android 与测试环境恒为 null，对应入口不渲染。
   BackgroundNetworkDiag? _bgDiag;
@@ -456,24 +464,52 @@ class SettingsViewState extends State<SettingsView> {
     setState(() => _playlistCount = count);
   }
 
-  /// 清空全部缓存：删文件 → 重新数一遍 → 报一句腾出多少。
+  /// 清空全部缓存：确认后删缓存与离线索引 → 重新扫盘 → 报真实剩余。
   Future<void> _clearAll() async {
+    if (_clearing || _clearConfirming) return;
+    _clearConfirming = true;
+    bool? confirmed;
+    try {
+      confirmed = await confirmDestructive(
+        context,
+        title: '清空音频缓存？',
+        message: '已下载的离线音频也会一并移除，请确认后再继续。',
+        action: '清空',
+      );
+    } finally {
+      _clearConfirming = false;
+    }
+    if (confirmed != true || !mounted) return;
     final freed = _cacheUsage?.bytes ?? 0;
-    if (_clearing) return;
     HapticFeedback.mediumImpact();
     setState(() => _clearing = true);
     try {
-      await AudioCache.clear();
+      final diskUsage = await DownloadedLibraryStore.shared.clearAll();
       if (!mounted) return;
-      // 容量刷新也是清理链路的一环：它扫盘比删除更慢，提前解锁会让用户
-      // 在数字还没落定前再点一次，两次扫描/清理交叉。
-      await _reloadUsage();
-      if (!mounted) return;
+      final scan = ++_cacheScan;
+      final remaining = widget.loadCacheUsage == null
+          ? diskUsage
+          : await widget.loadCacheUsage!();
+      if (!mounted || scan != _cacheScan) return;
+      setState(() {
+        _cacheUsage = remaining;
+        _cacheScanFailed = false;
+      });
+      final actuallyFreed = (freed - remaining.bytes).clamp(0, freed);
       showToast(
-        freed <= 0 ? '缓存已清空' : '缓存已清空，腾出 ${formatCacheBytes(freed)}',
+        remaining.bytes > 0
+            ? '缓存未清空，请重试'
+            : actuallyFreed <= 0
+                ? '缓存已清空'
+                : '缓存已清空，腾出 ${formatCacheBytes(actuallyFreed)}',
       );
+    } catch (_) {
+      if (mounted) {
+        setState(() => _cacheScanFailed = true);
+        showToast('缓存未清空，请重试');
+      }
     } finally {
-      // 正常结束、提前 return 或 clear 抛异常都在这里统一解锁，且只在
+      // 正常结束、提前 return 或扫描失败都在这里统一解锁，且只在
       // 还挂着树时 setState，避免 disposed 后回调。
       if (mounted) setState(() => _clearing = false);
     }
@@ -547,13 +583,22 @@ class SettingsViewState extends State<SettingsView> {
     final theme = widget.themeController;
     setState(() => _restoring = true);
     try {
-      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      ClipboardData? data;
+      try {
+        data = await Clipboard.getData(Clipboard.kTextPlain);
+      } catch (_) {
+        if (mounted) showToast('无法读取剪贴板，请允许访问后重试');
+        return;
+      }
+      if (!mounted) return;
       await _applyBackup(
         skin: skin,
         mode: mode,
         theme: theme,
         body: data?.text ?? '',
       );
+    } catch (_) {
+      if (mounted) showToast('恢复失败，请稍后重试');
     } finally {
       if (mounted) setState(() => _restoring = false);
     }
@@ -643,10 +688,15 @@ class SettingsViewState extends State<SettingsView> {
       showToast(result.message);
       return;
     }
-    await widget.state.reloadFromPrefs();
+    final state = widget.state;
+    final player = widget.player;
+    await state.reloadFromPrefs();
     // 恢复的 set.playMode / set.queueMode 只写了盘，player 的模式还在内存里，
     // 不重读就出现「设置页写的是单曲循环，播放器还在列表循环」。
-    await widget.player.restoreMode();
+    await player.restoreMode();
+    // 倍速在 reloadFromPrefs 里直接改 state，没走 PlayerService.setSpeed；
+    // 已在播的音频要立刻同步，但 platform 报错时不能继续报「恢复成功」。
+    final speedSynced = await player.syncSpeedToLoadedPlayer();
     // 内容段里的自建歌单是新写进 prefs 的，通知列表页重新读一遍。
     CustomPlaylistStore.revision.value++;
     // 「数据与存储」页那行「自建歌单 N」也要立刻跟着变：revision 的监听方
@@ -658,33 +708,49 @@ class SettingsViewState extends State<SettingsView> {
     if (skin != null) await skin.reload();
     if (theme != null) await theme.reload();
     if (mode != null) await mode.reload();
-    kAmbientBreath = widget.state.ambientBreath;
-    kGlassHiTrans = widget.state.hiTransGlass;
+    kAmbientBreath = state.ambientBreath;
+    kGlassHiTrans = state.hiTransGlass;
     // 液态玻璃的折射 / 透明度也是全局读口：皮肤重读之后这里必须再同步一次，
     // 否则底栏会停在恢复前的参数上（备份里是清透水滴，界面仍是旧观感）。
     kGlassRefraction = skin?.glassRefraction ?? kDefaultGlassRefraction;
     kGlassTransparency = skin?.glassTransparency ?? kDefaultGlassTransparency;
     if (!mounted) return;
     setState(() {});
-    showToast(result.message);
+    showToast(
+      speedSynced
+          ? result.message
+          : '${result.message} · 设置已保存，当前倍速将在下次播放时生效',
+    );
   }
 
   /// 恢复默认设置：只复位开关与偏好，账号 / 收藏 / 歌单 / 下载全部保留。
   Future<void> _resetDefaults() async {
     HapticFeedback.mediumImpact();
-    // 皮肤控制器在 await 之前取好：复位要走一次异步，之后 context 可能已失效。
+    // 控制器与 ThemeController 都在 await 之前取好：复位要走几次异步，
+    // 之后 context 可能已失效，widget.themeController 也可能已被换掉。
     final skin = SkinScope.maybeOf(context);
-    await widget.state.resetAppDefaults();
+    final theme = widget.themeController;
+    final state = widget.state;
+    final player = widget.player;
+    await state.resetAppDefaults();
+    // 队列模式与 autoPlay 归出厂值；当前曲目和队列内容原样保留。
+    player.setMode('all');
+    state.queue.setAutoPlay(false);
+    final speedSynced = await player.syncSpeedToLoadedPlayer();
     if (skin != null) await skin.reset();
     // 主题模式也是「设置」的一部分：留在深色模式里，用户会以为复位没生效。
-    await widget.themeController?.setThemeMode(ThemeMode.system);
+    await theme?.setThemeMode(ThemeMode.system);
     if (!mounted) return;
-    kAmbientBreath = widget.state.ambientBreath;
-    kGlassHiTrans = widget.state.hiTransGlass;
+    kAmbientBreath = state.ambientBreath;
+    kGlassHiTrans = state.hiTransGlass;
     kGlassRefraction = skin?.glassRefraction ?? kDefaultGlassRefraction;
     kGlassTransparency = skin?.glassTransparency ?? kDefaultGlassTransparency;
     setState(() {});
-    showToast('已恢复默认设置');
+    showToast(
+      speedSynced
+          ? '已恢复默认设置'
+          : '已恢复默认设置 · 设置已保存，当前倍速将在下次播放时生效',
+    );
   }
 
   /// 更新服务的懒建入口。
@@ -795,6 +861,8 @@ class SettingsViewState extends State<SettingsView> {
     final skin = SkinScope.maybeOf(context);
     final accent = skin?.accentFor(isDark) ?? _accent;
     final letterSpacing = skin?.letterSpacing ?? MeiloType.defaultTracking;
+    final compact = MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.textScalerOf(context).scale(14) > 15.4;
 
     /// 一行开关：iOS 开关 + 整行可点。
     ///
@@ -839,36 +907,64 @@ class SettingsViewState extends State<SettingsView> {
       required VoidCallback onTap,
       Color? valueColor,
       String? subtitle,
-    }) => IosListRow(
-      leading: IosGlyph(icon),
-      title: title,
-      // 标题只能放得下四五个汉字：长出来的部分要挪到副标题，否则行尾那段
-      // 状态文字会把标题挤成两行，行高一变整段都歪。
-      subtitle: subtitle,
-      onTap: onTap,
-      // 没有状态可报时只留一枚披露箭头：以前这里固定塞一个空 Text +
-      // 2dp 间隔，行尾就空出一小段「什么都没写」的缝，看着像内容没加载完。
-      // 智能换源那一行正是这种「点进去改，回来不用报值」的入口。
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (value.isNotEmpty) ...[
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 150),
-              child: Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: MeiloType.body(letterSpacing)
-                    .copyWith(color: valueColor ?? MeiloSkin.sub(isDark)),
-              ),
-            ),
-            const SizedBox(width: 2),
+    }) {
+      final valueBelow = compact && value.isNotEmpty;
+      final statusStyle = MeiloType.footnote(letterSpacing)
+          .copyWith(color: valueColor ?? MeiloSkin.sub(isDark));
+      final chevron = Icon(
+        AppIcons.chevronRight,
+        size: 18,
+        color: MeiloSkin.faint(isDark),
+      );
+      Widget? subtitleChild;
+      if (subtitle != null) {
+        subtitleChild = Text(
+          subtitle,
+          style: MeiloType.footnote(letterSpacing)
+              .copyWith(color: MeiloSkin.sub(isDark)),
+        );
+      }
+      if (valueBelow) {
+        subtitleChild = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ?subtitleChild,
+            Text(value, style: statusStyle),
           ],
-          Icon(AppIcons.chevronRight, size: 18, color: MeiloSkin.faint(isDark)),
-        ],
-      ),
-    );
+        );
+      }
+      return IosListRow(
+        leading: IosGlyph(icon),
+        title: title,
+        subtitleWidget: subtitleChild,
+        onTap: onTap,
+        // 紧凑屏上状态挪到副标题后，行尾只保留披露箭头；长出来的状态
+        // （例如扩展音源数量）也就不会把标题挤成两行。
+        trailing: valueBelow
+            ? chevron
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (value.isNotEmpty) ...[
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 150),
+                      child: Text(
+                        value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: MeiloType.body(letterSpacing)
+                            .copyWith(
+                              color: valueColor ?? MeiloSkin.sub(isDark),
+                            ),
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                  ],
+                  chevron,
+                ],
+              ),
+      );
+    }
 
     /// 只读信息行：没有箭头、不可点，避免看起来像入口。
     Widget infoTile({
@@ -1015,6 +1111,7 @@ class SettingsViewState extends State<SettingsView> {
       final usage = _cacheUsage;
       final ahead =
           '预加载 ${preloadLabel(widget.state.preloadAhead, music: ModeScope.isMusic(context))}';
+      if (_cacheScanFailed) return '$ahead · 缓存统计失败';
       if (usage == null) return '$ahead · 统计中…';
       if (usage.isEmpty) return '$ahead · 暂无缓存';
       return '$ahead · ${formatCacheBytes(usage.bytes)}';
@@ -1450,7 +1547,7 @@ class SettingsViewState extends State<SettingsView> {
             leading: IosGlyph(AppIcons.alignLeft),
             title: '歌词对齐',
             trailing: SizedBox(
-              width: 150,
+              width: compact ? 112 : 150,
               child: IosSegmented(
                 labels: const ['居中', '靠左'],
                 selected: widget.state.lyricAlign == LyricAlign.left ? 1 : 0,
@@ -1692,6 +1789,8 @@ class SettingsViewState extends State<SettingsView> {
           usage: _cacheUsage,
           clearing: _clearing,
           onClear: _clearAll,
+          onRetry: _cacheScanFailed ? _reloadUsage : null,
+          budgetMb: widget.state.audioCacheBudgetMb,
         ),
         const SizedBox(height: MeiloSkin.gapCard),
         // 封面图与歌词是另外两批文件、另外两种单位（张 / 首），单独成行才
@@ -1702,7 +1801,7 @@ class SettingsViewState extends State<SettingsView> {
           subtitle: '专辑与歌手封面，清了下次联网重新下载。',
           unit: '张',
           clearActionKey: const ValueKey<String>('cache-clear-cover'),
-          load: widget.loadCoverUsage ?? CoverCache.usage,
+          load: widget.loadCoverUsage ?? (() => CoverCache.usage(strict: true)),
           clear: CoverCache.clear,
         ),
         const SizedBox(height: MeiloSkin.gapCard),
@@ -1712,7 +1811,7 @@ class SettingsViewState extends State<SettingsView> {
           subtitle: '已取到的歌词，清了下次播放重新抓取。',
           unit: '首',
           clearActionKey: const ValueKey<String>('cache-clear-lyric'),
-          load: widget.loadLyricUsage ?? LyricDiskCache.usage,
+          load: widget.loadLyricUsage ?? (() => LyricDiskCache.usage(strict: true)),
           clear: LyricDiskCache.clear,
         ),
         const IosFooterText(
@@ -1740,7 +1839,7 @@ class SettingsViewState extends State<SettingsView> {
           // 自建歌单条数：原来这一项没传，`data_page.dart` 里写好的「自建歌单」
           // 统计行从来没有露过面（null = 不渲染）。
           playlistCount: _playlistCount,
-          // 已下载的曲目数：磁盘索引（DownloadedLibraryStore）+ 本会话队列。
+          // 已下载的曲目数：只认磁盘索引（DownloadedLibraryStore）。
           downloadCount: _downloadTotal,
           // 本机扫描 / 导入的曲目数：这一行老调用点没有数据源，只有这里给。
           localCount: LocalMusicStore.shared.tracks.length,
@@ -2277,8 +2376,8 @@ class _DotMatrixStatusLedPainter extends CustomPainter {
       old.color != color;
 }
 
-/// 倍速行下方的快捷刻度药丸：只在当前档位上留一枚高亮，点选走与弹层相同的
-/// setSpeed 路径；Listener 只做视觉按压，不注册手势竞技场成员。
+/// 倍速行下方的快捷刻度药丸：五个档位等宽排成一行，只在当前档位上留一枚
+/// 高亮，点选走与弹层相同的 setSpeed 路径；按压态只做视觉反馈。
 class _SpeedQuickPicks extends StatefulWidget {
   const _SpeedQuickPicks({
     required this.speeds,
@@ -2306,34 +2405,37 @@ class _SpeedQuickPicksState extends State<_SpeedQuickPicks> {
         (dark ? MeiloSkin.accentDark : MeiloSkin.accentDefault);
     final tracking =
         SkinScope.maybeOf(context)?.letterSpacing ?? MeiloType.defaultTracking;
-    return Wrap(
-      spacing: 6,
-      runSpacing: 6,
+    return Row(
       children: <Widget>[
         for (final speed in widget.speeds)
-          Listener(
-              onPointerDown: (_) => setState(() => _pressed = speed),
-              onPointerUp: (_) => setState(() => _pressed = null),
-              onPointerCancel: (_) => setState(() => _pressed = null),
-              child: GestureDetector(
-                onTap: () => widget.onPick(speed),
-                child: AnimatedContainer(
-                  duration: Motion.of(context, Motion.fast),
-                  curve: Motion.standard,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: speed == widget.selected
-                        ? accentColor.withValues(alpha: 0.18)
-                        : (_pressed == speed
-                            ? MeiloSkin.sub(dark).withValues(alpha: 0.16)
-                            : MeiloSkin.sub(dark).withValues(alpha: 0.07)),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (_) => setState(() => _pressed = speed),
+              onTapUp: (_) => setState(() => _pressed = null),
+              onTapCancel: () => setState(() => _pressed = null),
+              onTap: () => widget.onPick(speed),
+              child: AnimatedContainer(
+                duration: Motion.of(context, Motion.fast),
+                curve: Motion.standard,
+                margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+                constraints: const BoxConstraints(minHeight: 32),
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                decoration: BoxDecoration(
+                  color: speed == widget.selected
+                      ? accentColor.withValues(alpha: 0.18)
+                      : (_pressed == speed
+                          ? MeiloSkin.sub(dark).withValues(alpha: 0.16)
+                          : MeiloSkin.sub(dark).withValues(alpha: 0.07)),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.center,
                   child: Text(
                     widget.labelOf(speed),
+                    maxLines: 1,
                     style: MeiloType.caption1(tracking).copyWith(
                       color: speed == widget.selected
                           ? accentColor
@@ -2343,6 +2445,7 @@ class _SpeedQuickPicksState extends State<_SpeedQuickPicks> {
                   ),
                 ),
               ),
+            ),
           ),
       ],
     );

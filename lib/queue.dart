@@ -70,6 +70,13 @@ class PlayQueue extends ChangeNotifier {
   void seedRandom(math.Random r) => _random = r;
 
   List<QueueItem> get items => List<QueueItem>.unmodifiable(_items);
+
+  /// 供同步保存队列的调用方只遍历当前窗口，避免逐首复制整个列表。
+  Iterable<QueueItem> itemsInRange(int start, int end) => _items.getRange(start, end);
+
+  // 列表内容改变时作废旧歌单的后台续页。仅移动播放指针时仍可继续补歌。
+  int _contentRevision = 0;
+  int get contentRevision => _contentRevision;
   int get length => _items.length;
   int get index => _index;
   bool get isEmpty => _items.isEmpty;
@@ -142,6 +149,7 @@ class PlayQueue extends ChangeNotifier {
     if (repeat != null) _repeat = repeat;
     _index = _items.isEmpty ? 0 : startAt.clamp(0, _items.length - 1);
     _rebuildOrder();
+    _contentRevision++;
     notifyListeners();
   }
 
@@ -152,6 +160,7 @@ class PlayQueue extends ChangeNotifier {
       ..add(QueueItem(bookId, epIndex));
     _index = 0;
     _rebuildOrder();
+    _contentRevision++;
     notifyListeners();
   }
 
@@ -175,6 +184,7 @@ class PlayQueue extends ChangeNotifier {
       }
       _order.insert((_orderPos + 1).clamp(0, _order.length), at);
     }
+    _contentRevision++;
     notifyListeners();
   }
 
@@ -186,6 +196,7 @@ class PlayQueue extends ChangeNotifier {
     }
     _items.add(_newEntry(item));
     if (_shuffle) _order.add(_items.length - 1);
+    _contentRevision++;
     notifyListeners();
   }
 
@@ -209,6 +220,7 @@ class PlayQueue extends ChangeNotifier {
       }
     }
     _trimmedBookId = null;
+    _contentRevision++;
     notifyListeners();
   }
 
@@ -228,6 +240,7 @@ class PlayQueue extends ChangeNotifier {
     if (_items.isEmpty && _index == 0) {
       // 冷启动还没有任何队列：补一条回去，「当前在第几项」始终有话可说。
       _items.add(item);
+      _contentRevision++;
       _rebuildOrder();
       return;
     }
@@ -328,6 +341,7 @@ class PlayQueue extends ChangeNotifier {
 
     _index = current == null ? 0 : _entryIndex(current);
     if (!_shuffle) _rebuildOrder();
+    _contentRevision++;
     notifyListeners();
   }
 
@@ -372,6 +386,7 @@ class PlayQueue extends ChangeNotifier {
     } else {
       _rebuildOrder();
     }
+    _contentRevision++;
     notifyListeners();
   }
 
@@ -385,6 +400,7 @@ class PlayQueue extends ChangeNotifier {
       ..add(cur);
     _index = 0;
     _rebuildOrder();
+    _contentRevision++;
     notifyListeners();
   }
 

@@ -174,11 +174,10 @@ class KugouMusicClient implements MusicClient {
       );
       return _withCovers(songs);
     }
-    if (playlist.kind == 'playlist' || playlist.kind == '') {
-      final songs = await _playlistSongs(
-        playlist.id,
-        page: (offset ~/ songLimit) + 1,
-      );
+    if (playlist.kind == 'playlist' ||
+        playlist.kind == 'special' ||
+        playlist.kind.isEmpty) {
+      final songs = await _playlistSongs(playlist.id, offset: offset);
       return _withCovers(songs);
     }
     if (playlist.kind == 'toplist') {
@@ -203,15 +202,50 @@ class KugouMusicClient implements MusicClient {
     int offset = 0,
     int? limit,
   }) async {
-    final int num = limit ?? songLimit;
-    final page = offset ~/ num + 1;
-    final json = await _getJson(
+    final num = limit ?? songLimit;
+    return _songPage(offset, num, (page) => _getJson(
       Uri.parse(
         '$_cdn/api/v3/rank/song?rankid=$rankId&page=$page&pagesize=$num'
         '&plat=0&channel=0&apiver=3',
       ),
-    );
-    return parseRankSongs(json);
+    ));
+  }
+
+  // 接口偏移按原始行计算。先跨过与首包重叠的行，再过滤缺少 hash 的曲目。
+  Future<MusicSongPage> _songPage(
+    int offset,
+    int size,
+    Future<Object?> Function(int page) fetch,
+  ) async {
+    // 防止源站反复返回同一页无效数据，保留失败状态供用户重试。
+    for (var attempt = 0; attempt < 8; attempt++) {
+      final page = offset ~/ size + 1;
+      final data = _songData(await fetch(page));
+      final rows = _list(data['info']);
+      final total = _int(data['total']);
+      final next = (page - 1) * size + rows.length;
+      if (next <= offset) {
+        if (total > offset) throw const MusicFeedException('酷狗曲目分页不完整');
+        return MusicSongPage(const [], nextOffset: offset, hasMore: false);
+      }
+      final songs = _parseSongRows(rows.skip(offset % size));
+      final more = total > 0 ? next < total : rows.length >= size;
+      if (songs.isNotEmpty || !more) {
+        return MusicSongPage(songs, nextOffset: next, hasMore: more);
+      }
+      offset = next;
+    }
+    throw const MusicFeedException('酷狗连续返回无效曲目');
+  }
+
+  Map<String, Object?> _songData(Object? json) {
+    final root = _map(json);
+    final data = _map(root?['data']);
+    if (root == null || (root.containsKey('status') && _int(root['status']) != 1) ||
+        _int(root['errcode']) != 0 || data == null || data['info'] is! List) {
+      throw const MusicFeedException('酷狗未返回有效曲目列表');
+    }
+    return data;
   }
 
   /// 一张酷狗专辑的曲目：`api/v3/album/song?albumid=`（实测 2026-11-03，
@@ -250,16 +284,14 @@ class KugouMusicClient implements MusicClient {
     return parseRankSongs(json);
   }
 
-  Future<List<MusicSong>> _specialSongs(int specialId, {int page = 1}) async {
-    final json = await _getJson(
+  Future<Object?> _specialSongs(int specialId, {int page = 1}) =>
+      _getJson(
       Uri.parse(
         '$_cdn/api/v3/special/song?specialid=$specialId&page=$page'
         '&pagesize=$songLimit&plat=0&channel=0&apiver=3'
         '&area_code=1&version=8000',
       ),
     );
-    return parseRankSongs(json);
-  }
 
   /// 一张歌单的曲目：先走签名口（能翻页、给全区歌单），失败就退回老口子。
   ///
@@ -269,21 +301,22 @@ class KugouMusicClient implements MusicClient {
   /// `mobilecdn/api/v3/special/song` 不需要签名，而且它**也认 `page`**
   /// （实测 2026-11-05：417 首的歌单 page=1/2/3/10 各 40 首、page=11 回 17 首、
   /// page=12 回空，data.total=417），翻页靠它兜底就够，不会原地打转。
-  Future<List<MusicSong>> _playlistSongs(int specialId, {int page = 1}) async {
-    try {
-      final songs = await _specialSongsSigned(specialId, page: page);
-      if (songs.isNotEmpty) return songs;
-    } catch (_) {
-      // 频控 / 签名被改 / 网络抖动：统统回退，别让详情页空着。
-    }
-    return _specialSongs(specialId, page: page);
-  }
+  Future<MusicSongPage> _playlistSongs(int specialId, {int offset = 0}) =>
+      _songPage(offset, songLimit, (page) async {
+        try {
+          final json = await _specialSongsSigned(specialId, page: page);
+          if (_list(_songData(json)['info']).isNotEmpty) return json;
+        } catch (_) {
+          // 频控或签名接口异常时再走旧接口。
+        }
+        return _specialSongs(specialId, page: page);
+      });
 
   /// 签名口的歌单曲目（`special/song_v2`）。
   ///
   /// clienttime / mid / uuid 三个参数只是「换一串参数」用的，按毫秒时间戳
   /// 现取；真正决定能不能过的是 signature。
-  Future<List<MusicSong>> _specialSongsSigned(
+  Future<Object?> _specialSongsSigned(
     int specialId, {
     int page = 1,
     int? limit,
@@ -304,15 +337,7 @@ class KugouMusicClient implements MusicClient {
         HttpHeaders.userAgentHeader: _iosUa,
       },
     );
-    final data = _map(_map(json)?['data']);
-    final out = <MusicSong>[];
-    for (final raw in _list(data?['info'])) {
-      final m = _map(raw);
-      if (m == null) continue;
-      final song = kugouSongOf(m);
-      if (song != null) out.add(song);
-    }
-    return out;
+    return json;
   }
 
   /// 补歌曲封面：albumid → imge.kugou.com 的图。
@@ -332,7 +357,7 @@ class KugouMusicClient implements MusicClient {
     if (need.isNotEmpty) {
       await Future.wait([for (final id in need) _fetchCover(id)]);
     }
-    return [
+    final result = [
       for (final s in songs)
         s.cover.isNotEmpty || s.albumId <= 0
             ? s
@@ -344,6 +369,9 @@ class KugouMusicClient implements MusicClient {
                         : ''),
               ),
     ];
+    return songs is MusicSongPage
+        ? MusicSongPage(result, nextOffset: songs.nextOffset, hasMore: songs.hasMore)
+        : result;
   }
 
   static final Map<int, String> _covers = <int, String>{};
@@ -530,8 +558,12 @@ String _dailyQualityOf(Map<String, Object?> m) {
 /// 拼空时才拆 filename（有些翻唱/合辑的 authors 是空的）。
 List<MusicSong> parseRankSongs(Object? json) {
   final data = _map(_map(json)?['data']);
+  return _parseSongRows(_list(data?['info']));
+}
+
+List<MusicSong> _parseSongRows(Iterable<Object?> rows) {
   final out = <MusicSong>[];
-  for (final raw in _list(data?['info'])) {
+  for (final raw in rows) {
     final m = _map(raw);
     if (m == null) continue;
     final song = kugouSongOf(m);

@@ -20,6 +20,7 @@ import '../core/meilo_type.dart';
 import '../core/motion.dart';
 import '../core/skin_controller.dart';
 import '../library_layout_store.dart';
+import '../library_playlist.dart';
 import '../library_store.dart';
 import '../models.dart';
 import '../music_feed.dart';
@@ -312,12 +313,7 @@ class _ShelfViewState extends State<ShelfView>
         final entry = pin.toEntry();
         if (open == null || entry == null) return;
         HapticFeedback.selectionClick();
-        open(
-          _playlistOf(
-            entry,
-            kind: pin.kind == LibraryPinKind.album ? 'album' : 'playlist',
-          ),
-        );
+        open(playlistFromEntry(entry));
       case LibraryPinKind.artist:
         final open = widget.onOpenArtist;
         if (open == null) return;
@@ -351,24 +347,6 @@ class _ShelfViewState extends State<ShelfView>
         // 点开都从第 1 回第 0 秒重来，续播断了。
         widget.onOpenBook(pin.bookId);
     }
-  }
-
-  /// 收藏条目 → 能点开的歌单对象（专辑页认 kind 'album'，QQ 专辑还要 mid）。
-  MusicPlaylist _playlistOf(LibraryEntry e, {String kind = 'album'}) {
-    final platform =
-        MusicSearchSource.tryOfId(e.sourceId)?.platform ??
-        MusicPlatform.netease;
-    final numeric = int.tryParse(e.id);
-    return MusicPlaylist(
-      id: numeric ?? 0,
-      mid: numeric == null ? e.id : '',
-      name: e.name,
-      cover: e.cover,
-      trackCount: e.trackCount,
-      source: platform,
-      kind: kind,
-      quality: e.quality,
-    );
   }
 
   /// 读登录态 → 拉一次「我的音乐」。

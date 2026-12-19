@@ -186,9 +186,9 @@ class AudioCache {
   /// 当前缓存占用：多少集、多少字节。
   ///
   /// 判定口径与 [ready] 完全一致（有完成章 + 体积达标），所以数出来的每一集
-  /// 都是能离线直接播的。读不出来就当没有 —— 这一页是只读统计，
-  /// 不该把设置页带崩。
-  static Future<CacheUsage> usage() async {
+  /// 都是能离线直接播的。只读统计默认吞掉扫描错误，避免把设置页带崩；
+  /// 清理后的核验要传 [strict]，免得把扫描失败误报成「已经清空」。
+  static Future<CacheUsage> usage({bool strict = false}) async {
     var bytes = 0;
     var count = 0;
     try {
@@ -202,6 +202,7 @@ class AudioCache {
         count += 1;
       }
     } catch (_) {
+      if (strict) rethrow;
       return const CacheUsage(0, 0);
     }
     return CacheUsage(bytes, count);
@@ -226,7 +227,9 @@ class AudioCache {
         if (entity is File) files.add(entity);
       }
       for (final file in files) {
-        if (file.path.endsWith('.audio')) await drop(file);
+        if (file.path.endsWith('.audio') && !isWritingPath(file.path)) {
+          await drop(file);
+        }
       }
       // 没有正式 .audio 的孤儿标记也清掉：它们本来就是上次清缓存/淘汰留下的
       // 残渣，留着只会让下一轮 trim 误判「这一集下完了」。正在写的不能动。
@@ -237,7 +240,12 @@ class AudioCache {
         final base = file.path.substring(0, file.path.length - 5);
         if (isWritingPath(base)) continue;
         final audio = File(base);
-        if (!await audio.exists()) await file.delete();
+        if (await audio.exists()) continue;
+        try {
+          await file.delete();
+        } on PathNotFoundException {
+          // drop() 可能已经删掉同一个标记；清缓存不该因此半途而废。
+        }
       }
       await _sweepStaleParts(files);
       _invalidateTrimScan();
@@ -253,7 +261,11 @@ class AudioCache {
       if (!file.path.endsWith('.part')) continue;
       if (!await file.exists()) continue;
       final stat = await file.stat();
-      if (now.difference(stat.modified) >= stalePartAfter) await file.delete();
+      if (now.difference(stat.modified) < stalePartAfter) continue;
+      if (isWritingPath(file.path.substring(0, file.path.length - 5))) {
+        continue;
+      }
+      await file.delete();
     }
   }
 

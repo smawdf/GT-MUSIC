@@ -8,6 +8,7 @@ import 'package:gt_listen/music_platform.dart';
 import 'package:gt_listen/remote_catalog.dart';
 import 'package:gt_listen/music_search_rows.dart';
 import 'package:gt_listen/state.dart';
+import 'package:gt_listen/ui/ios/app_icons.dart';
 import 'package:gt_listen/ui/ios/category_grid.dart';
 import 'package:gt_listen/ui/ios/kit.dart';
 import 'package:gt_listen/ui/ios/nav.dart';
@@ -387,6 +388,63 @@ void main() {
     expect(find.text('歌曲（1）'), findsOneWidget);
   });
 
+  testWidgets('切换到歌单失败时，旧歌曲不会冒充歌单，重试仍查歌单', (tester) async {
+    final asked = <MusicSearchKind>[];
+    await pumpView(tester, rowSearcher: (kind, kw, sources) async {
+      asked.add(kind);
+      if (kind == MusicSearchKind.song) return [songRow('旧歌曲')];
+      throw Exception('offline');
+    });
+    await type(tester, '周杰伦');
+    expect(find.text('旧歌曲'), findsOneWidget);
+    await tapKind(tester, 'search-kind-playlist');
+    await settle(tester);
+    expect(find.text('旧歌曲'), findsNothing);
+    expect(find.text('歌单（1）'), findsNothing);
+    await tester.tap(find.text('重试'));
+    await settle(tester);
+    expect(asked, [MusicSearchKind.song, MusicSearchKind.playlist, MusicSearchKind.playlist]);
+  });
+
+  testWidgets('全部搜索中两处失败可独立重试，B站长列表按需构建', (tester) async {
+    var musicCalls = 0;
+    var biliCalls = 0;
+    await pumpView(
+      tester,
+      rowSearcher: (kind, kw, sources) async {
+        if (++musicCalls == 1) throw Exception('offline');
+        return [songRow('夜曲')];
+      },
+      biliSearcher: (kw, order) async {
+        if (++biliCalls == 1) throw Exception('offline');
+        return [
+          for (var i = 0; i < 65; i++)
+            RemoteBook(
+              id: 'BV$i', title: '现场视频$i', artist: '歌手', author: '', cover: '',
+              desc: '', categoryId: '', sourceId: RemoteBook.bili, episodeCount: 0,
+            ),
+        ];
+      },
+    );
+    await type(tester, '夜曲');
+    await settle(tester);
+    await tester.tap(find.text('B站搜索暂时无响应，请轻点重试'));
+    await settle(tester);
+    expect([musicCalls, biliCalls], [1, 2]);
+    expect(find.text('现场视频0'), findsOneWidget);
+    expect(find.text('现场视频29', skipOffstage: false), findsNothing);
+    await tester.tap(find.text('重试'));
+    await settle(tester);
+    expect([musicCalls, biliCalls], [2, 2]);
+    expect(find.text('歌曲（1）'), findsOneWidget);
+    expect(find.text('B站（65）'), findsOneWidget);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -4000));
+    await settle(tester);
+    await tester.tap(find.text('显示更多（还有 35 条）'));
+    await settle(tester);
+    expect(find.text('现场视频30'), findsOneWidget);
+  });
+
   testWidgets('换类型换的是接口，不是给同一张表加过滤', (tester) async {
     final kinds = <MusicSearchKind>[];
     await pumpView(
@@ -440,7 +498,28 @@ void main() {
     await type(tester, '不存在的歌');
 
     expect(find.text('没有找到「不存在的歌」'), findsOneWidget);
+    expect(find.text('换个歌名、艺术家，或少打一个字'), findsOneWidget);
+    expect(tester.widget<IosEmpty>(find.byType(IosEmpty)).icon, AppIcons.search);
+    expect(find.text('重试'), findsNothing);
+  });
+
+  testWidgets('请求异常与空结果分开，重试使用相同的关键词', (tester) async {
+    final queries = <String>[];
+    await pumpView(
+      tester,
+      rowSearcher: (kind, kw, sources) async {
+        queries.add(kw);
+        if (queries.length == 1) throw Exception('offline');
+        return [songRow(kw)];
+      },
+    );
+    await type(tester, '晴天');
+    expect(tester.widget<IosEmpty>(find.byType(IosEmpty)).icon, AppIcons.cloudOff);
     expect(find.text('重试'), findsOneWidget);
+    await tester.tap(find.text('重试'));
+    await settle(tester);
+    expect(queries, ['晴天', '晴天']);
+    expect(find.text('歌曲（1）'), findsOneWidget);
   });
 
   testWidgets('点一行：从这首起整批入队并交给 Shell 开播', (tester) async {
@@ -823,6 +902,32 @@ void main() {
     expect(find.text('热门搜索'), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getStringList('search.history.v1'), isEmpty);
+  });
+
+  testWidgets('翻页失败保留原列表，点击重试只补同一页', (tester) async {
+    final offsets = <int>[];
+    await pumpView(
+      tester,
+      pagedSearcher: (kind, keyword, sources, limit, offset) async {
+        offsets.add(offset);
+        if (offsets.length == 2) throw Exception('offline');
+        return [
+          for (var i = 0; i < limit; i++) songRow('$keyword-${offset + i}'),
+        ];
+      },
+    );
+    await type(tester, '周杰伦');
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -4000));
+    await tester.pump();
+    await tester.tap(find.text('加载更多'));
+    await settle(tester);
+    expect(offsets, [0, 15]);
+    expect(find.text('歌曲（15）', skipOffstage: false), findsOneWidget);
+    await tester.tap(find.text('加载失败，点击重试'));
+    await settle(tester);
+    expect(offsets, [0, 15, 15]);
+    expect(find.text('歌曲（30）', skipOffstage: false), findsOneWidget);
+    expect(find.text('加载失败，点击重试'), findsNothing);
   });
 
   testWidgets('结果满一屏就摆「加载更多」：点一次真翻页（offset 前进一页）', (tester) async {

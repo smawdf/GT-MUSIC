@@ -366,13 +366,11 @@ class _LyricLivePreviewCardState extends State<LyricLivePreviewCard> {
     Text line(String text, {required bool active}) => Text(
           text,
           textAlign: align,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
           style: MeiloType.style(
             size: active ? size : size * 0.68,
             weight: active ? FontWeight.w600 : FontWeight.w500,
-            lineHeight: (active ? size * 1.34 : size * 0.68 * 1.35) /
-                (active ? size : size * 0.68),
+            // MeiloType.style 收的是绝对行高（逻辑 px），内部自己除以字号。
+            lineHeight: active ? size * 1.34 : size * 0.68 * 1.35,
             tracking: tracking,
             fontFamily: font,
             color: active

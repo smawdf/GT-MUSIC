@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,6 +6,7 @@ import 'package:gt_listen/music_kugou.dart';
 import 'package:gt_listen/music_netease.dart';
 import 'package:gt_listen/music_platform.dart';
 import 'package:gt_listen/music_qq.dart';
+import 'package:gt_listen/music_feed.dart' show MusicFeedException;
 import 'package:gt_listen/music_search.dart';
 import 'package:gt_listen/music_search_rows.dart';
 
@@ -876,6 +878,10 @@ void main() {
       expect(uris.single.path, '/pc/resource/song/item/search/v1.0');
       expect(uris.single.queryParameters['text'], '周杰伦');
       expect(rows.single.title, '圣诞星');
+
+      final hits = await search.hits(MusicPlatform.migu, '周杰伦', offset: 15);
+      expect(hits, hasLength(1));
+      expect(uris.last.queryParameters['pageNo'], '2');
     });
   });
 
@@ -959,6 +965,43 @@ void main() {
       expect(<String>[for (final r in rows) r.title], <String>['七里香', '我很忙']);
     });
 
+    test('QQ 专辑首屏有独立建议时，第二页接上被挤出的专辑', () async {
+      final search = MusicSongSearch(
+        getter: (uri, _) async =>
+            '{"data":{"album":{"itemlist":[{"id":11,"mid":"rec","name":"精选"}]},'
+            '"singer":{"itemlist":[{"mid":"singer"}]}}}',
+        poster: (uri, _, body) async {
+          final params = jsonDecode(body)['req']['param'];
+          final albums = [
+            for (final name in ['甲', '乙', '丙', '丁'])
+              {'albumMid': name, 'albumName': name},
+          ];
+          final page = albums.skip(params['begin']).take(params['num']);
+          return jsonEncode({
+            'req': {
+              'data': {'albumList': page.toList()},
+            },
+          });
+        },
+      );
+      addTearDown(search.dispose);
+      final first = await search.rowsPage(
+        MusicSearchKind.album,
+        '歌手',
+        offsets: const {MusicSearchSource.qq: 0},
+        limit: 3,
+      );
+      final second = await search.rowsPage(
+        MusicSearchKind.album,
+        '歌手',
+        offsets: first.next,
+        limit: 3,
+      );
+      expect(first.rows.map((r) => r.title), ['精选', '甲', '乙']);
+      expect(second.rows.map((r) => r.title), ['丙', '丁']);
+      expect(second.next, isEmpty);
+    });
+
     test('问到的源各自按自己的口子解析，顺序跟 sources', () async {
       final hosts = <String>[];
       final search = MusicSongSearch(
@@ -1017,6 +1060,71 @@ void main() {
         'https://img1.kuwo.cn/star/albumcover/500/a.jpg',
       );
       expect(rows.single.song!.cover, rows.single.cover);
+    });
+
+    test('所有请求都失败时让页面重试，不能当作正常空页', () async {
+      final search = MusicSongSearch(
+        getter: (_, _) async => throw const SocketException('offline'),
+      );
+      addTearDown(search.dispose);
+      for (final offset in [0, 15]) {
+        await expectLater(
+          search.rows(
+            MusicSearchKind.song,
+            '透明',
+            sources: const [MusicSearchSource.qq, MusicSearchSource.kugou],
+            offset: offset,
+          ),
+          throwsA(isA<MusicFeedException>()),
+        );
+      }
+    });
+
+    test('某来源暂时失败后补回原页，成功来源按各自进度翻页', () async {
+      final qqPages = <String?>[];
+      final kgPages = <String?>[];
+      final search = MusicSongSearch(getter: (uri, _) async {
+        if (uri.host == 'shc.y.qq.com') {
+          qqPages.add(uri.queryParameters['p']);
+          if (qqPages.length == 1) throw const SocketException('offline');
+          return _qqBody;
+        }
+        kgPages.add(uri.queryParameters['page']);
+        return _kugouBody;
+      });
+      addTearDown(search.dispose);
+      const qq = MusicSearchSource.qq;
+      const kg = MusicSearchSource.kugou;
+      final first = await search.rowsPage(
+        MusicSearchKind.song, '透明', offsets: {qq: 0, kg: 0}, limit: 1,
+      );
+      expect(first.failed, {qq});
+      expect(first.next, {qq: 0, kg: 1});
+      final second = await search.rowsPage(
+        MusicSearchKind.song, '透明', offsets: first.next, limit: 1,
+      );
+      expect(second.failed, isEmpty);
+      expect(qqPages, ['1', '1']);
+      expect(kgPages, ['1', '2']);
+      expect(second.rows.map((r) => r.platformRank), [0, 1]);
+    });
+
+    test('分类搜索第 2 页分别使用网易偏移、酷狗与咪咕页码、酷我零基页码', () async {
+      final uris = <Uri>[];
+      final search = MusicSongSearch(getter: (uri, _) async {
+        uris.add(uri);
+        return '{}';
+      });
+      addTearDown(search.dispose);
+      await search.rows(MusicSearchKind.album, '夜曲', sources: const [
+        MusicSearchSource.netease, MusicSearchSource.kugou,
+        MusicSearchSource.migu, MusicSearchSource.kuwo,
+      ], offset: 15, limit: 15);
+      expect(uris, hasLength(4));
+      expect(uris[0].queryParameters['offset'], '15');
+      expect(uris[1].queryParameters['page'], '2');
+      expect(uris[2].queryParameters['pageNo'], '2');
+      expect(uris[3].queryParameters['pn'], '1');
     });
 
     test('一家挂了只退空这一家', () async {

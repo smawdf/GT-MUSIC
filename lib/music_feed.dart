@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -251,6 +252,14 @@ class MusicPlaylist {
     if (trackCount <= 0) return tag;
     return '$tag · $n 首';
   }
+}
+
+/// 分页元数据按源站原始行数计算，避免过滤无效歌曲后错位。
+class MusicSongPage extends UnmodifiableListView<MusicSong> {
+  MusicSongPage(super.source, {required this.nextOffset, required this.hasMore});
+
+  final int nextOffset;
+  final bool hasMore;
 }
 
 /// 接口出口。抽成接口只为单测能塞假服务器，生产只有 [HttpMusicClient]。

@@ -174,4 +174,65 @@ void main() {
     expect(restored.queue.repeat, RepeatMode.one);
     expect(restored.queue.shuffle, isFalse);
   });
+
+  test('legacy fallback wins over a malformed imported queue mode', () async {
+    SharedPreferences.setMockInitialValues({
+      'set.queueMode': jsonEncode({'repeat': 'off', 'shuffle': true}),
+    });
+    await const SettingsBackup().applyJson(
+      jsonEncode({
+        'app': 'gt_listen',
+        'version': 1,
+        'prefs': {'set.playMode': 'one', 'set.queueMode': '{bad'},
+      }),
+    );
+    final restored = AppState();
+    await serviceFor(restored).restoreMode();
+    expect(restored.queue.repeat, RepeatMode.one);
+    expect(restored.queue.shuffle, isFalse);
+  });
+
+  test('valid imported queue mode wins over legacy play mode', () async {
+    final modern = jsonEncode({'repeat': 'off', 'shuffle': true});
+    SharedPreferences.setMockInitialValues({'set.queueMode': modern});
+    await const SettingsBackup().applyJson(
+      jsonEncode({
+        'app': 'gt_listen',
+        'version': 1,
+        'prefs': {
+          'set.playMode': 'one',
+          'set.queueMode': modern,
+        },
+      }),
+    );
+    final restored = AppState();
+    await serviceFor(restored).restoreMode();
+    expect(restored.queue.repeat, RepeatMode.off);
+    expect(restored.queue.shuffle, isTrue);
+  });
+
+  test('legacy restore disables autoPlay left by a live old setting', () async {
+    SharedPreferences.setMockInitialValues({
+      'set.queueMode': jsonEncode({
+        'repeat': 'off',
+        'shuffle': true,
+        'autoPlay': true,
+      }),
+    });
+    final state = AppState();
+    final player = serviceFor(state);
+    await player.restoreMode();
+    await player.restoreMode();
+    expect(state.queue.autoPlay, isTrue);
+    await const SettingsBackup().applyJson(
+      jsonEncode({
+        'app': 'gt_listen',
+        'version': 1,
+        'prefs': {'set.playMode': 'one'},
+      }),
+    );
+    await player.restoreMode();
+    expect(player.mode, 'one');
+    expect(state.queue.autoPlay, isFalse);
+  });
 }

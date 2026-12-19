@@ -46,6 +46,7 @@ import 'lx_script_file.dart';
 import 'lx_source.dart';
 import 'models.dart';
 import 'music_feed.dart';
+import 'library_playlist.dart';
 import 'music_platform.dart';
 import 'music_search.dart';
 import 'music_search_rows.dart';
@@ -2057,6 +2058,7 @@ class _ShellState extends State<Shell>
     String? entityKey,
     int? fromEntryId,
   }) {
+    _state.cancelPendingPlay();
     // 覆盖层是透明的：键盘若留在被盖住的搜索框上，MediaQuery.viewInsets 仍然
     // 非零，底栏会被一直判定成「键盘可见」而压在屏幕外。
     FocusManager.instance.primaryFocus?.unfocus();
@@ -2585,6 +2587,7 @@ class _ShellState extends State<Shell>
   /// 3. 真要发整本集表请求（冷启动点历史书，实测 1-3 秒）→ 挂闸门。遮罩
   ///    等 [_openingHudDelay] 才浮现：真慢的那几次才需要「正在取回」这句话。
   Future<bool> _adoptGate(String bookId) async {
+    _state.cancelPendingPlay();
     if (_state.book(bookId) != null) return true;
     if (_openingBookId != null) return false; // 上一次点击还在路上
     setState(() {
@@ -2768,10 +2771,14 @@ class _ShellState extends State<Shell>
       _openArtistPage(row, fromEntryId: fromEntryId);
       return;
     }
+    if (pl.source == MusicPlatform.qq && pl.id <= 0) {
+      showToast('这张 QQ 歌单缺少编号，请重新搜索并收藏');
+      return;
+    }
     _pushLayer(
       _Layer.playlist,
       payload: pl,
-      entityKey: '${pl.source.name}:${pl.id}:${pl.mid}',
+      entityKey: playlistEntry(pl).key,
       fromEntryId: fromEntryId,
     );
   }
@@ -3017,6 +3024,7 @@ class _ShellState extends State<Shell>
   }
 
   void _onTabSelected(int index) {
+    if (index != _tabIndex) _state.cancelPendingPlay();
     // 即使点了当前 Tab 也要把底栏展开：紧凑态的那颗圆本身就是「展开」按钮，
     // 只是它走的不是这条路（见 MeiloDock.onExpand）。
     if (index == _tabIndex) {

@@ -753,7 +753,7 @@ void main() {
           ),
         ),
       ));
-      expect(find.text('还没有脚本'), findsOneWidget);
+      expect(find.text('还没有音乐扩展音源'), findsOneWidget);
 
       state.markLxScripts(<LxScript>[disabled]);
       hub.setScripts(<LxScript>[disabled]);

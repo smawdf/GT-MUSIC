@@ -1326,8 +1326,9 @@ class LyricDiskCache {
   /// 当前歌词缓存占用：多少首、多少字节。
   ///
   /// 只数 `.json` —— 目录里除此之外没有别的东西（[write] 每首只写一条）。
-  /// 读不出来就当没有：这一项只是设置页的只读统计。
-  static Future<CacheUsage> usage() async {
+  /// 只读统计默认吞掉扫描错误，避免把设置页带崩；清理后的核验要传 [strict]，
+  /// 免得把扫描失败误报成「已经清空」。
+  static Future<CacheUsage> usage({bool strict = false}) async {
     var bytes = 0;
     var count = 0;
     try {
@@ -1338,6 +1339,7 @@ class LyricDiskCache {
         count += 1;
       }
     } catch (_) {
+      if (strict) rethrow;
       return CacheUsage.empty;
     }
     return CacheUsage(bytes, count);

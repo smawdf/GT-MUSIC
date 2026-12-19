@@ -4,6 +4,8 @@
 /// 纪律：不 await player.dispose()；假 client 不出真网络；不弹 toast 断言。
 library;
 
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart' show CupertinoSliverRefreshControl;
 import 'package:flutter/material.dart';
@@ -52,6 +54,25 @@ class _FakeMusicClient implements MusicClient {
 
   @override
   void close() {}
+}
+
+class _CountedSong extends MusicSong {
+  _CountedSong(int id) : super(id: id, name: '单曲 $id', artist: '歌手');
+
+  int subtitles = 0;
+  int playbackIds = 0;
+
+  @override
+  String get subtitleCompact {
+    subtitles++;
+    return super.subtitleCompact;
+  }
+
+  @override
+  String get playRid {
+    playbackIds++;
+    return super.playRid;
+  }
 }
 
 MusicSong _song(int id) => MusicSong(
@@ -112,6 +133,10 @@ void main() {
     required ModeController mode,
     void Function()? onOpenAccount,
     void Function()? onOpenReplay,
+    Future<List<MusicSong>> Function(MusicPlaylist)? loadPlaylist,
+    Future<List<MusicSong>> Function(MusicPlaylist, int)? loadPlaylistPage,
+    ValueChanged<MusicPlaylist>? onOpenPlaylist,
+    Future<void> Function(String)? onOpenBook,
   }) async {
     tester.view.devicePixelRatio = 1;
     // 高视口：所有板块都在同一屏构建，方便比较纵向顺序。
@@ -126,7 +151,10 @@ void main() {
         HomeView(
           state: state,
           palette: CoverPalette.fallback,
-          onOpenBook: (id) async {},
+          onOpenBook: onOpenBook ?? (id) async {},
+          loadPlaylist: loadPlaylist,
+          loadPlaylistPage: loadPlaylistPage,
+          onOpenPlaylist: onOpenPlaylist,
           onOpenLibrary: () {},
           onOpenSearch: () {},
           onOpenAccount: onOpenAccount,
@@ -182,6 +210,140 @@ void main() {
     // 每张 Top Picks 卡右下都有快捷播放键。
     expect(find.byKey(const ValueKey<String>('top-picks-play-0')), findsOneWidget);
   });
+
+  testWidgets('精选播放键的 44dp 边缘可点击，圆钮保持原位，只请求一次并从首曲开播', (tester) async {
+    final playlist = _playlist(10);
+    await seedFeed(news: [], playlists: [playlist]);
+    final mode = ModeController(AppMode.music);
+    addTearDown(mode.dispose);
+    final state = AppState();
+    final gate = Completer<List<MusicSong>>();
+    final requested = <MusicPlaylist>[];
+    final details = <MusicPlaylist>[];
+    final played = <String>[];
+    await pumpHome(
+      tester,
+      state: state,
+      mode: mode,
+      onOpenPlaylist: details.add,
+      onOpenBook: (id) async => played.add(id),
+      loadPlaylist: (p) {
+        requested.add(p);
+        return gate.future;
+      },
+    );
+    final button = find.byKey(const ValueKey('top-picks-play-0'));
+    final hit = tester.getRect(button);
+    expect(hit.size, const Size.square(44));
+    final circle = find.descendant(
+      of: button,
+      matching: find.byWidgetPredicate(
+        (w) => w is DecoratedBox &&
+            w.decoration is BoxDecoration &&
+            (w.decoration as BoxDecoration).shape == BoxShape.circle,
+      ),
+    );
+    expect(tester.getSize(circle), const Size.square(32));
+    expect(tester.getCenter(circle), hit.center);
+    await tester.tapAt(hit.centerLeft + const Offset(2, 0));
+    await tester.pump();
+    await tester.tap(button);
+    await tester.pump();
+    expect(requested, [playlist]);
+    expect(details, isEmpty);
+    final songs = [_song(1), _song(2)];
+    gate.complete(songs);
+    await tester.pump();
+    expect(played, [musicBook(songs.first).id]);
+    expect(state.queue.items.map((item) => item.bookId),
+        songs.map((song) => musicBook(song).id));
+    await tester.tap(find.text(playlist.name));
+    expect(details, [playlist]);
+  });
+
+  testWidgets('切歌后迟到的快捷播放请求不覆盖新队列', (tester) async {
+    await seedFeed(news: [], playlists: [_playlist(10)]);
+    final mode = ModeController(AppMode.music);
+    addTearDown(mode.dispose);
+    final state = AppState();
+    final gate = Completer<List<MusicSong>>();
+    final played = <String>[];
+    await pumpHome(
+      tester,
+      state: state,
+      mode: mode,
+      onOpenBook: (id) async => played.add(id),
+      loadPlaylist: (_) => gate.future,
+    );
+    await tester.tap(find.byKey(const ValueKey('top-picks-play-0')));
+    state.queue.setSingle('new-selection', 1);
+    gate.complete([_song(1)]);
+    await tester.pump();
+    expect(played, isEmpty);
+    expect(state.queue.current?.bookId, 'new-selection');
+  });
+
+  testWidgets('暂停后迟到的快捷播放不会重新开播', (tester) async {
+    await seedFeed(news: [], playlists: [_playlist(10)]);
+    final mode = ModeController(AppMode.music);
+    addTearDown(mode.dispose);
+    final state = AppState();
+    state.queue.setSingle('existing', 1);
+    state.markPlaying(true);
+    final gate = Completer<List<MusicSong>>();
+    final played = <String>[];
+    await pumpHome(
+      tester,
+      state: state,
+      mode: mode,
+      onOpenBook: (id) async => played.add(id),
+      loadPlaylist: (_) => gate.future,
+    );
+    await tester.tap(find.byKey(const ValueKey('top-picks-play-0')));
+    state.markPlaying(false);
+    gate.complete([_song(1)]);
+    await tester.pump();
+    expect(played, isEmpty);
+    expect(state.queue.current?.bookId, 'existing');
+  });
+
+  for (final replace in [true, false]) {
+    testWidgets('快捷播放先播首批，后续分页${replace ? '不写入新队列' : '去重并保留当前曲目'}', (tester) async {
+      await seedFeed(news: [], playlists: [_playlist(10)]);
+      final mode = ModeController(AppMode.music);
+      addTearDown(mode.dispose);
+      final state = AppState();
+      final gate = Completer<List<MusicSong>>();
+      final played = <String>[];
+      final offsets = <int>[];
+      await pumpHome(
+        tester,
+        state: state,
+        mode: mode,
+        onOpenBook: (id) async => played.add(id),
+        loadPlaylist: (_) async => [_song(1), _song(2)],
+        loadPlaylistPage: (_, offset) {
+          offsets.add(offset);
+          return gate.future;
+        },
+      );
+      await tester.tap(find.byKey(const ValueKey('top-picks-play-0')));
+      await tester.pump();
+      expect(played, [musicBook(_song(1)).id]);
+      expect(state.queue.length, 2);
+      if (replace) {
+        state.queue.setSingle('new-selection', 1);
+      } else {
+        state.queue.commitTo(state.queue.items.last);
+      }
+      gate.complete(MusicSongPage([_song(2), _song(3)], nextOffset: 20, hasMore: false));
+      await tester.pump();
+      expect(offsets, [2]);
+      expect(state.queue.current?.bookId, replace ? 'new-selection' : musicBook(_song(2)).id);
+      expect(state.queue.length, replace ? 1 : 3);
+      expect(played, hasLength(1));
+    });
+  }
 
   testWidgets('账号 / Replay 按钮调用回调，大标题随滚动淡出、不鬼影', (tester) async {
     await seedFeed(
@@ -294,6 +456,22 @@ void main() {
     );
     expect(hasIosRefresh, isTrue, reason: '音乐首页必须使用 iOS 原生下拉刷新');
     expect(find.byType(RefreshIndicator), findsNothing);
+  });
+
+  testWidgets('500 首推荐只准备首屏卡片和 40 首兜底队列', (tester) async {
+    final songs = List.generate(500, _CountedSong.new);
+    await seedFeed(news: songs, playlists: []);
+    final mode = ModeController(AppMode.music);
+    addTearDown(mode.dispose);
+    final state = AppState();
+    await pumpHome(tester, state: state, mode: mode);
+    expect(state.musicSeed, hasLength(AppState.musicSeedMax));
+    expect(songs.where((s) => s.subtitles > 0), hasLength(3));
+    expect(songs.where((s) => s.playbackIds > 0), hasLength(AppState.musicSeedMax));
+    await tester.drag(find.byType(SnapRow), const Offset(-560, 0));
+    await tester.pumpAndSettle();
+    expect(songs[5].subtitles, greaterThan(0));
+    expect(songs.last.playbackIds, 0);
   });
 
   testWidgets('纵向预载的每排封面限制横向预取，横滑后仍会加载后续卡片', (tester) async {

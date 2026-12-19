@@ -79,6 +79,19 @@ void main() {
       expect(s2.autoCheckUpdate, isFalse);
       expect(s2.ignoredUpdateTag, 'v1.2.0-4300');
     });
+
+    test('歌词转简体不会改写更新提醒持久化设置', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        AppState.keyAutoCheckUpdate: false,
+        AppState.keyIgnoredUpdateTag: 'v1.2.0-4300',
+      });
+      final s = AppState();
+      await s.setLyricSimplified(false);
+      await s.loadSettings();
+      expect(s.autoCheckUpdate, isFalse);
+      expect(s.ignoredUpdateTag, 'v1.2.0-4300');
+      expect(s.lyricSimplified, isFalse);
+    });
   });
 
   group('DisclaimerSheet 交互', () {

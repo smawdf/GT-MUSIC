@@ -71,7 +71,7 @@ void main() {
       );
       expect(switcher.duration, kTrackArtworkSwitchDuration);
       expect(switcher.switchInCurve, Curves.easeOutCubic);
-      expect(switcher.switchOutCurve, Curves.easeInCubic);
+      expect(switcher.switchOutCurve, const Cubic(0.23, 1.0, 0.32, 1.0));
       expect(find.text('A'), findsOneWidget);
 
       await tester.pumpWidget(build('B'));

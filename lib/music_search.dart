@@ -92,6 +92,13 @@ typedef SongPoster = Future<String> Function(
   String body,
 );
 
+/// 每个来源独立翻页。失败保留原偏移，取完的来源不再请求。
+typedef MusicSearchPage = ({
+  List<MusicSearchRow> rows,
+  Map<MusicSearchSource, int> next,
+  Set<MusicSearchSource> failed,
+});
+
 /// 跨平台搜歌。持有自己的 [HttpClient]，用完 [dispose]。
 class MusicSongSearch {
   MusicSongSearch({
@@ -166,7 +173,7 @@ class MusicSongSearch {
         ),
         // 咪咕：歌曲搜索是另一个解析器（裸数组），行里自带 mg: rid。
         // 换源与「历史旧歌补 rid」都要用这条路，所以统一成同形的 hits。
-        MusicPlatform.migu => await _miguHits(kw, limit),
+        MusicPlatform.migu => await _miguHits(kw, limit, offset),
         // 酷我的 rid 是裸数字，能直接落进 source spec 表（`kuwoRid` 认 `^\\d+$`），
         // 所以它和另外三家一样是一等搜索平台，只是首页 feed 里没有位置。
         // 酷我的 rid 是裸数字…（注：解析完要补一次封面，见 _kuwoHits）
@@ -224,9 +231,9 @@ class MusicSongSearch {
   /// 咪咕那一路：PC 歌曲搜索回的是裸数组，[parseMiguPcSongs] 已经给出
   /// `mg:<contentId>[:<copyrightId>]` 的 rid。没有 rid 的行（缺 contentId 的
   /// 坏数据）在这里丢掉 —— 交出去也播不了，只会让调用方多判一次空。
-  Future<List<MusicSongHit>> _miguHits(String keyword, int limit) async {
+  Future<List<MusicSongHit>> _miguHits(String keyword, int limit, int offset) async {
     final rows = parseMiguPcSongs(
-      await _getText(_miguSongUri(keyword, limit)),
+      await _getText(_miguSongUri(keyword, limit, offset)),
       limit: limit,
     );
     return <MusicSongHit>[
@@ -311,17 +318,62 @@ class MusicSongSearch {
     final list = (sources == null || sources.isEmpty)
         ? MusicSearchSource.values
         : sources;
-    final lists = await Future.wait(<Future<List<MusicSearchRow>>>[
-      for (final s in list) _rowsOf(s, kind, kw, limit, offset),
-    ]);
-    final merged = <MusicSearchRow>[for (final part in lists) ...part];
-    // 搜歌手只留「这个人」：搜周杰伦不该把林俊杰、权志龙也摆出来。
-    return kind == MusicSearchKind.artist
-        ? filterArtistRows(merged, kw)
-        : merged;
+    final page = await rowsPage(
+      kind,
+      kw,
+      offsets: {for (final source in list) source: offset},
+      limit: limit,
+    );
+    return page.rows;
   }
 
-  Future<List<MusicSearchRow>> _rowsOf(
+  Future<MusicSearchPage> rowsPage(
+    MusicSearchKind kind,
+    String keyword, {
+    required Map<MusicSearchSource, int> offsets,
+    int limit = kMusicSearchLimit,
+  }) async {
+    keyword = keyword.trim();
+    if (keyword.isEmpty || limit <= 0 || offsets.isEmpty) {
+      return (
+        rows: const <MusicSearchRow>[],
+        next: const <MusicSearchSource, int>{},
+        failed: const <MusicSearchSource>{},
+      );
+    }
+    final requests = offsets.entries.toList();
+    final lists = await Future.wait([
+      for (final entry in requests)
+        _rowsOf(entry.key, kind, keyword, limit, entry.value),
+    ]);
+    final merged = <MusicSearchRow>[];
+    final next = <MusicSearchSource, int>{};
+    final failed = <MusicSearchSource>{};
+    for (var i = 0; i < requests.length; i++) {
+      final source = requests[i].key;
+      final offset = requests[i].value;
+      final rows = lists[i];
+      if (rows == null) {
+        failed.add(source);
+        next[source] = offset;
+      } else {
+        merged.addAll(rows);
+        if (rows.length >= limit) next[source] = offset + limit;
+      }
+    }
+    if (failed.isNotEmpty && failed.length == requests.length) {
+      throw const MusicFeedException('所有搜索源都未响应');
+    }
+    return (
+      rows: kind == MusicSearchKind.artist
+          ? filterArtistRows(merged, keyword)
+          : merged,
+      next: next,
+      failed: failed,
+    );
+  }
+
+  Future<List<MusicSearchRow>?> _rowsOf(
     MusicSearchSource source,
     MusicSearchKind kind,
     String keyword,
@@ -342,8 +394,7 @@ class MusicSongSearch {
           rows[i].copyWith(platformRank: offset + i),
       ];
     } catch (_) {
-      // 一家挂了就是这一家空着，别把另外四家的结果一起吞掉。
-      return const <MusicSearchRow>[];
+      return null;
     }
   }
 
@@ -361,19 +412,19 @@ class MusicSongSearch {
         final client = _netease ??= NeteaseClient(client: _client);
         return <MusicSearchRow>[
           for (final p in parseNeteasePlaylists(
-            await client.searchPlaylists(keyword, limit: limit),
+            await client.searchPlaylists(keyword, limit: limit, offset: offset),
             limit: limit,
           ))
             _playlistRow(p),
         ];
       case MusicSearchKind.album:
         return parseNeteaseAlbums(
-          await _getText(_neteaseSearchUri(keyword, 10, limit)),
+          await _getText(_neteaseSearchUri(keyword, 10, limit, offset)),
           limit: limit,
         );
       case MusicSearchKind.artist:
         return parseNeteaseArtists(
-          await _getText(_neteaseSearchUri(keyword, 100, limit)),
+          await _getText(_neteaseSearchUri(keyword, 100, limit, offset)),
           limit: limit,
         );
     }
@@ -398,19 +449,24 @@ class MusicSongSearch {
         // smartbox 只回 2–4 张，剩下的拿这位歌手的专辑列表补齐：
         // QQ 的关键词专辑检索（search_type:1 / client_search_cp t=1..5）匿名全空。
         final smart = await _getText(_qqSmartboxUri(keyword));
-        final rows = parseQqSmartbox(smart, kind: kind, limit: limit);
+        final suggestions = parseQqSmartbox(smart, kind: kind, limit: limit);
+        final rows = offset > 0 ? const <MusicSearchRow>[] : suggestions;
+        // 首屏的建议占了前几格。后续从专辑列表尚未显示的位置继续，
+        // 建议与列表有交集时由页面按 mid 去掉重叠项。
+        final begin = offset > suggestions.length ? offset - suggestions.length : 0;
         if (rows.length >= limit) return rows;
         final mid = qqTopSingerMid(smart);
         if (mid.isEmpty) return rows;
         return mergeAlbumRows(
           rows,
           parseQqAlbumList(
-            await _postJson(_qqMusicu, _qqAlbumListBody(mid, limit)),
+            await _postJson(_qqMusicu, _qqAlbumListBody(mid, limit, begin)),
             limit: limit,
           ),
           limit,
         );
       case MusicSearchKind.artist:
+        if (offset > 0) return const [];
         return parseQqSmartbox(
           await _getText(_qqSmartboxUri(keyword)),
           kind: kind,
@@ -420,7 +476,7 @@ class MusicSongSearch {
         List<MusicSearchRow> rows;
         try {
           rows = parseQqPlaylists(
-            await _postJson(_qqMusicu, _qqPlaylistBody(keyword, limit)),
+            await _postJson(_qqMusicu, _qqPlaylistBody(keyword, limit, offset)),
             limit: limit,
           );
         } catch (_) {
@@ -430,7 +486,7 @@ class MusicSongSearch {
         // 单测只塞了 poster 时别去打真实网络；有 getter（或线上）才走兜底口。
         if (poster != null && getter == null) return rows;
         return parseQqPlaylists(
-          await _getText(_qqPlaylistFallbackUri(keyword, limit)),
+          await _getText(_qqPlaylistFallbackUri(keyword, limit, offset)),
           limit: limit,
         );
     }
@@ -453,17 +509,17 @@ class MusicSongSearch {
         ];
       case MusicSearchKind.playlist:
         return parseKugouPlaylists(
-          await _getText(_kugouTypedUri('special', keyword, limit)),
+          await _getText(_kugouTypedUri('special', keyword, limit, offset)),
           limit: limit,
         );
       case MusicSearchKind.album:
         return parseKugouAlbums(
-          await _getText(_kugouTypedUri('album', keyword, limit)),
+          await _getText(_kugouTypedUri('album', keyword, limit, offset)),
           limit: limit,
         );
       case MusicSearchKind.artist:
         return parseKugouArtists(
-          await _getText(_kugouTypedUri('singer', keyword, limit)),
+          await _getText(_kugouTypedUri('singer', keyword, limit, offset)),
           limit: limit,
         );
     }
@@ -489,17 +545,17 @@ class MusicSongSearch {
         ];
       case MusicSearchKind.playlist:
         return parseKuwoPlaylists(
-          await _getText(_kuwoUri(keyword, 'playlist', limit)),
+          await _getText(_kuwoUri(keyword, 'playlist', limit, offset)),
           limit: limit,
         );
       case MusicSearchKind.album:
         return parseKuwoAlbums(
-          await _getText(_kuwoUri(keyword, 'album', limit)),
+          await _getText(_kuwoUri(keyword, 'album', limit, offset)),
           limit: limit,
         );
       case MusicSearchKind.artist:
         return parseKuwoArtists(
-          await _getText(_kuwoUri(keyword, 'artist', limit)),
+          await _getText(_kuwoUri(keyword, 'artist', limit, offset)),
           limit: limit,
         );
     }
@@ -514,28 +570,28 @@ class MusicSongSearch {
     switch (kind) {
       case MusicSearchKind.song:
         return parseMiguPcSongs(
-          await _getText(_miguSongUri(keyword, limit)),
+          await _getText(_miguSongUri(keyword, limit, offset)),
           limit: limit,
         );
       case MusicSearchKind.album:
         return parseMiguPcAlbums(
-          await _getText(_miguAlbumUri(keyword, limit)),
+          await _getText(_miguAlbumUri(keyword, limit, offset)),
           limit: limit,
         );
       case MusicSearchKind.artist:
         return parseMiguPcArtists(
-          await _getText(_miguArtistUri(keyword, limit)),
+          await _getText(_miguArtistUri(keyword, limit, offset)),
           limit: limit,
         );
       case MusicSearchKind.playlist:
         // 关键词命中的歌单走 PC 新口；一条都不命中就退回官方歌单广场，
         // 至少给真歌单而不是空表（广场不是关键词命中，meta 会标出来）。
         final rows = parseMiguPcPlaylists(
-          await _getText(_miguPlaylistUri(keyword, limit)),
+          await _getText(_miguPlaylistUri(keyword, limit, offset)),
           limit: limit,
         );
         if (rows.length >= limit) return rows;
-        final square = await _getText(_miguSquareUri(1));
+        final square = await _getText(_miguSquareUri(offset ~/ limit + 1));
         return mergePlaylistRows(
           rows,
           parseMiguSquarePlaylists(square, keyword: keyword, limit: limit),
@@ -578,12 +634,12 @@ class MusicSongSearch {
 
   /// 网易云的分类搜索口：一个 API 靠 type 分流（1 歌 / 10 专辑 / 100 歌手 /
   /// 1000 歌单）。
-  static Uri _neteaseSearchUri(String keyword, int type, int limit) =>
+  static Uri _neteaseSearchUri(String keyword, int type, int limit, int offset) =>
       Uri.parse('https://music.163.com/api/search/get/web').replace(
         queryParameters: <String, String>{
           's': keyword,
           'type': '$type',
-          'offset': '0',
+          'offset': '$offset',
           'limit': '$limit',
         },
       );
@@ -615,7 +671,7 @@ class MusicSongSearch {
   ///
   /// 同一路径 `search_type:4` 回 MV、`0` 回歌曲，而 **`1`（专辑）恒空** ——
   /// 所以专辑只能靠 smartbox + 歌手专辑列表拼，见 [_qqAlbumListBody]。
-  static String _qqPlaylistBody(String keyword, int limit) =>
+  static String _qqPlaylistBody(String keyword, int limit, int offset) =>
       jsonEncode(<String, Object?>{
         'comm': <String, Object?>{'ct': '19', 'cv': '1859', 'uin': '0'},
         'req': <String, Object?>{
@@ -624,7 +680,7 @@ class MusicSongSearch {
           'param': <String, Object?>{
             'grp': 1,
             'num_per_page': limit,
-            'page_num': 1,
+            'page_num': offset ~/ limit + 1,
             'query': keyword,
             'search_type': 3,
           },
@@ -632,12 +688,12 @@ class MusicSongSearch {
       });
 
   /// QQ 歌单的 soso 兜底口：musicu 回 `req.code:2001`（空）时改问这里。
-  static Uri _qqPlaylistFallbackUri(String keyword, int limit) =>
+  static Uri _qqPlaylistFallbackUri(String keyword, int limit, int offset) =>
       Uri.parse('https://shc.y.qq.com/soso/fcgi-bin/client_music_search_songlist')
           .replace(
             queryParameters: <String, String>{
               'remoteplace': 'txt.yqq.playlist',
-              'page_no': '0',
+              'page_no': '${offset ~/ limit}',
               'num_per_page': '$limit',
               'query': keyword,
               'format': 'json',
@@ -648,7 +704,7 @@ class MusicSongSearch {
   ///
   /// 这是「QQ 专辑只有 2 条」的补全口 —— 关键词检索在 QQ 没有匿名入口，但
   /// 「这位歌手有哪些专辑」是公开的。
-  static String _qqAlbumListBody(String singerMid, int limit) =>
+  static String _qqAlbumListBody(String singerMid, int limit, int offset) =>
       jsonEncode(<String, Object?>{
         'comm': <String, Object?>{'ct': '20', 'cv': '1602', 'uin': '0'},
         'req': <String, Object?>{
@@ -656,7 +712,7 @@ class MusicSongSearch {
           'method': 'GetAlbumList',
           'param': <String, Object?>{
             'singerMid': singerMid,
-            'begin': 0,
+            'begin': offset,
             'num': limit,
             'order': 1,
           },
@@ -664,12 +720,12 @@ class MusicSongSearch {
       });
 
   /// 酷狗的分类检索口：song / special / album / singer 共用一套参数。
-  static Uri _kugouTypedUri(String path, String keyword, int limit) =>
+  static Uri _kugouTypedUri(String path, String keyword, int limit, int offset) =>
       Uri.parse('http://mobilecdn.kugou.com/api/v3/search/$path').replace(
         queryParameters: <String, String>{
           'format': 'json',
           'keyword': keyword,
-          'page': '1',
+          'page': '${offset ~/ limit + 1}',
           'pagesize': '$limit',
         },
       );
@@ -706,41 +762,41 @@ class MusicSongSearch {
 
   /// 咪咕 v5 网页版的 PC 搜索口（2026-11-04 实测，旧 MIGUM2.0 search_all.do
   /// 只回推荐、不按关键词命中，别再用它搜）。
-  static Uri _miguSongUri(String keyword, int limit) =>
+  static Uri _miguSongUri(String keyword, int limit, int offset) =>
       Uri.parse('https://app.u.nf.migu.cn/pc/resource/song/item/search/v1.0')
           .replace(
             queryParameters: <String, String>{
               'text': keyword,
-              'pageNo': '1',
+              'pageNo': '${offset ~/ limit + 1}',
               'pageSize': '$limit',
             },
           );
 
-  static Uri _miguAlbumUri(String keyword, int limit) =>
+  static Uri _miguAlbumUri(String keyword, int limit, int offset) =>
       Uri.parse('https://app.u.nf.migu.cn/pc/bmw/album/search/v1.0').replace(
         queryParameters: <String, String>{
           'text': keyword,
-          'pageNo': '1',
+          'pageNo': '${offset ~/ limit + 1}',
           'pageSize': '$limit',
         },
       );
 
-  static Uri _miguArtistUri(String keyword, int limit) =>
+  static Uri _miguArtistUri(String keyword, int limit, int offset) =>
       Uri.parse('https://app.u.nf.migu.cn/pc/resource/search/singer/v1.0')
           .replace(
             queryParameters: <String, String>{
               'text': keyword,
-              'pageNo': '1',
+              'pageNo': '${offset ~/ limit + 1}',
               'pageSize': '$limit',
             },
           );
 
-  static Uri _miguPlaylistUri(String keyword, int limit) =>
+  static Uri _miguPlaylistUri(String keyword, int limit, int offset) =>
       Uri.parse('https://app.u.nf.migu.cn/pc/v1.0/content/search_all.do')
           .replace(
             queryParameters: <String, String>{
               'text': keyword,
-              'pageNo': '1',
+              'pageNo': '${offset ~/ limit + 1}',
               'pageSize': '$limit',
               'searchSwitch': '{"songlist":1}',
             },

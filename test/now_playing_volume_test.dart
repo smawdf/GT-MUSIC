@@ -248,12 +248,12 @@ void main() {
     await pumpPage(tester, bridge: bridge);
     expect(bridge.volume, closeTo(0.95, 0.0001));
 
-    await tester.tap(find.byIcon(AppIcons.volumeUp));
+    await tester.tap(find.byKey(const ValueKey('am-volume-wave-arcs')));
     await tester.pump();
     expect(bridge.volume, 1.0, reason: '0.95 + 0.1 夹到 1.0');
 
     // 已经在顶：再点一次还是 1.0，不会溢出成 1.05。
-    await tester.tap(find.byIcon(AppIcons.volumeUp));
+    await tester.tap(find.byKey(const ValueKey('am-volume-wave-arcs')));
     await tester.pump();
     expect(bridge.volume, 1.0);
 

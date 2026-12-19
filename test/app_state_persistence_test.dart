@@ -298,6 +298,30 @@ void main() {
       expect(restored.db['m3']!.episodes.single.rid, 'r3');
     });
 
+    test('长队列只保存当前位置附近 500 首的元数据，重启保留当前曲', () async {
+      SharedPreferences.setMockInitialValues({});
+      final state = AppState();
+      await state.loadSettings();
+      final books = List.generate(1200, (i) => BookAudio(
+        id: 'm$i', albumId: i, title: '歌曲$i', artist: '歌手', total: 1,
+        cover: '', palette: null,
+        episodes: [Episode(index: 1, rid: 'kw:$i', name: '歌曲$i', duration: 100)],
+      ));
+      state.adoptMany(books);
+      state.queue.setList([for (final b in books) QueueItem(b.id, 1)], startAt: 750);
+      await flushPendingPrefs();
+      final prefs = await SharedPreferences.getInstance();
+      final snapshot = jsonDecode(prefs.getString('play.queue.v1')!) as Map;
+      expect(snapshot['items'], hasLength(500));
+      expect(snapshot['books'], hasLength(500));
+      final restored = AppState();
+      await restored.loadSettings();
+      expect(restored.queue.current?.bookId, 'm750');
+      expect(restored.queue.items.first.bookId, 'm500');
+      expect(restored.queue.items.last.bookId, 'm999');
+      expect(restored.db['m750']!.episodes.single.rid, 'kw:750');
+    });
+
     test('新建 AppState 未 loadSettings 不会清空磁盘上的播放队列', () async {
       SharedPreferences.setMockInitialValues({
         'play.queue.v1': jsonEncode({

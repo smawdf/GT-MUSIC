@@ -239,6 +239,61 @@ void main() {
       expect(left.entries.map((e) => e.rid), isNot(contains('r1')));
     });
 
+    test('清空缓存时保留写手中已就绪的下载与索引', () async {
+      final prefs = await SharedPreferences.getInstance();
+      final store = DownloadedLibraryStore(preferences: prefs);
+      final keptFile = await cache('keep-book', 'keep-rid');
+      final keptSize = await keptFile.length();
+      await cache('drop-book', 'drop-rid');
+      await store.record(
+        DownloadedEntry(
+          bookId: 'keep-book',
+          rid: 'keep-rid',
+          title: '写手中',
+          sizeBytes: keptSize,
+          downloadedAtMs: 20,
+        ),
+      );
+      await store.record(
+        const DownloadedEntry(
+          bookId: 'drop-book',
+          rid: 'drop-rid',
+          title: '普通缓存',
+          downloadedAtMs: 10,
+        ),
+      );
+
+      final fresh = DownloadedLibraryStore(preferences: prefs);
+      expect(AudioCache.claimWriting('keep-book', 'keep-rid'), isTrue);
+      try {
+        final remaining = await fresh.clearAll();
+        expect(remaining.count, 1);
+        expect(await AudioCache.ready('keep-book', 'keep-rid'), isNotNull);
+        expect(await AudioCache.ready('drop-book', 'drop-rid'), isNull);
+        expect(fresh.index.map((e) => e.key), <String>['keep-book|keep-rid']);
+        final kept = fresh.index.single;
+        expect(kept.title, '写手中');
+        expect(kept.sizeBytes, keptSize);
+        expect(kept.downloadedAtMs, 20);
+
+        final reloaded = DownloadedLibraryStore(preferences: prefs);
+        final verified = await reloaded.loadVerified(state: AppState());
+        expect(
+          verified.entries.map((e) => e.key),
+          <String>['keep-book|keep-rid'],
+        );
+        expect(verified.entries.single.title, '写手中');
+        expect(verified.entries.single.downloadedAtMs, 20);
+      } finally {
+        AudioCache.releaseWriting('keep-book', 'keep-rid');
+      }
+
+      final cleared = await fresh.clearAll();
+      expect(cleared.isEmpty, isTrue);
+      expect(fresh.index, isEmpty);
+      expect(await AudioCache.ready('keep-book', 'keep-rid'), isNull);
+    });
+
     testWidgets('页面：汇总、分类过滤、单条删除', (tester) async {
       final store = (await tester.runAsync(() async {
         final prefs = await SharedPreferences.getInstance();

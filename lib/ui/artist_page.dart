@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
@@ -270,6 +271,10 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   List<ArtistAlbum> _albums = const <ArtistAlbum>[];
   bool _albumsFilling = false;
   bool _albumsDone = false;
+  ValueListenable<TickerModeData>? _pageMode;
+  Completer<void>? _visibleAgain;
+  (List<ArtistAlbum>, ArtistAlbum?, ArtistSort)? _stripKey;
+  List<ArtistAlbum> _sortedStripAlbums = const [];
 
   /// 屏幕上正在展示的那张「最新发布」。
   ///
@@ -313,7 +318,37 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _bindPageMode();
     _syncArtMotion();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _bindPageMode();
+  }
+
+  // 订阅壳的退场/遮挡信号，不让整页因为 TickerMode 切换重新 build。
+  void _bindPageMode() {
+    final mode = TickerMode.getValuesNotifier(context);
+    if (_pageMode == mode) return;
+    _pageMode?.removeListener(_resumePage);
+    _pageMode = mode..addListener(_resumePage);
+    _resumePage();
+  }
+
+  void _resumePage() {
+    if (_pageMode?.value.enabled ?? true) {
+      _visibleAgain?.complete();
+      _visibleAgain = null;
+    }
+  }
+
+  // 保留正在等候的同一份结果。取消返回手势时原地继续，退出时释放等待。
+  Future<void> _waitUntilVisible() async {
+    while (mounted && _pageMode?.value.enabled == false) {
+      await (_visibleAgain ??= Completer<void>()).future;
+    }
   }
 
   /// 动态封面总开关：关掉时停掉漂移/横移/呼吸循环，动画值归零。
@@ -339,6 +374,12 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    _loadGen++;
+    _switchGen++;
+    _pageMode?.removeListener(_resumePage);
+    _pageMode = null;
+    _visibleAgain?.complete();
+    _visibleAgain = null;
     LibraryStore.revision.removeListener(_onLibraryRevision);
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
@@ -353,9 +394,10 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   }
 
   Future<void> _load() async {
-    final gen = ++_loadGen;
-    _switchGen++;
+    final request = ++_switchGen;
     final hadDetail = _detail != null;
+    // 保留当前资料的在途排序和分页，刷新成功才使它们失效。
+    if (!hadDetail) _loadGen++;
     // 刷新资料时要认**当前这位**：已经切到酷狗之后再点刷新，不能再拿进页面
     // 时那一行（可能是网易云 / QQ 的 id）把用户拽回原来的平台。
     final target = _currentRow;
@@ -372,7 +414,10 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           ?MusicSearchSource.tryOfPlatform(p),
       ];
       final detail = await _service.load(target);
-      if (!mounted || gen != _loadGen) return;
+      await _waitUntilVisible();
+      if (!mounted || request != _switchGen) return;
+      if (hadDetail) _loadGen++;
+      final gen = _loadGen;
       setState(() {
         _detail = detail;
         // 首屏只给「热门」这一桶；「最新」等用户点了才去取。
@@ -430,7 +475,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         unawaited(_loadSimilarIfNeeded(detail.profile, gen));
       }
     } on ArtistUnavailable {
-      if (!mounted || gen != _loadGen) return;
+      await _waitUntilVisible();
+      if (!mounted || request != _switchGen) return;
       // 页上已有详情（刷新失败）：不能整页换成错误占位，只弹一句。
       if (hadDetail) {
         showToast('暂未找到这位歌手的资料');
@@ -438,7 +484,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         setState(() => _error = '暂未找到这位歌手的资料');
       }
     } catch (_) {
-      if (!mounted || gen != _loadGen) return;
+      await _waitUntilVisible();
+      if (!mounted || request != _switchGen) return;
       if (hadDetail) {
         showToast('取歌手资料失败，稍后再试');
       } else {
@@ -475,6 +522,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   Future<void> _loadSimilarIfNeeded(ArtistProfile profile, int gen) async {
     try {
       final list = await _service.loadSimilar(profile);
+      await _waitUntilVisible();
       if (!mounted || gen != _loadGen || list.isEmpty) return;
       setState(() => _similar = list);
     } catch (_) {
@@ -488,6 +536,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     final url = artistArtworkUrl(rawUrl);
     if (url.isEmpty) return;
     final c = await CoverSampler.dominantFromUrl(url);
+    await _waitUntilVisible();
     if (!mounted || c == null || gen != _loadGen) return;
     setState(() => _tint = c);
   }
@@ -528,10 +577,12 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
   /// [upgrade] 在详情已经到手后置真：把 `album:...` / `replay:...` 这类合成 id
   /// 或旧平台记录就地升级成当前这位的规范条目。
   Future<void> _loadFavorite({bool upgrade = false}) async {
+    final gen = _loadGen;
     try {
       final on = await LibraryStore.containsArtist(_entry);
-      if (!mounted) return;
-      setState(() => _favorite = on);
+      await _waitUntilVisible();
+      if (!mounted || gen != _loadGen) return;
+      if (_favorite != on) setState(() => _favorite = on);
       if (on && upgrade) {
         await LibraryStore.upgradeArtistEntry(_entry);
       }
@@ -654,6 +705,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         offset: current.length,
         albums: _albums,
       );
+      await _waitUntilVisible();
       if (!mounted || gen != _loadGen || sort != _displayedSongSort) return;
       setState(() {
         if (next.isEmpty) {
@@ -669,7 +721,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     } catch (_) {
       // 取不回来就留着那行键，用户还能再点一次。
     } finally {
-      if (mounted) setState(() => _moreBusy = false);
+      await _waitUntilVisible();
+      if (mounted && gen == _loadGen) setState(() => _moreBusy = false);
     }
   }
 
@@ -711,6 +764,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         offset: 0,
         albums: _albums,
       );
+      await _waitUntilVisible();
       if (!mounted || gen != _sortGen || loadGen != _loadGen) return;
       final hot = _songsBySort[ArtistSort.hot] ?? const <MusicSong>[];
       // 服务端没给时间排序（回来空表）时，用已到手的热门列表按专辑发行日期
@@ -728,6 +782,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         _displayedSongSort = next;
       });
     } catch (_) {
+      await _waitUntilVisible();
       if (!mounted || gen != _sortGen || loadGen != _loadGen) return;
       final hot = _songsBySort[ArtistSort.hot] ?? const <MusicSong>[];
       setState(() {
@@ -761,7 +816,10 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
           gen == _loadGen &&
           !_albumsDone &&
           _albums.length < _albumCap) {
+        await _waitUntilVisible();
+        if (!mounted || gen != _loadGen) return;
         final next = await _service.moreAlbums(profile, offset: _albums.length);
+        await _waitUntilVisible();
         if (!mounted || gen != _loadGen) return;
         if (next.isEmpty) {
           _albumsDone = true;
@@ -786,7 +844,8 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     } catch (_) {
       // 续接失败就保留已拿到的：首屏照常可用，不为「更多专辑」报错。
     } finally {
-      if (gen == _loadGen) {
+      await _waitUntilVisible();
+      if (mounted && gen == _loadGen) {
         _albumsFilling = false;
         // 分页过程里**绝不**改动「最新发布」，等全部拉完才在这里裁决一次。
         await _commitLatestAlbum(gen);
@@ -826,6 +885,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         // 静默：网络图取不到不影响卡片照常显示。
       }
     }
+    await _waitUntilVisible();
     if (!mounted || gen != _loadGen) return;
     setState(() => _displayedLatestAlbum = finalLatest);
   }
@@ -869,6 +929,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     setState(() => _switchingSource = true);
     try {
       final detail = await _service.switchSource(artistName, target);
+      await _waitUntilVisible();
       if (!mounted || switchGen != _switchGen) return;
       // 成功之后才作废旧代号：此时在跑的 _fillAlbums / 取色都属于上一位，
       // 该被丢掉；而失败时它们必须继续有效（见 [_switchGen] 的注释）。
@@ -912,10 +973,12 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         unawaited(_loadSimilarIfNeeded(detail.profile, gen));
       }
     } on ArtistUnavailable {
+      await _waitUntilVisible();
       if (!mounted || switchGen != _switchGen) return;
       setState(() => _switchingSource = false);
       showToast('在${target.label}未找到「$artistName」');
     } catch (_) {
+      await _waitUntilVisible();
       if (!mounted || switchGen != _switchGen) return;
       setState(() => _switchingSource = false);
       showToast('在${target.label}未找到「$artistName」');
@@ -1003,10 +1066,16 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     // 专辑横排：先摘掉「最新发布」那张，再按当前排序口径排。
     final shownLatest =
         latestAlbum ?? (_albums.length == 1 ? _albums.first : null);
-    final stripAlbums = sortArtistAlbums(
-      _albums.where((a) => !identical(a, shownLatest)).toList(growable: false),
-      _albumSort,
-    );
+    // 续页、换源都替换整个列表，其他状态变更可复用上次排序。
+    final stripKey = (_albums, shownLatest, _albumSort);
+    if (stripKey != _stripKey) {
+      _stripKey = stripKey;
+      _sortedStripAlbums = sortArtistAlbums(
+        _albums.where((a) => !identical(a, shownLatest)).toList(growable: false),
+        _albumSort,
+      );
+    }
+    final stripAlbums = _sortedStripAlbums;
     final size = MediaQuery.sizeOf(context);
     // 大图高度：跟着宽度走（竖屏就是一整块近方图），但也别把矮屏幕整个吃掉。
     final heroHeight = math

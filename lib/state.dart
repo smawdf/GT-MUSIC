@@ -96,7 +96,9 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     queue.removeListener(_onQueueChanged);
+    _playIntent.dispose();
     activeLyrics.dispose();
     positionListenable.dispose();
     _structuralChanges.dispose();
@@ -390,6 +392,15 @@ class AppState extends ChangeNotifier {
   /// 播放队列。听书模式不往里塞东西（长度 ≤ 1 时播放器走「这本书的下一回」
   /// 老逻辑，一行都没改）；音乐模式的待播清单、随机与拖拽重排都落在它上面。
   final PlayQueue queue = PlayQueue();
+  bool _disposed = false;
+  bool get isDisposed => _disposed;
+
+  // 在播放指令开始时就撤销尚未开播的快捷请求，不能等音频引擎回报状态。
+  final ValueNotifier<int> _playIntent = ValueNotifier<int>(0);
+  Listenable get playIntentChanges => _playIntent;
+  void cancelPendingPlay() {
+    if (!_disposed) _playIntent.value++;
+  }
 
   void _onQueueChanged() {
     if (_restoringQueue) return;
@@ -412,14 +423,10 @@ class AppState extends ChangeNotifier {
     }
     final end = math.min(queue.length, start + _kMaxPersistedQueueItems);
     final items = <Map<String, Object?>>[];
-    for (var i = start; i < end; i++) {
-      final it = queue.items[i];
+    final books = <String, Map<String, Object?>>{};
+    for (final it in queue.itemsInRange(start, end)) {
       if (it.bookId.isEmpty || it.epIndex < 1) continue;
       items.add({'b': it.bookId, 'e': it.epIndex});
-    }
-    if (items.isEmpty) return '';
-    final books = <String, Map<String, Object?>>{};
-    for (final it in queue.items) {
       final book = db[it.bookId];
       if (book == null || book.total > 1 || book.episodes.length != 1) continue;
       if (books.containsKey(book.id)) continue;
@@ -434,7 +441,8 @@ class AppState extends ChangeNotifier {
         'ep': {'i': ep.index, 'r': ep.rid, 'n': ep.name, 'd': ep.duration},
       };
     }
-    final savedQueueIndex = queue.index - start;
+    if (items.isEmpty) return '';
+    final savedQueueIndex = savedIndex - start;
     return jsonEncode({
       'v': 1,
       'index': savedQueueIndex,
@@ -836,6 +844,7 @@ class AppState extends ChangeNotifier {
 
   void markPlaying(bool v) {
     if (playing == v) return;
+    if (!v) cancelPendingPlay();
     if (v) _playbackModifiedByUser = true;
     playing = v;
     _syncActiveLyrics(lightweight: true);
@@ -1473,8 +1482,6 @@ class AppState extends ChangeNotifier {
     if (_lyricSimplified == v) return;
     _lyricSimplified = v;
     _lyricSimplifiedModifiedByUser = true;
-    _autoCheckUpdateModifiedByUser = true;
-    _ignoredUpdateTagModifiedByUser = true;
     activeLyrics.setSimplified(v);
     notifyListeners();
     _queueDirtyPrefs(<String, Object?>{keyLyricSimplified: v});

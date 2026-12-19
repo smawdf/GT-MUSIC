@@ -225,8 +225,8 @@ void main() {
 
   testWidgets('不分档的平台：胶囊挂源名，翻译成人话且不暴露 rid', (tester) async {
     // 酷我听书那条链路没有档位可选，胶囊只能报源名。
-    state.db['m1'] = song('m1', '晴天', '周杰伦', 'kwts:123');
-    state.setBook('m1');
+    state.db['t123'] = song('t123', '晴天', '周杰伦', 'kwts:123');
+    state.setBook('t123');
     await pump(tester);
     // MeiloX 那个位置挂的是「高品质」；我们挂音源名（书是从哪个源出的）。
     expect(find.byType(AmSourceChip), findsOneWidget);

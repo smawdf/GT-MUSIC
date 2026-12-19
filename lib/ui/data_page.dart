@@ -133,6 +133,7 @@ class _DataSummaryCardState extends State<DataSummaryCard> {
           icon: AppIcons.books,
           title: '会话曲库',
           subtitle: '本次已加载内容，重启后重新获取。',
+          dualCount: true,
           value: _animatedValue(
             context,
             progress,
@@ -193,15 +194,31 @@ class _DataSummaryCardState extends State<DataSummaryCard> {
     required Widget value,
     required Color accent,
     required bool dark,
-  }) => IosListRow(
-    leading: IosGlyph(icon),
-    title: title,
-    subtitle: subtitle,
-    trailing: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 150),
-      child: value,
-    ),
-  );
+    bool dualCount = false,
+  }) {
+    final compact = MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.textScalerOf(context).scale(14) > 14;
+    if (compact && dualCount) {
+      return IosListRow(
+        leading: IosGlyph(icon),
+        title: title,
+        subtitle: subtitle,
+        footer: Align(
+          alignment: Alignment.centerRight,
+          child: value,
+        ),
+      );
+    }
+    return IosListRow(
+      leading: IosGlyph(icon),
+      title: title,
+      subtitle: subtitle,
+      trailing: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 150),
+        child: value,
+      ),
+    );
+  }
 }
 
 /// 备份与恢复：导出到剪贴板、从剪贴板恢复。

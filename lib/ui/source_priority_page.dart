@@ -135,7 +135,7 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
       return IosListRow(
         key: ValueKey<String>('prio-script-${script.id}'),
         title: '${index + 1}. ${script.name}',
-        titleMaxLines: 1,
+        titleMaxLines: 2,
         subtitle: bits.isEmpty ? script.description : bits.join(' · '),
         leading: dragHandle(true),
         trailing: Row(
@@ -164,28 +164,30 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
       padding: const EdgeInsets.fromLTRB(0, 24, 0, 8),
     );
 
-    Widget chainRow(SourceSpec spec) {
+    Widget chainRow(SourceSpec spec, int rank) {
       final stat = widget.router.statOf(spec.id);
       final measured = stat != null && stat.samples > 0;
       final bits = <String>[
+        '第 $rank 顺位',
         if (spec.fromRule) '规则源',
-        // 「明示 / 种子」是调度器内部的术语：用户看到只会问「明示什么？」
-        // 「种子是什么种子？」。换成动作本身的说法 —— 手动置顶的优先级，
-        // 以及还没实测数据时用的默认顺序。
-        if (spec.priority != 0) '手动置顶 ${spec.priority}',
-        '默认排第 ${spec.seed} 位',
         if (measured) '成功率 ${stat.availabilityText}',
         if (measured) '${stat.ok}/${stat.samples} 成功',
         if (measured && stat.cooling) '暂不可用',
       ];
+      final latency = measured ? '${stat.lastMs} ms' : '未实测';
+      // 窄屏或放大字体时，把延迟并入副标题，避免和状态文字抢一行。
+      final narrow = MediaQuery.sizeOf(context).width < 360 ||
+          MediaQuery.textScalerOf(context).scale(14) > 15.4;
+      if (narrow) bits.add(latency);
       return IosListRow(
         title: spec.label,
-        titleMaxLines: 1,
         subtitle: bits.join(' · '),
-        trailing: Text(
-          measured ? '${stat.lastMs} ms' : '未实测',
-          style: MeiloType.body(tracking).copyWith(color: muted),
-        ),
+        trailing: narrow
+            ? null
+            : Text(
+                latency,
+                style: MeiloType.body(tracking).copyWith(color: muted),
+              ),
       );
     }
 
@@ -309,7 +311,8 @@ class _SourcePriorityPageState extends State<SourcePriorityPage> {
           ),
           IosPlainList(
             children: <Widget>[
-              for (final spec in musicOrder.take(preview)) chainRow(spec),
+              for (final (i, spec) in musicOrder.take(preview).indexed)
+                chainRow(spec, i + 1),
             ],
           ),
         ],

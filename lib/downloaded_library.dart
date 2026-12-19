@@ -270,10 +270,23 @@ class DownloadedLibraryStore extends ChangeNotifier {
     notifyListeners();
   });
 
-  Future<void> clearAll() => _serialized(() async {
+  Future<CacheUsage> clearAll() => _serialized(() async {
     await AudioCache.clear();
-    _index = <DownloadedEntry>[];
+    final remaining = await AudioCache.usage(strict: true);
+    if (remaining.isEmpty) {
+      _index = <DownloadedEntry>[];
+    } else {
+      await _loadRaw();
+      final kept = <DownloadedEntry>[];
+      for (final entry in _index) {
+        if (await AudioCache.ready(entry.bookId, entry.rid) != null) {
+          kept.add(entry);
+        }
+      }
+      _index = kept;
+    }
     await _persist();
     notifyListeners();
+    return remaining;
   });
 }

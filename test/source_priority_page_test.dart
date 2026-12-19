@@ -54,7 +54,8 @@ void main() {
     expect(find.text('优先使用扩展音源'), findsOneWidget);
     expect(tester.widget<IosSwitch>(find.byType(IosSwitch)).value, isTrue);
 
-    await tester.tap(find.byType(IosSwitch));
+    // 开关本身由 IgnorePointer 包裹，整行负责接收开关位置的点击。
+    await tester.tapAt(tester.getCenter(find.byType(IosSwitch)));
     await tester.pumpAndSettle();
 
     expect(tester.widget<IosSwitch>(find.byType(IosSwitch)).value, isFalse);
@@ -106,8 +107,77 @@ void main() {
     expect(find.text('还没有导入音乐扩展音源'), findsOneWidget);
     // spec.label = 平台·名字
     expect(find.text('test·kuwo.music'), findsOneWidget);
-    // 内部术语换成用户能读懂的「默认排第 N 位」。
-    expect(find.textContaining('默认排第 90 位'), findsOneWidget);
+    // 顺位取过滤后实际尝试列表的 1-based 下标，不暴露内部种子权重。
+    expect(find.textContaining('第 1 顺位'), findsOneWidget);
+  });
+
+  testWidgets('链路顺位按过滤后的实际顺序显示并随开关更新', (tester) async {
+    final state = AppState();
+    final router = SourceRouter(
+      customSpecs: const <SourceSpec>[],
+      extraSpecs: <SourceSpec>[
+        _spec('kuwo.music', seed: 70),
+        _spec('${kLxSpecPrefix}wy', priority: 10, seed: 10),
+        _spec('echo'),
+      ],
+    );
+    await tester.pumpWidget(_host(state, router));
+
+    void checkRank(String name, int rank) {
+      final row = find.ancestor(
+        of: find.text(name),
+        matching: find.byType(IosListRow),
+      );
+      expect(
+        find.descendant(of: row, matching: find.textContaining('第 $rank 顺位')),
+        findsOneWidget,
+      );
+    }
+
+    checkRank('test·lx-wy', 1);
+    checkRank('test·kuwo.music', 2);
+    expect(find.text('未实测'), findsNWidgets(2));
+    expect(find.textContaining('默认排第'), findsNothing);
+    expect(find.textContaining('手动置顶'), findsNothing);
+    expect(find.text('test·echo'), findsNothing);
+
+    await tester.tapAt(tester.getCenter(find.byType(IosSwitch)));
+    await tester.pumpAndSettle();
+
+    checkRank('test·kuwo.music', 1);
+    checkRank('test·lx-wy', 2);
+  });
+
+  testWidgets('窄屏与放大字体下链路文字自然换行不截断', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final state = AppState();
+    final router = SourceRouter(
+      customSpecs: const <SourceSpec>[],
+      extraSpecs: <SourceSpec>[_spec('kuwo.music', seed: 90)],
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: MediaQuery(
+        data: const MediaQueryData(
+          size: Size(320, 640),
+          textScaler: TextScaler.linear(1.3),
+        ),
+        child: Scaffold(
+          body: SingleChildScrollView(
+            child: SourcePriorityPage(state: state, router: router),
+          ),
+        ),
+      ),
+    ));
+
+    expect(find.text('第 1 顺位 · 未实测'), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.text('test·kuwo.music')).maxLines,
+      isNull,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('上移下移改的是脚本表顺序，也就是试链顺序', (tester) async {

@@ -77,6 +77,8 @@ class _FakeArtist extends ArtistDetailService {
     this.switched,
     this.similar = const <SimilarArtist>[],
     this.switchFails = false,
+    this.latestResult,
+    this.refreshFails = false,
   });
 
   final ArtistDetail detail;
@@ -84,13 +86,19 @@ class _FakeArtist extends ArtistDetailService {
   final ArtistDetail? switched;
   final List<SimilarArtist> similar;
   final bool switchFails;
+  final Future<List<MusicSong>>? latestResult;
+  final bool refreshFails;
+  int loads = 0;
 
   final List<(ArtistSort, int)> sortRequests = <(ArtistSort, int)>[];
   int switchCalls = 0;
   int similarCalls = 0;
 
   @override
-  Future<ArtistDetail> load(MusicSearchRow row) async => detail;
+  Future<ArtistDetail> load(MusicSearchRow row) async {
+    if (++loads > 1 && refreshFails) throw const ArtistUnavailable();
+    return detail;
+  }
 
   @override
   Future<List<MusicSong>> songsBySort(
@@ -103,6 +111,7 @@ class _FakeArtist extends ArtistDetailService {
     if (sort == ArtistSort.hot) {
       return const <MusicSong>[];
     }
+    if (latestResult != null) return latestResult!;
     return latestSongs;
   }
 
@@ -264,6 +273,40 @@ void main() {
       expect(find.text('热门歌曲'), findsOneWidget);
       expect(find.text('曲目1'), findsOneWidget);
       expect(find.text('最新一首'), findsNothing);
+    });
+
+    testWidgets('刷新资料失败保留在途排序，退场时等恢复可见再更新', (tester) async {
+      final gate = Completer<List<MusicSong>>();
+      final service = _FakeArtist(
+        detail: _neteaseDetail(),
+        latestResult: gate.future,
+        refreshFails: true,
+      );
+      final page = _host(service: service, state: AppState(), played: [], opened: []);
+      Future<void> show(bool enabled) async {
+        await tester.pumpWidget(TickerMode(enabled: enabled, child: page));
+        await settle(tester);
+      }
+
+      await show(true);
+      await tester.tap(find.byKey(const ValueKey('artist-song-sort-latest')));
+      await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('artist-more')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('刷新资料'));
+      await drain(tester);
+      expect(service.loads, 2);
+      expect(find.text('曲目1'), findsOneWidget);
+      await show(false);
+      gate.complete([_song(91)]);
+      await settle(tester);
+      expect(find.text('曲目91'), findsNothing);
+      await show(true);
+      expect(find.text('最新歌曲'), findsOneWidget);
+      expect(find.text('曲目91'), findsOneWidget);
+      expect(service.sortRequests, [(ArtistSort.latest, 0)]);
+      await drain(tester);
     });
 
     testWidgets('服务端没给时间排序时按专辑日期兜底，页面不会空白', (tester) async {
@@ -843,6 +886,50 @@ void main() {
   // ---------------------------------------------------------------------------
   // I. 「最新发布」消闪（Issue #4）
   // ---------------------------------------------------------------------------
+
+  for (final resume in [true, false]) {
+    testWidgets('退场时专辑页返回，${resume ? "取消返回后继续一次" : "退出后不再更新"}', (tester) async {
+      final gate = Completer<List<ArtistAlbum>>();
+      final service = _PagedArtist(
+        detail: _neteaseDetail(
+          songCount: 6,
+          albums: const [
+            ArtistAlbum(id: 1, name: '初始最新', date: '2024.01.01'),
+            ArtistAlbum(id: 2, name: '旧专辑', date: '2023.01.01'),
+          ],
+        ),
+        firstPage: const [],
+        lastPage: gate.future,
+      );
+      final page = _host(service: service, state: AppState(), played: [], opened: []);
+      Future<void> show(bool enabled) async {
+        await tester.pumpWidget(TickerMode(enabled: enabled, child: page));
+        await settle(tester);
+      }
+
+      await show(true);
+      expect(service.moreCalls, 1);
+      await show(false);
+      gate.complete(const [
+        ArtistAlbum(id: 3, name: '新发布', date: '2026.01.01'),
+      ]);
+      await settle(tester);
+      expect(find.text('新发布'), findsNothing);
+      expect(find.text('初始最新'), findsOneWidget);
+      if (resume) {
+        await show(true);
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.descendant(
+          of: find.byKey(const ValueKey('artist-latest-release')),
+          matching: find.text('新发布'),
+        ), findsOneWidget);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settle(tester);
+      expect(service.moreCalls, 1);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('分页途中「最新发布」不跟着换，全部拉完才切一次', (tester) async {
     final firstBatch = <ArtistAlbum>[
