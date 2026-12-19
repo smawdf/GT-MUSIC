@@ -190,7 +190,7 @@ class AppRelease {
   final bool draft;
   final List<AppAsset> assets;
 
-  /// 蓝奏云公开分享页。分享页不是 APK 直链，供 UI 首选打开浏览器。
+/// 蓝奏云分享页。分享页不是 APK 直链，供 UI 首选打开浏览器。
   final String? lanzouUrl;
 
   String get titleOrTag => title.trim().isEmpty ? tag : title.trim();
