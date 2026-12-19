@@ -148,6 +148,12 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
     if (!ok) showToast('没能打开浏览器，可手动访问 GitHub Releases');
   }
 
+  Future<void> _openLanzou(AppRelease release) async {
+    final ok = await widget.service.openUrl(release.preferredLanzouUrl);
+    if (!mounted) return;
+    if (!ok) showToast('蓝奏云暂时无法打开，请使用 GitHub 备用下载');
+  }
+
   /// 主按钮：没有安装包先下载，已有安装包就拉起安装器。
   Future<void> _downloadAndInstall() async {
     if (_preparingDownload || _downloading || _cancelling) return;
@@ -338,7 +344,7 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
         const SizedBox(height: 12),
         Center(
           child: Text(
-            '正在连接 GitHub…',
+            '正在检查更新…',
             style: MeiloType.footnote(tracking)
                 .copyWith(color: MeiloSkin.sub(dark)),
           ),
@@ -449,6 +455,14 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
           ),
         ] else ...<Widget>[
           _SheetButton(
+            label: '蓝奏云下载',
+            icon: AppIcons.download,
+            accent: accent,
+            dark: dark,
+            onTap: () => _openLanzou(latest),
+          ),
+          const SizedBox(height: 8),
+          _SheetButton(
             label: _file != null ? '立即安装' : '下载并安装',
             icon: _file != null ? AppIcons.downloadDone : AppIcons.downloading,
             accent: accent,
@@ -463,6 +477,13 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
             dark: dark,
             filled: false,
             onTap: () => _openUrl(apk?.downloadUrl ?? latest.htmlUrl),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '默认使用蓝奏云。蓝奏云无法访问时，可使用 GitHub 备用下载。',
+            textAlign: TextAlign.center,
+            style: MeiloType.caption1(tracking)
+                .copyWith(color: MeiloSkin.faint(dark)),
           ),
           if (widget.autoPrompt && widget.onSkipVersion != null) ...<Widget>[
             const SizedBox(height: 8),

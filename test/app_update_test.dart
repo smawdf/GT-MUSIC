@@ -197,6 +197,17 @@ void main() {
       expect(r.publishedLabel, matches(RegExp(r'^\d{4}-\d{2}-\d{2}$')));
     });
 
+    test('发布说明带蓝奏云地址时优先使用该版本地址', () {
+      final r = AppRelease.tryParse(
+        release(
+          tag: 'v1.1.0-4100',
+          publishedAt: '2026-03-01T00:00:00Z',
+          body: '蓝奏云下载：https://example.lanzoue.com/abc123',
+        ),
+      )!;
+      expect(r.preferredLanzouUrl, 'https://example.lanzoue.com/abc123');
+    });
+
     test('一次接口响应里同时拿到「最新正式版」与完整时间线', () async {
       final payload = jsonEncode(<Object?>[
         release(

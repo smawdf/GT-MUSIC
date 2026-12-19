@@ -26,6 +26,12 @@ const String kAppUpdateRepoUrl = 'https://github.com/smawdf/GT-MUSIC';
 const String kAppUpdateReleasesPageUrl =
     'https://github.com/smawdf/GT-MUSIC/releases';
 
+/// 蓝奏云首选下载页。后续 release 可以在更新说明中写入
+/// `蓝奏云下载：https://...`，应用会优先使用该版本的地址。
+/// 常量用于旧版 release 没有携带镜像信息时的兼容入口。
+const String kAppUpdateLanzouShareUrl =
+    'https://wwbfc.lanzoue.com/isVeY4k9dxwh';
+
 /// 一次拉 15 条：既够「最新正式版」用，也够更新日志翻一阵子。
 const String kAppUpdateReleasesApi =
     'https://api.github.com/repos/smawdf/GT-MUSIC/releases?per_page=15';
@@ -160,6 +166,7 @@ class AppRelease {
     required this.prerelease,
     required this.draft,
     required this.assets,
+    this.lanzouUrl,
   });
 
   final String tag;
@@ -183,10 +190,17 @@ class AppRelease {
   final bool draft;
   final List<AppAsset> assets;
 
+  /// 蓝奏云公开分享页。分享页不是 APK 直链，供 UI 首选打开浏览器。
+  final String? lanzouUrl;
+
   String get titleOrTag => title.trim().isEmpty ? tag : title.trim();
 
   /// 自动挑中的 APK 附件（优先 arm64）。
   AppAsset? get apk => AppAsset.pickBestApk(assets);
+
+  String get preferredLanzouUrl => lanzouUrl?.trim().isNotEmpty == true
+      ? lanzouUrl!.trim()
+      : kAppUpdateLanzouShareUrl;
 
   /// `2026-01-02`。统一用本地时区显示 —— 用户看到的日期该和他手机一致。
   String get publishedLabel {
@@ -269,7 +283,16 @@ class AppRelease {
       prerelease: json['prerelease'] == true,
       draft: json['draft'] == true,
       assets: List<AppAsset>.unmodifiable(assets),
+      lanzouUrl: _extractLanzouUrl('${json['body'] ?? ''}'),
     );
+  }
+
+  static String? _extractLanzouUrl(String body) {
+    final match = RegExp(
+      r'(?:蓝奏云|lanzou)[^\r\n]{0,30}(https?://[^\s)]+)',
+      caseSensitive: false,
+    ).firstMatch(body);
+    return match?.group(1)?.replaceFirst(RegExp(r'[，。；;,]+$'), '');
   }
 
   /// 解析整个 releases 数组：丢掉 draft，按发布时间**从新到旧**。
@@ -337,6 +360,7 @@ class AppRelease {
         prerelease: false,
         draft: false,
         assets: const <AppAsset>[],
+        lanzouUrl: _extractLanzouUrl(notes),
       ));
     }
     out.sort((a, b) => b.version.compareTo(a.version));
@@ -776,6 +800,7 @@ class AppUpdateService {
           prerelease: latest.prerelease,
           draft: latest.draft,
           assets: assets,
+          lanzouUrl: latest.lanzouUrl,
         );
       }
     } catch (_) {
@@ -800,6 +825,7 @@ class AppUpdateService {
         prerelease: latest.prerelease,
         draft: latest.draft,
         assets: <AppAsset>[fallback],
+        lanzouUrl: latest.lanzouUrl,
       );
     }
     _cachedReleases = releases;
