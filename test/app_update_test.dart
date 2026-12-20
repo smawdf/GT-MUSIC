@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/app_info.dart';
 import 'package:gt_listen/app_update.dart';
@@ -12,6 +13,7 @@ import 'package:gt_listen/app_update.dart';
 /// 落盘目录用临时目录。这样「版本比较 / arm64 挑选 / 流式进度 / 取消 / 代理回退」
 /// 都能在毫秒级跑完，也不依赖 GitHub 是否可达。
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   // ── 版本解析与比较 ──────────────────────────────────────────────────────
 
   group('AppReleaseVersion', () {
@@ -206,6 +208,13 @@ void main() {
         ),
       )!;
       expect(r.preferredLanzouUrl, 'https://example.lanzoue.com/abc123');
+    });
+
+    test('没有配置蓝奏云地址的版本不会误用当前安装包链接', () {
+      final r = AppRelease.tryParse(
+        release(tag: 'v1.1.0-4200', publishedAt: '2026-06-01T00:00:00Z'),
+      )!;
+      expect(r.preferredLanzouUrl, isNull);
     });
 
     test('一次接口响应里同时拿到「最新正式版」与完整时间线', () async {
@@ -447,6 +456,33 @@ void main() {
           ),
         ),
       );
+    });
+
+    test('下载接口返回 HTML 校验页时判失败，不保存成 APK', () async {
+      final service = serviceWith(
+        opener: (_) async => AppDownloadStream(
+          statusCode: 200,
+          totalBytes: 0,
+          bytes: Stream<List<int>>.value(
+            '<!DOCTYPE html><script>var arg1=challenge;</script>'.codeUnits,
+          ),
+        ),
+      );
+      await expectLater(
+        service.downloadAsset(apk(), allowProxyFallback: false),
+        throwsA(
+          isA<AppUpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('网页'),
+          ),
+        ),
+      );
+      final files = await dir
+          .list()
+          .where((e) => e.path.endsWith('.apk') || e.path.endsWith('.part'))
+          .toList();
+      expect(files, isEmpty);
     });
 
     test('清理上一轮留下的旧 .part，别让它堆满 cache', () async {
@@ -704,4 +740,184 @@ void main() {
       client.close();
     });
   });
+
+  group('Lanzou preferred update with GitHub fallback', () {
+    AppRelease release({String? cloud = 'https://wwbfc.lanzoue.com/test'}) =>
+        AppRelease.tryParse(<String, Object?>{
+          'tag_name': 'v1.0.1+4100',
+          'name': 'GT Music 1.0.1',
+          'body': cloud == null ? '' : '蓝奏云下载：$cloud',
+          'published_at': '2026-12-20T00:00:00Z',
+          'html_url': 'https://github.com/smawdf/GT-MUSIC/releases/tag/v1.0.1-4100',
+          'assets': <Map<String, Object?>>[
+            <String, Object?>{
+              'name': 'GT-Music-arm64-v8a.apk',
+              'browser_download_url':
+                  'https://github.com/smawdf/GT-MUSIC/releases/download/v1.0.1-4100/GT-Music-arm64-v8a.apk',
+              'size': 10,
+              'content_type': 'application/vnd.android.package-archive',
+            },
+          ],
+        })!;
+
+    test('resolves internal password and hands only final CDN URL to downloader',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('gt_lanzou_');
+      addTearDown(() => dir.delete(recursive: true));
+      var resolutions = 0;
+      String? resolvedUrl;
+      String? resolvedCode;
+      final service = AppUpdateService(
+        lanzouResolver: (url, code, token) async {
+          resolutions++;
+          resolvedUrl = url;
+          resolvedCode = code;
+          return const AppLanzouSession(
+            url: 'https://h1066.lanosso.com/signed.apk?fn=GTMusic.apk',
+            cookie: 'session=opaque-token',
+          );
+        },
+        updatesDir: () async => dir.path,
+        downloadOpener: (url) async {
+          // A custom test opener deliberately has no Cookie header: the session
+          // URL must reject it. The production opener sends the header through
+          // _downloadOpenerWithHeaders, covered by the real-network probe.
+          return AppDownloadStream(
+            statusCode: 400,
+            totalBytes: 9,
+            bytes: Stream<List<int>>.value(List<int>.filled(9, 1)),
+          );
+        },
+      );
+      await expectLater(
+        service.downloadLanzou(release()),
+        throwsA(isA<AppUpdateException>()),
+      );
+      expect(resolutions, 1);
+      expect(resolvedUrl, 'https://wwbfc.lanzoue.com/test');
+      expect(resolvedCode, kAppUpdateLanzouPassword);
+      expect(resolvedCode, isNotEmpty);
+    });
+    test('CDN session failure throws and GitHub APK stays independently available',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('gt_lanzou_');
+      addTearDown(() async {
+        if (await dir.exists()) await dir.delete(recursive: true);
+      });
+      final service = AppUpdateService(
+        lanzouResolver: (_, _, _) async => const AppLanzouSession(
+          url: 'https://h1066.lanosso.com/signed.apk?fn=GTMusic.apk',
+          cookie: 'cdn_sec=expired',
+        ),
+        updatesDir: () async => dir.path,
+        downloadOpener: (uri) async => AppDownloadStream(
+          statusCode: uri.host == 'h1066.lanosso.com' ? 403 : 200,
+          totalBytes: uri.host == 'h1066.lanosso.com' ? 9 : 10,
+          bytes: Stream<List<int>>.value(
+            List<int>.filled(uri.host == 'h1066.lanosso.com' ? 9 : 10, 7),
+          ),
+        ),
+      );
+      final r = release();
+      await expectLater(
+        service.downloadLanzou(r),
+        throwsA(isA<AppUpdateException>()),
+      );
+      final backup = await service.downloadAsset(
+        r.apk!,
+        allowProxyFallback: false,
+      );
+      expect(await backup.length(), 10);
+    });
+
+    test('resolver returning no session throws before any download', () async {
+      var opened = false;
+      final service = AppUpdateService(
+        lanzouResolver: (_, _, _) async => null,
+        updatesDir: () async => Directory.systemTemp.path,
+        downloadOpener: (_) async {
+          opened = true;
+          return AppDownloadStream(statusCode: 200, bytes: Stream.empty());
+        },
+      );
+      await expectLater(
+        service.downloadLanzou(release()),
+        throwsA(isA<AppUpdateException>()),
+      );
+      expect(opened, isFalse);
+    });
+
+    test('a release without its own cloud link never resolves or downloads Lanzou',
+        () async {
+      var resolved = false;
+      var opened = false;
+      final service = AppUpdateService(
+        lanzouResolver: (_, _, _) async {
+          resolved = true;
+          return null;
+        },
+        updatesDir: () async => Directory.systemTemp.path,
+        downloadOpener: (_) async {
+          opened = true;
+          return AppDownloadStream(statusCode: 500, bytes: Stream.empty());
+        },
+      );
+      final r = release(cloud: null);
+      expect(r.preferredLanzouUrl, isNull);
+      await expectLater(
+        service.downloadLanzou(r),
+        throwsA(isA<AppUpdateException>()),
+      );
+      expect(resolved || opened, isFalse);
+    });
+
+    test('cancelling during native resolution replies once and starts no download',
+        () async {
+      const channel = MethodChannel('gt_listen/test_lanzou_cancel');
+      final nativeReply = Completer<void>();
+      var resolves = 0;
+      var cancels = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'systemProxy' || call.method == 'cacheDir') {
+              return null;
+            }
+            if (call.method == 'resolveLanzou') {
+              resolves++;
+              // The Android implementation replies success(null) on cancel.
+              await nativeReply.future;
+              return null;
+            }
+            if (call.method == 'cancelLanzou') {
+              cancels++;
+              if (!nativeReply.isCompleted) nativeReply.complete();
+              return null;
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      final token = AppDownloadCancelToken();
+      var opened = false;
+      final service = AppUpdateService(
+        channel: channel,
+        updatesDir: () async => Directory.systemTemp.path,
+        downloadOpener: (_) async {
+          opened = true;
+          return AppDownloadStream(statusCode: 200, bytes: Stream.empty());
+        },
+      );
+      final downloading = service.downloadLanzou(release(), cancelToken: token);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(resolves, 1);
+      token.cancel();
+      await expectLater(downloading, throwsA(isA<AppDownloadCancelled>()));
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+      expect(cancels, 1);
+      expect(opened, isFalse);
+    });
+  });
+
 }

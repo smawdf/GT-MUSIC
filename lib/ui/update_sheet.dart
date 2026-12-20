@@ -148,12 +148,6 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
     if (!ok) showToast('没能打开浏览器，可手动访问 GitHub Releases');
   }
 
-  Future<void> _openLanzou(AppRelease release) async {
-    final ok = await widget.service.openUrl(release.preferredLanzouUrl);
-    if (!mounted) return;
-    if (!ok) showToast('蓝奏云暂时无法打开，请使用 GitHub 备用下载');
-  }
-
   /// 主按钮：没有安装包先下载，已有安装包就拉起安装器。
   Future<void> _downloadAndInstall() async {
     if (_preparingDownload || _downloading || _cancelling) return;
@@ -183,14 +177,29 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
     }
   }
 
-  void _cancelDownload() {
-    final token = _cancelToken;
-    if (token == null || _cancelling) return;
-    token.cancel();
-    setState(() => _cancelling = true);
+  Future<void> _downloadLanzouAndInstall(AppRelease release) async {
+    if (_preparingDownload || _downloading || _cancelling) return;
+    _preparingDownload = true;
+    try {
+      final existing = _file;
+      if (existing != null && await existing.exists()) {
+        if (!mounted) return;
+        await _install(existing.path);
+        return;
+      }
+      final canInstall = await widget.service.canInstallPackages();
+      if (!mounted) return;
+      if (!canInstall) {
+        setState(() => _needPermission = true);
+        return;
+      }
+      await _startLanzouDownload(release);
+    } finally {
+      _preparingDownload = false;
+    }
   }
 
-  Future<void> _startDownload(AppAsset apk) async {
+  Future<void> _startLanzouDownload(AppRelease release) async {
     if (_downloading || _cancelling) return;
     final token = AppDownloadCancelToken();
     setState(() {
@@ -204,6 +213,100 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
       );
       _cancelToken = token;
     });
+    try {
+      final file = await widget.service.downloadLanzou(
+        release,
+        cancelToken: token,
+        onProgress: (progress) {
+          if (!mounted || !identical(_cancelToken, token) || token.isCancelled) {
+            return;
+          }
+          setState(() => _progress = progress);
+        },
+      );
+      if (!mounted || !identical(_cancelToken, token)) return;
+      if (token.isCancelled) throw const AppDownloadCancelled();
+      setState(() {
+        _file = file;
+        _downloading = false;
+        _cancelling = false;
+        _cancelToken = null;
+      });
+      await _install(file.path);
+    } on AppDownloadCancelled {
+      if (!mounted || !identical(_cancelToken, token)) return;
+      setState(() {
+        _downloading = false;
+        _cancelling = false;
+        _cancelToken = null;
+        _progress = null;
+      });
+      showToast('已取消下载');
+    } catch (e) {
+      if (!mounted || !identical(_cancelToken, token)) return;
+      if (token.isCancelled) {
+        setState(() {
+          _downloading = false;
+          _cancelling = false;
+          _cancelToken = null;
+          _progress = null;
+        });
+        showToast('已取消下载');
+        return;
+      }
+      setState(() => _progress = null);
+      final apk = release.apk;
+      if (apk == null) {
+        if (!mounted || !identical(_cancelToken, token)) return;
+        setState(() {
+          _downloading = false;
+          _cancelling = false;
+          _cancelToken = null;
+        });
+        showToast('下载失败：${_shortError(e)}');
+        return;
+      }
+      showToast('蓝奏云不可用，自动改用 GitHub 下载');
+      await _startDownload(apk, cancelToken: token);
+    }
+  }
+
+  void _cancelDownload() {
+    final token = _cancelToken;
+    if (token == null || _cancelling) return;
+    token.cancel();
+    setState(() => _cancelling = true);
+  }
+
+  Future<void> _startDownload(
+    AppAsset apk, {
+    AppDownloadCancelToken? cancelToken,
+  }) async {
+    if (_cancelling) return;
+    final token = cancelToken ?? AppDownloadCancelToken();
+    if (!identical(_cancelToken, token)) {
+      if (_downloading) return;
+      setState(() {
+        _downloading = true;
+        _cancelling = false;
+        _needPermission = false;
+        _progress = const AppDownloadProgress(
+          receivedBytes: 0,
+          totalBytes: 0,
+          bytesPerSecond: 0,
+        );
+        _cancelToken = token;
+      });
+    } else {
+      setState(() {
+        _cancelling = false;
+        _progress = const AppDownloadProgress(
+          receivedBytes: 0,
+          totalBytes: 0,
+          bytesPerSecond: 0,
+        );
+      });
+    }
     try {
       final file = await widget.service.downloadAsset(
         apk,
@@ -455,19 +558,13 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
           ),
         ] else ...<Widget>[
           _SheetButton(
-            label: '蓝奏云下载',
-            icon: AppIcons.download,
-            accent: accent,
-            dark: dark,
-            onTap: () => _openLanzou(latest),
-          ),
-          const SizedBox(height: 8),
-          _SheetButton(
             label: _file != null ? '立即安装' : '下载并安装',
             icon: _file != null ? AppIcons.downloadDone : AppIcons.downloading,
             accent: accent,
             dark: dark,
-            onTap: _downloadAndInstall,
+            onTap: latest.preferredLanzouUrl == null
+                ? _downloadAndInstall
+                : () => _downloadLanzouAndInstall(latest),
           ),
           const SizedBox(height: 8),
           _SheetButton(
@@ -480,7 +577,7 @@ class _AppUpdateSheetState extends State<AppUpdateSheet> {
           ),
           const SizedBox(height: 6),
           Text(
-            '默认使用蓝奏云。蓝奏云无法访问时，可使用 GitHub 备用下载。',
+            '优先使用蓝奏云，失败时自动切换到 GitHub。',
             textAlign: TextAlign.center,
             style: MeiloType.caption1(tracking)
                 .copyWith(color: MeiloSkin.faint(dark)),

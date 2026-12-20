@@ -32,6 +32,9 @@ const String kAppUpdateReleasesPageUrl =
 const String kAppUpdateLanzouShareUrl =
     'https://wwbfc.lanzoue.com/isVeY4k9dxwh';
 
+/// 当前蓝奏云分享页的提取码。只在应用内传给蓝奏云页面，不显示在更新界面。
+const String kAppUpdateLanzouPassword = '6p1t';
+
 /// 一次拉 15 条：既够「最新正式版」用，也够更新日志翻一阵子。
 const String kAppUpdateReleasesApi =
     'https://api.github.com/repos/smawdf/GT-MUSIC/releases?per_page=15';
@@ -190,7 +193,7 @@ class AppRelease {
   final bool draft;
   final List<AppAsset> assets;
 
-/// 蓝奏云分享页。分享页不是 APK 直链，供 UI 首选打开浏览器。
+  /// 蓝奏云分享页。分享页不是 APK 直链，供 UI 首选打开浏览器。
   final String? lanzouUrl;
 
   String get titleOrTag => title.trim().isEmpty ? tag : title.trim();
@@ -198,9 +201,9 @@ class AppRelease {
   /// 自动挑中的 APK 附件（优先 arm64）。
   AppAsset? get apk => AppAsset.pickBestApk(assets);
 
-  String get preferredLanzouUrl => lanzouUrl?.trim().isNotEmpty == true
-      ? lanzouUrl!.trim()
-      : kAppUpdateLanzouShareUrl;
+  /// Only expose a cloud link that belongs to this exact release.
+  String? get preferredLanzouUrl =>
+      lanzouUrl?.trim().isNotEmpty == true ? lanzouUrl!.trim() : null;
 
   /// `2026-01-02`。统一用本地时区显示 —— 用户看到的日期该和他手机一致。
   String get publishedLabel {
@@ -349,19 +352,21 @@ class AppRelease {
           : _htmlToPlainText(contentMatch.group(1) ?? '');
       final htmlUrl =
           '$kAppUpdateRepoUrl/releases/tag/${Uri.encodeComponent(tag)}';
-      out.add(AppRelease(
-        tag: tag,
-        tagName: tag,
-        version: AppReleaseVersion.parse(tag),
-        title: title.isEmpty ? tag : title,
-        notes: notes,
-        publishedAt: DateTime.tryParse(updated.trim()),
-        htmlUrl: htmlUrl,
-        prerelease: false,
-        draft: false,
-        assets: const <AppAsset>[],
-        lanzouUrl: _extractLanzouUrl(notes),
-      ));
+      out.add(
+        AppRelease(
+          tag: tag,
+          tagName: tag,
+          version: AppReleaseVersion.parse(tag),
+          title: title.isEmpty ? tag : title,
+          notes: notes,
+          publishedAt: DateTime.tryParse(updated.trim()),
+          htmlUrl: htmlUrl,
+          prerelease: false,
+          draft: false,
+          assets: const <AppAsset>[],
+          lanzouUrl: _extractLanzouUrl(notes),
+        ),
+      );
     }
     out.sort((a, b) => b.version.compareTo(a.version));
     return List<AppRelease>.unmodifiable(out);
@@ -404,13 +409,12 @@ class AppRelease {
   /// - 其余标签直接丢掉；HTML 实体反转义。
   static String _htmlToPlainText(String html) {
     var s = _decodeHtmlEntities(html);
+    s = s.replaceAll(RegExp(r'<\s*br\s*/?\s*>', caseSensitive: false), '\n');
     s = s.replaceAll(
-      RegExp(r'<\s*br\s*/?\s*>', caseSensitive: false),
-      '\n',
-    );
-    s = s.replaceAll(
-      RegExp(r'</?\s*(?:h[1-6]|p|li|ul|ol|div|tr)\b[^>]*>',
-          caseSensitive: false),
+      RegExp(
+        r'</?\s*(?:h[1-6]|p|li|ul|ol|div|tr)\b[^>]*>',
+        caseSensitive: false,
+      ),
       '\n',
     );
     s = s.replaceAll(RegExp(r'<[^>]+>'), '');
@@ -443,8 +447,7 @@ class AppReleaseAsset {
   static List<AppAsset> parseExpandedAssetsHtml(
     String html, {
     required String tagName,
-  }) =>
-      AppAsset.parseExpandedAssetsHtml(html, tagName: tagName);
+  }) => AppAsset.parseExpandedAssetsHtml(html, tagName: tagName);
 }
 
 class AppAsset {
@@ -531,7 +534,10 @@ class AppAsset {
     for (final li in liPattern.allMatches(html)) {
       final block = li.group(1) ?? '';
       final hrefMatch = RegExp(
-        r'href\s*=\s*["'']([^"'']+)["'']',
+        r'href\s*=\s*["'
+        ']([^"'
+        ']+)["'
+        ']',
         caseSensitive: false,
       ).firstMatch(block);
       if (hrefMatch == null) continue;
@@ -547,15 +553,18 @@ class AppAsset {
       encodedName = encodedName.trim();
       if (encodedName.isEmpty) continue;
       final size = _estimateAssetSize(block);
-      out.add(AppAsset(
-        name: encodedName,
-        downloadUrl: '$kAppUpdateRepoUrl/releases/download/'
-            '${Uri.encodeComponent(tagName)}/${Uri.encodeComponent(encodedName)}',
-        sizeBytes: size,
-        contentType: encodedName.toLowerCase().endsWith('.apk')
-            ? 'application/vnd.android.package-archive'
-            : '',
-      ));
+      out.add(
+        AppAsset(
+          name: encodedName,
+          downloadUrl:
+              '$kAppUpdateRepoUrl/releases/download/'
+              '${Uri.encodeComponent(tagName)}/${Uri.encodeComponent(encodedName)}',
+          sizeBytes: size,
+          contentType: encodedName.toLowerCase().endsWith('.apk')
+              ? 'application/vnd.android.package-archive'
+              : '',
+        ),
+      );
     }
     return List<AppAsset>.unmodifiable(out);
   }
@@ -663,11 +672,20 @@ class AppDownloadStream {
     required this.bytes,
     required this.statusCode,
     this.totalBytes = 0,
+    this.contentType = '',
   });
 
   final Stream<List<int>> bytes;
   final int statusCode;
   final int totalBytes;
+  final String contentType;
+}
+
+class AppLanzouSession {
+  const AppLanzouSession({required this.url, required this.cookie});
+
+  final String url;
+  final String cookie;
 }
 
 typedef AppUpdateJsonFetcher = Future<String> Function(Uri url);
@@ -675,6 +693,11 @@ typedef AppUpdateDownloadOpener = Future<AppDownloadStream> Function(Uri url);
 typedef AppUpdateUpdatesDirProvider = Future<String> Function();
 typedef AppUpdateTextFetcher = Future<String> Function(Uri url);
 typedef AppUpdateSystemProxyProvider = Future<String?> Function();
+typedef AppUpdateLanzouResolver = Future<AppLanzouSession?> Function(
+  String url,
+  String code,
+  AppDownloadCancelToken cancelToken,
+);
 
 // ── 服务 ──────────────────────────────────────────────────────────────────
 
@@ -689,25 +712,43 @@ class AppUpdateService {
     String currentBuild = kAppBuild,
     AppUpdateSystemProxyProvider? systemProxyProvider,
     AppUpdateTextFetcher? textFetcher,
+    AppUpdateLanzouResolver? lanzouResolver,
     bool? enableWebFallback,
-  })  : _channel = channel ?? kAppUpdateChannel,
-       _jsonFetcher = jsonFetcher ??
-           ((uri) async => _httpJsonFetcher(uri,
-               await (systemProxyProvider ??
-                   (() => _channelSystemProxy(channel ?? kAppUpdateChannel)))())),
-       _downloadOpener = downloadOpener ??
-           ((uri) async => _httpDownloadOpener(uri,
-               await (systemProxyProvider ??
-                   (() => _channelSystemProxy(channel ?? kAppUpdateChannel)))())),
+  }) : _channel = channel ?? kAppUpdateChannel,
+       _jsonFetcher =
+           jsonFetcher ??
+           ((uri) async => _httpJsonFetcher(
+             uri,
+             await (systemProxyProvider ??
+                 (() => _channelSystemProxy(channel ?? kAppUpdateChannel)))(),
+           )),
+       _downloadOpener =
+           downloadOpener ??
+           ((uri) async => _httpDownloadOpener(
+             uri,
+             await (systemProxyProvider ??
+                 (() => _channelSystemProxy(channel ?? kAppUpdateChannel)))(),
+           )),
        _updatesDirProvider = updatesDir ?? _channelUpdatesDir,
-       _textFetcher = textFetcher ??
-           ((uri) async => _httpTextFetcher(uri,
-               await (systemProxyProvider ??
-                   (() => _channelSystemProxy(channel ?? kAppUpdateChannel)))())),
+       _textFetcher =
+           textFetcher ??
+           ((uri) async => _httpTextFetcher(
+             uri,
+             await (systemProxyProvider ??
+                 (() => _channelSystemProxy(channel ?? kAppUpdateChannel)))(),
+           )),
+       _lanzouResolver =
+           lanzouResolver ??
+           ((url, code, token) => _channelLanzouResolver(
+             channel ?? kAppUpdateChannel,
+             url,
+             code,
+             token,
+           )),
        // 兼容规则：生产默认（未注入 jsonFetcher）自动开备用通道；只注入了
        // jsonFetcher 的旧单测不显式开，保持原来的「只打一次 API」行为。
-       _enableWebFallback = enableWebFallback ??
-           (jsonFetcher == null || textFetcher != null),
+       _enableWebFallback =
+           enableWebFallback ?? (jsonFetcher == null || textFetcher != null),
        localVersion =
            AppReleaseVersion.tryParse('$currentVersion+$currentBuild') ??
            AppReleaseVersion.tryParse(currentVersion) ??
@@ -718,6 +759,7 @@ class AppUpdateService {
   final MethodChannel _channel;
   final AppUpdateUpdatesDirProvider _updatesDirProvider;
   final AppUpdateTextFetcher _textFetcher;
+  final AppUpdateLanzouResolver _lanzouResolver;
   final bool _enableWebFallback;
 
   static Future<String?> _channelSystemProxy(MethodChannel channel) async {
@@ -752,8 +794,7 @@ class AppUpdateService {
       final decoded = jsonDecode(body);
       if (decoded is Map) {
         // GitHub 限流时返回的是对象而不是数组，把 message 原样带出来。
-        final message =
-            '${decoded['message'] ?? '接口返回了对象而不是列表'}';
+        final message = '${decoded['message'] ?? '接口返回了对象而不是列表'}';
         throw AppUpdateException(message);
       }
       final releases = AppRelease.parseList(decoded);
@@ -783,11 +824,15 @@ class AppUpdateService {
     final latestTag = latest.tagName ?? latest.tag;
     try {
       final fragment = await _fetchTextWithProxyFallback(
-        Uri.parse('$kAppUpdateExpandedAssetsPrefix'
-            '${Uri.encodeComponent(latestTag)}'),
+        Uri.parse(
+          '$kAppUpdateExpandedAssetsPrefix'
+          '${Uri.encodeComponent(latestTag)}',
+        ),
       );
-      final assets =
-          AppAsset.parseExpandedAssetsHtml(fragment, tagName: latestTag);
+      final assets = AppAsset.parseExpandedAssetsHtml(
+        fragment,
+        tagName: latestTag,
+      );
       if (assets.isNotEmpty) {
         releases[0] = AppRelease(
           tag: latest.tag,
@@ -809,15 +854,16 @@ class AppUpdateService {
     if (releases.first.apk == null) {
       final fallback = AppAsset(
         name: 'GTMusic-1.0.0-arm64-release.apk',
-        downloadUrl: '$kAppUpdateRepoUrl/releases/download/'
+        downloadUrl:
+            '$kAppUpdateRepoUrl/releases/download/'
             '$latestTag/GTMusic-1.0.0-arm64-release.apk',
         sizeBytes: 0,
         contentType: 'application/vnd.android.package-archive',
       );
-        releases[0] = AppRelease(
-          tag: latest.tag,
-          tagName: latestTag,
-          version: latest.version,
+      releases[0] = AppRelease(
+        tag: latest.tag,
+        tagName: latestTag,
+        version: latest.version,
         title: latest.title,
         notes: latest.notes,
         publishedAt: latest.publishedAt,
@@ -931,6 +977,60 @@ class AppUpdateService {
     }
   }
 
+  /// 通过隐藏 WebView 提交内置提取码，取得已通过蓝奏云校验的下载会话。
+  Future<AppLanzouSession?> resolveLanzouDownload(
+    String url, {
+    AppDownloadCancelToken? cancelToken,
+  }) async {
+    if (url.isEmpty || (cancelToken?.isCancelled ?? false)) return null;
+    try {
+      return await _lanzouResolver(
+        url,
+        kAppUpdateLanzouPassword,
+        cancelToken ?? AppDownloadCancelToken(),
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  Future<File> downloadLanzou(
+    AppRelease release, {
+    AppDownloadProgressCallback? onProgress,
+    AppDownloadCancelToken? cancelToken,
+  }) async {
+    final apk = release.apk;
+    if (apk == null) throw const AppUpdateException('这个版本没有可用的 APK 附件');
+    final lanzouUrl = release.preferredLanzouUrl;
+    if (lanzouUrl == null) {
+      throw const AppUpdateException('这个版本没有配置蓝奏云下载地址');
+    }
+    final session = await resolveLanzouDownload(
+      lanzouUrl,
+      cancelToken: cancelToken,
+    );
+    if (cancelToken?.isCancelled ?? false) throw const AppDownloadCancelled();
+    if (session == null || session.url.isEmpty) {
+      throw const AppUpdateException('蓝奏云未能解析下载地址');
+    }
+    return downloadAsset(
+      AppAsset(
+        name: apk.name,
+        downloadUrl: session.url,
+        sizeBytes: apk.sizeBytes,
+        contentType: apk.contentType,
+      ),
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+      allowProxyFallback: false,
+      requestHeaders: session.cookie.isEmpty
+          ? null
+          : <String, String>{'Cookie': session.cookie},
+    );
+  }
+
   // ── 下载 ────────────────────────────────────────────────────────────────
 
   /// 把 [asset] 流式下载到 `<updatesDir>/<fileName>`。
@@ -948,6 +1048,7 @@ class AppUpdateService {
     AppDownloadProgressCallback? onProgress,
     AppDownloadCancelToken? cancelToken,
     bool allowProxyFallback = true,
+    Map<String, String>? requestHeaders,
   }) async {
     final dir = Directory(await updatesDirPath());
     await dir.create(recursive: true);
@@ -965,6 +1066,7 @@ class AppUpdateService {
         expectedBytes: asset.sizeBytes,
         onProgress: onProgress,
         cancelToken: cancelToken,
+        requestHeaders: requestHeaders,
       );
       return await _commit(part, target);
     } on AppDownloadCancelled {
@@ -987,6 +1089,7 @@ class AppUpdateService {
         expectedBytes: asset.sizeBytes,
         onProgress: onProgress,
         cancelToken: cancelToken,
+        requestHeaders: requestHeaders,
       );
       return await _commit(part, target);
     } on AppDownloadCancelled {
@@ -1039,9 +1142,12 @@ class AppUpdateService {
     required int expectedBytes,
     AppDownloadProgressCallback? onProgress,
     AppDownloadCancelToken? cancelToken,
+    Map<String, String>? requestHeaders,
   }) async {
     if (cancelToken?.isCancelled ?? false) throw const AppDownloadCancelled();
-    final stream = await _downloadOpener(url);
+    final stream = requestHeaders == null
+        ? await _downloadOpener(url)
+        : await _downloadOpenerWithHeaders(url, requestHeaders);
     if (stream.statusCode < 200 || stream.statusCode >= 300) {
       throw AppUpdateException('下载地址返回 ${stream.statusCode}');
     }
@@ -1050,6 +1156,8 @@ class AppUpdateService {
     final sink = part.openWrite();
     var received = 0;
     var windowBytes = 0;
+    var sawContentType = false;
+    var headerProbe = <int>[];
     final clock = Stopwatch()..start();
     var windowStartMs = 0;
     var lastReportMs = -1000;
@@ -1058,6 +1166,21 @@ class AppUpdateService {
       await for (final chunk in stream.bytes) {
         if (cancelToken?.isCancelled ?? false) {
           throw const AppDownloadCancelled();
+        }
+        if (!sawContentType) {
+          headerProbe.addAll(chunk.take(512 - headerProbe.length));
+          if (headerProbe.length >= 16) {
+            sawContentType = true;
+            final head = latin1
+                .decode(headerProbe, allowInvalid: true)
+                .trimLeft()
+                .toLowerCase();
+            if (head.startsWith('<!doctype html') ||
+                head.startsWith('<html') ||
+                head.startsWith('<script')) {
+              throw const AppUpdateException('下载地址返回了网页而不是 APK');
+            }
+          }
         }
         sink.add(chunk);
         received += chunk.length;
@@ -1091,6 +1214,17 @@ class AppUpdateService {
       } catch (_) {}
     }
     if (cancelToken?.isCancelled ?? false) throw const AppDownloadCancelled();
+    if (!sawContentType && headerProbe.isNotEmpty) {
+      final head = latin1
+          .decode(headerProbe, allowInvalid: true)
+          .trimLeft()
+          .toLowerCase();
+      if (head.startsWith('<!doctype html') ||
+          head.startsWith('<html') ||
+          head.startsWith('<script')) {
+        throw const AppUpdateException('下载地址返回了网页而不是 APK');
+      }
+    }
     if (total > 0 && received < total) {
       throw AppUpdateException(
         '下载不完整（${formatAppUpdateBytes(received)} / '
@@ -1134,8 +1268,7 @@ class AppUpdateService {
     client.findProxy = (_) => 'PROXY $trimmed; DIRECT';
   }
 
-  static Future<String> _httpJsonFetcher(Uri url,
-      [String? proxySpec]) async {
+  static Future<String> _httpJsonFetcher(Uri url, [String? proxySpec]) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     try {
@@ -1158,12 +1291,16 @@ class AppUpdateService {
       }
       return body;
     } finally {
-      try { client.close(force: true); } catch (_) {}
+      try {
+        client.close(force: true);
+      } catch (_) {}
     }
   }
 
-  static Future<AppDownloadStream> _httpDownloadOpener(Uri url,
-      [String? proxySpec]) async {
+  static Future<AppDownloadStream> _httpDownloadOpener(
+    Uri url, [
+    String? proxySpec,
+  ]) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     configureHttpClientProxy(client, proxySpec);
@@ -1192,6 +1329,75 @@ class AppUpdateService {
     );
   }
 
+  Future<AppDownloadStream> _downloadOpenerWithHeaders(
+    Uri url,
+    Map<String, String> requestHeaders,
+  ) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final proxy = await _channelSystemProxy(_channel);
+      configureHttpClientProxy(client, proxy);
+      final request = await client.getUrl(url);
+      request.headers.set(HttpHeaders.userAgentHeader, 'GT-Music/$kAppVersion');
+      requestHeaders.forEach(request.headers.set);
+      final response = await request.close();
+      Stream<List<int>> bytes() async* {
+        try {
+          await for (final chunk in response) {
+            yield chunk;
+          }
+        } finally {
+          client.close(force: true);
+        }
+      }
+
+      return AppDownloadStream(
+        bytes: bytes(),
+        statusCode: response.statusCode,
+        totalBytes: response.contentLength,
+        contentType:
+            response.headers.value(HttpHeaders.contentTypeHeader) ?? '',
+      );
+    } catch (_) {
+      client.close(force: true);
+      rethrow;
+    }
+  }
+
+  static Future<AppLanzouSession?> _channelLanzouResolver(
+    MethodChannel channel,
+    String url,
+    String code,
+    AppDownloadCancelToken cancelToken,
+  ) async {
+    final pending = channel.invokeMethod<Object?>(
+      'resolveLanzou',
+      <String, Object>{'url': url, 'code': code},
+    );
+    var cancelled = false;
+    Timer? timer;
+    timer = Timer.periodic(const Duration(milliseconds: 50), (_) {
+      if (!cancelToken.isCancelled || cancelled) return;
+      cancelled = true;
+      timer?.cancel();
+      unawaited(channel.invokeMethod<void>('cancelLanzou'));
+    });
+    try {
+      final result = await pending;
+      if (cancelToken.isCancelled) return null;
+      if (result is Map && result['url'] is String) {
+        return AppLanzouSession(
+          url: result['url'] as String,
+          cookie: '${result['cookie'] ?? ''}',
+        );
+      }
+      return null;
+    } finally {
+      timer.cancel();
+    }
+  }
+
   static bool _looksLikeProxyUrl(String url) =>
       url.startsWith(kAppUpdateProxyPrefix);
 
@@ -1213,8 +1419,7 @@ class AppUpdateService {
   }
 
   /// Atom / expanded_assets 文本请求（系统代理 + UA）。
-  static Future<String> _httpTextFetcher(Uri url,
-      [String? proxySpec]) async {
+  static Future<String> _httpTextFetcher(Uri url, [String? proxySpec]) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     try {
@@ -1228,7 +1433,9 @@ class AppUpdateService {
       }
       return body;
     } finally {
-      try { client.close(force: true); } catch (_) {}
+      try {
+        client.close(force: true);
+      } catch (_) {}
     }
   }
 

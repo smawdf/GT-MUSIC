@@ -50,6 +50,7 @@ private data class ShareItem(val name: String, val bytes: ByteArray, val mime: S
 // 它把同一个 FlutterEngine 共享给 AudioService，通知点击、媒体键、耳机线控
 // 才能回到正在跑的播放器，而不是另起一个空引擎。
 class MainActivity : AudioServiceActivity() {
+    private var mirror: LanzouDownload? = null
     private val liquidSfx = LiquidSoundEngine()
 
     // 120Hz 高刷屏：已选定的物理刷新率与 Flutter SurfaceView 回调注册状态。
@@ -839,6 +840,17 @@ class MainActivity : AudioServiceActivity() {
                     // Dart 侧的下载落地目录：cacheDir/updates（FileProvider 的
                     // <cache-path> 已经覆盖它的全部内容）。
                     "cacheDir" -> result.success(updatesDir().absolutePath)
+                    "resolveLanzou" -> {
+                        mirror?.cancel()
+                        val task = LanzouDownload(this, result)
+                        mirror = task
+                        task.start(call.argument<String>("url").orEmpty(),
+                            call.argument<String>("code").orEmpty())
+                    }
+                    "cancelLanzou" -> {
+                        mirror?.cancel()
+                        result.success(null)
+                    }
                     // Android 8.0 起「安装未知应用」是按应用授权的开关。
                     "canInstallPackages" -> result.success(canInstallPackages())
                     "openInstallPermissionSettings" ->
@@ -1756,6 +1768,7 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onDestroy() {
+        mirror?.cancel()
         // 音量广播是注册在 Activity 上的：不在这里注销，Activity 销毁后
         // system_server 还拿着这个 receiver（以及它背后的 Dart 侧回调）。
         volumeSink = null
