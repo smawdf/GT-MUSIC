@@ -291,20 +291,13 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('Browse 态无键盘无筛选；聚焦后玻璃范围切换条滑块从 centerLeft 滑向 centerRight', (tester) async {
+  testWidgets('首屏无浏览分类，直接展示玻璃范围切换条且滑块从 centerLeft 滑向 centerRight', (tester) async {
     await pumpView(
       tester,
       rowSearcher: (kind, kw, sources) async => const <MusicSearchRow>[],
     );
-    // 前置守卫：iOS 26 Browse 落地态只有大标题 + 浏览分类 + 底部搜索 Dock，
-    // 没有范围切换条 / 类型药丸 / 历史 / 热词，也没有 IosSegmented。
     expect(find.byKey(const ValueKey('search-large-title')), findsOneWidget);
-    expect(find.text('浏览分类'), findsOneWidget);
-    expect(find.byKey(const ValueKey('music-search-scope')), findsNothing);
-    expect(find.text('历史搜索'), findsNothing);
-
-    await focus(tester);
-    // Focused 态才亮出单玻璃范围切换条（不再有 IosSegmented）。
+    expect(find.text('浏览分类'), findsNothing);
     expect(find.byType(IosSegmented), findsNothing);
     expect(find.text('历史搜索'), findsNothing); // 无历史时热词面不含历史标题
 

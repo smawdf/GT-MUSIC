@@ -291,7 +291,7 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('全网空态：展示浏览分类与 12 张曲风磁贴，点击摇滚直接发起搜索', (
+  testWidgets('全网空态：不显示浏览分类，直达热门搜索，点热词直接发起搜索', (
     tester,
   ) async {
     final asked = <String>[];
@@ -303,36 +303,26 @@ void main() {
       },
     );
 
-    expect(find.text('浏览分类'), findsOneWidget);
-    expect(find.byType(SliverCategoryGrid), findsOneWidget);
-    for (final label in <String>['华语', '流行', '摇滚', '电子', '说唱']) {
-      expect(find.text(label, skipOffstage: false), findsOneWidget, reason: label);
-    }
+    expect(find.text('浏览分类'), findsNothing);
+    expect(find.byType(SliverCategoryGrid), findsNothing);
+    expect(find.text('热门搜索'), findsOneWidget);
 
-    // 磁贴墙在热搜/历史下方，先滚到可见区。
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, -900));
-    await tester.pump();
-
-    await tester.tap(find.text('摇滚'));
+    await tester.tap(find.text('周杰伦'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump();
 
     final field = tester.widget<EditableText>(find.byType(EditableText));
-    expect(field.controller.text, '摇滚');
-    expect(asked, contains('摇滚'));
+    expect(field.controller.text, '周杰伦');
+    expect(asked, contains('周杰伦'));
   });
 
-  testWidgets('Browse 态无筛选控件；聚焦后玻璃范围切换条默认全网，类型药丸取代 IosSegmented', (
+  testWidgets('首屏即展示大标题、玻璃范围切换条（默认全网）与类型药丸（取代 IosSegmented）', (
     tester,
   ) async {
     await pumpView(tester);
 
-    // iOS 26 Browse 落地态：顶部只有大标题 + 浏览分类，没有范围切换条。
-    expect(find.byKey(const ValueKey('music-search-scope')), findsNothing);
     expect(find.byKey(const ValueKey('search-large-title')), findsOneWidget);
-
-    await focus(tester);
     expect(find.byKey(const ValueKey('music-search-scope')), findsOneWidget);
     expect(find.byKey(const ValueKey('search-scope-online')), findsOneWidget);
     expect(find.byKey(const ValueKey('search-scope-library')), findsOneWidget);

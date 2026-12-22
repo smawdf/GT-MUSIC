@@ -172,7 +172,7 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('浏览落地态：顶栏 pin + 大标题 + 浮动搜索栏 + 分类网格', (tester) async {
+  testWidgets('空词落地态：顶栏 pin + 大标题 + 范围筛选 + 热门搜索（无浏览分类）', (tester) async {
     await pumpView(tester);
 
     expect(find.byType(SliverPersistentHeader), findsOneWidget);
@@ -183,13 +183,14 @@ void main() {
     final title = tester.widget<Text>(find.text('搜索'));
     expect(title.style?.fontSize, MeiloType.largeTitle(0).fontSize);
     expect(IosKit.rowHeight, 52);
-    // 初始那就是浏览态：分类网格直接出现，筛选控件尚未露出。
-    expect(find.text('浏览分类'), findsOneWidget);
-    expect(find.byType(SliverCategoryGrid), findsOneWidget);
-    expect(find.byKey(const ValueKey('music-search-scope')), findsNothing);
+    // 分类浏览已由发现页承接，搜索页首屏直达范围筛选与热门搜索。
+    expect(find.text('浏览分类'), findsNothing);
+    expect(find.byType(SliverCategoryGrid), findsNothing);
+    expect(find.byKey(const ValueKey('music-search-scope')), findsOneWidget);
+    expect(find.text('热门搜索'), findsOneWidget);
   });
 
-  testWidgets('聚焦后：全网/音乐库范围 + 五个类型药丸 + 来源药丸（含 B站）', (
+  testWidgets('首屏即展示全网/音乐库范围 + 五个类型药丸，输入后展示来源药丸（含 B站）', (
     tester,
   ) async {
     await pumpView(
@@ -198,9 +199,6 @@ void main() {
       bookSurface: (ctx, kw, pickKeyword) => const SizedBox.shrink(),
     );
 
-    // 聚焦前不露筛选控件，聚焦后玻璃范围切换器出现。
-    expect(find.byKey(const ValueKey('music-search-scope')), findsNothing);
-    await focus(tester);
     expect(find.byKey(const ValueKey('music-search-scope')), findsOneWidget);
     // 没有 IosSegmented：类型已换成单行轻量药丸。
     expect(find.byType(IosSegmented), findsNothing);
@@ -760,7 +758,7 @@ void main() {
     expect(find.text('网易榜二'), findsOneWidget);
   });
 
-  testWidgets('空闲热搜页点来源面板不会弹回浏览分类，取消后干净退出', (tester) async {
+  testWidgets('空闲热搜页切换来源面板停留在对应热榜，不出现浏览分类', (tester) async {
     await pumpView(
       tester,
       hotWords: HotWords(
@@ -771,7 +769,6 @@ void main() {
     );
     await settle(tester);
 
-    await focus(tester);
     expect(find.text('热门搜索'), findsOneWidget);
     expect(find.text('浏览分类'), findsNothing);
 
@@ -788,10 +785,14 @@ void main() {
     expect(find.text('QQ音乐热搜'), findsOneWidget);
     expect(find.text('QQ热榜词'), findsOneWidget);
 
+    // 未聚焦空闲态显示关闭键；聚焦后切换为取消键，点取消仍停留在热搜页。
+    await focus(tester);
     await tester.tap(find.byKey(const ValueKey('search-cancel-btn')));
     await tester.pumpAndSettle();
-    expect(find.text('浏览分类'), findsOneWidget);
-    expect(find.byType(SliverCategoryGrid), findsOneWidget);
+    expect(find.text('浏览分类'), findsNothing);
+    expect(find.byType(SliverCategoryGrid), findsNothing);
+    expect(find.text('QQ音乐热搜'), findsOneWidget);
+    expect(find.byKey(const ValueKey('search-close-btn')), findsOneWidget);
   });
 
   testWidgets('「全部」的综合热门不混 B 站视频热榜', (tester) async {

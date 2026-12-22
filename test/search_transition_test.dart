@@ -340,24 +340,15 @@ void main() {
         reason: 'reduced motion lands immediately at the closed dock slot');
   });
 
-  testWidgets('internal filter: browse → active reveals filter with stable keys',
+  testWidgets('internal filter: lands directly with stable keys and stays visible when typing',
       (tester) async {
     await pumpShell(tester);
     await tester.tap(find.byKey(const Key('dock-lightweight-search')));
     await settle(tester);
 
-    // Browse state: filter section is hidden, existing keys absent.
-    expect(find.byKey(const ValueKey('search-filter-visible')), findsNothing);
-    expect(find.byKey(const ValueKey('search-filter-hidden')), findsOneWidget);
-
-    // Focus + type a keyword to enter the active/result state.
-    await tester.tap(find.byType(CupertinoTextField));
-    await tester.enterText(find.byType(CupertinoTextField), '晴天');
-    await tester.pump();
-
-    expect(find.byKey(const ValueKey('search-filter-visible')), findsOneWidget,
-        reason: 'filter section must reveal after entering active state');
-    // All original ValueKeys remain intact through the animated transition.
+    // Lands directly on the search controls with no separate browse-category step.
+    expect(find.byKey(const ValueKey('search-filter-visible')), findsOneWidget);
+    expect(find.byKey(const ValueKey('search-filter-hidden')), findsNothing);
     expect(find.byKey(const ValueKey('music-search-scope')), findsOneWidget);
     expect(find.byKey(const ValueKey('search-scope-online')), findsOneWidget);
     expect(find.byKey(const ValueKey('search-scope-library')), findsOneWidget);
@@ -367,6 +358,12 @@ void main() {
       reason: 'type pill keys must remain unchanged',
     );
 
+    // Focus + type a keyword to enter the active/result state.
+    await tester.tap(find.byType(CupertinoTextField));
+    await tester.enterText(find.byType(CupertinoTextField), '晴天');
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('search-filter-visible')), findsOneWidget);
     await settle(tester);
     expect(find.byKey(const ValueKey('search-filter-visible')), findsOneWidget);
     expect(tester.widget<CupertinoTextField>(find.byType(CupertinoTextField))
@@ -377,9 +374,6 @@ void main() {
       (tester) async {
     await pumpShell(tester);
     await tester.tap(find.byKey(const Key('dock-lightweight-search')));
-    await settle(tester);
-
-    await tester.tap(find.byType(CupertinoTextField));
     await settle(tester);
 
     for (final kind in ['song', 'playlist']) {
@@ -395,37 +389,27 @@ void main() {
     }
   });
 
-  testWidgets('browse → input → browse crossfades without layout jump',
+  testWidgets('opening search lands directly on idle hot-search body without browse category grid',
       (tester) async {
     await pumpShell(tester);
     await tester.tap(find.byKey(const Key('dock-lightweight-search')));
     await settle(tester);
-    expect(find.byKey(const ValueKey('search-body-browse')), findsOneWidget);
+
+    expect(find.byKey(const ValueKey('search-body-browse')), findsNothing,
+        reason: 'browse category screen is removed');
+    expect(find.byKey(const ValueKey('search-body-idle')), findsOneWidget);
+    expect(find.byKey(const ValueKey('search-close-btn')), findsOneWidget);
 
     await tester.tap(find.byType(CupertinoTextField));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 60));
-
-    expect(find.byKey(const ValueKey('search-body-idle')), findsOneWidget,
-        reason: 'idle body must mount during browse→input crossfade');
-    final midHeight = tester
-        .getRect(find.ancestor(
-          of: find.byKey(const ValueKey('search-body-idle')),
-          matching: find.byType(AnimatedSwitcher),
-        ))
-        .height;
-    expect(midHeight, greaterThan(0),
-        reason: 'crossfade stack must keep finite height mid-transition');
-
     await settle(tester);
-    expect(find.byKey(const ValueKey('search-body-browse')), findsNothing,
-        reason: 'browse body must be gone after input settles');
     expect(find.byKey(const ValueKey('search-body-idle')), findsOneWidget);
+    expect(find.byKey(const ValueKey('search-cancel-btn')), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('search-cancel-btn')));
     await settle(tester);
-    expect(find.byKey(const ValueKey('search-body-browse')), findsOneWidget,
-        reason: 'cancel must restore browse body');
+    expect(find.byKey(const ValueKey('search-body-browse')), findsNothing);
+    expect(find.byKey(const ValueKey('search-body-idle')), findsOneWidget);
+    expect(find.byKey(const ValueKey('search-close-btn')), findsOneWidget);
   });
 
   testWidgets('keyboard hide tracks viewInsets immediately, no dip or lag',

@@ -36,7 +36,6 @@ import 'common.dart';
 import 'ios/app_icons.dart';
 import 'ios/context_menu.dart'
     show IosContextAction, IosContextPreviewCard, showIosContextMenu;
-import 'ios/category_grid.dart';
 import 'ios/kit.dart';
 import 'ios/nav.dart';
 import 'ios/search_field.dart';
@@ -361,11 +360,8 @@ class MusicSearchViewState extends State<MusicSearchView>
   /// 取消键只在输入框有内容或已聚焦时出现。
   bool _focused = false;
 
-  /// 来源选择模态面板正在打开；期间键盘抢焦点不代表用户离开空闲热搜页。
+  /// 来源选择模态面板正在打开；期间键盘抢焦点不代表用户退出搜索焦点。
   bool _sourcePickerOpen = false;
-
-  /// 从空闲热门搜索页打开来源面板后保持在该页，选完平台直接看新榜单。
-  bool _stayInIdleSearch = false;
 
   /// 最近一次键盘高度。只有「确实弹过键盘 → 归零」才自动收焦点，
   /// 避免没有 IME 的 widget 测试误触。
@@ -470,8 +466,8 @@ class MusicSearchViewState extends State<MusicSearchView>
     if (mounted) setState(() => _focused = _focusNode.hasFocus);
   }
 
-  /// 内联取消：有字或仍聚焦时先清空并收键盘退回浏览态；
-  /// 只有已经空闲（浏览态）时才真正关掉整个搜索页。
+  /// 内联取消：有字或仍聚焦时先清空并收键盘退回空词热搜态；
+  /// 已经空闲时直接关掉整个搜索页。
   void _onCancel() {
     if (_searchActive) {
       _controller.clear();
@@ -479,13 +475,11 @@ class MusicSearchViewState extends State<MusicSearchView>
       if (mounted) {
         setState(() {
           _focused = false;
-          _stayInIdleSearch = false;
         });
       }
       return;
     }
     _dismissIme();
-    _stayInIdleSearch = false;
     widget.onClose();
   }
 
@@ -561,28 +555,14 @@ class MusicSearchViewState extends State<MusicSearchView>
   void _mirrorProgress() => _progress.value = _collapse.value;
 
   // ---------------------------------------------------------------------------
-  // iOS 26 三态：浏览落地 / 聚焦待搜 / 输入联想与结果。
+  // 搜索两态：空闲热搜（大标题 + 范围/类型筛选 + 历史/热门） / 输入联想与结果。
+  // 分类浏览已由发现页承接，搜索页直达搜索本身，不再前置「浏览分类」落地页。
   // ---------------------------------------------------------------------------
 
-  /// 浏览落地态：没聚焦、没来源面板、没锁定空闲搜索、没关键词、音乐面、全网作用域。
-  /// 只有这一态允许把分类网格摆在最上面，且顶部不出现任何筛选控件。
-  bool get _isBrowseState =>
-      !_focused &&
-      !_sourcePickerOpen &&
-      !_stayInIdleSearch &&
-      _keyword.isEmpty &&
-      _surface == _Surface.music &&
-      _scope == _SearchScope.online;
+  /// 搜索动作是否已经发起（有词或已聚焦）：取消键在这一态下清空并收键盘。
+  bool get _searchActive => _controller.text.isNotEmpty || _focused;
 
-  /// 搜索动作是否已经发起（有词、已聚焦、来源面板打开或锁定空闲搜索）：
-  /// 取消键在这一态下退回浏览态。
-  bool get _searchActive =>
-      _controller.text.isNotEmpty ||
-      _focused ||
-      _sourcePickerOpen ||
-      _stayInIdleSearch;
-
-  /// 统一的小节标题：全页每一处「浏览分类 / 历史搜索 / 热门搜索 /
+  /// 统一的小节标题：全页每一处「历史搜索 / 热门搜索 /
   /// 最佳结果 / 歌曲（N）/ B站（N）/ 音乐库分组」都走这里，字体零分叉。
   Widget _sectionHeading(
     String title,
@@ -697,8 +677,6 @@ class MusicSearchViewState extends State<MusicSearchView>
     }
     setState(() {
       _keyword = kw;
-      // 用户自己输入了词（包括清词）就不该再靠空闲搜索锁停留在热搜页。
-      if (kw.isNotEmpty) _stayInIdleSearch = false;
       _rows = const <MusicSearchRow>[];
       _nextOffsets = const {};
       _loadingMore = false;
@@ -953,7 +931,6 @@ class MusicSearchViewState extends State<MusicSearchView>
     }
     _controller.text = query;
     _controller.selection = TextSelection.collapsed(offset: query.length);
-    if (query.isNotEmpty && mounted) setState(() => _stayInIdleSearch = false);
     _dismissIme();
   }
 
@@ -1228,7 +1205,6 @@ class MusicSearchViewState extends State<MusicSearchView>
                     final kw = value.trim();
                     setState(() {
                       _keyword = kw;
-                      if (kw.isNotEmpty) _stayInIdleSearch = false;
                     });
                     if (kw.isEmpty) return;
                     if (_surface == _Surface.book) {
@@ -1260,14 +1236,9 @@ class MusicSearchViewState extends State<MusicSearchView>
   }
 
   Widget _header(bool dark, double tracking) {
-    // 大标题始终留在树上（p==0 时 Opacity 1），滚动到中段淡出并被 IgnorePointer
-    // 摘掉手势。浏览态展示完整 34sp 标题；聚焦/有词时原地淡出（0 额外布局高度），
-    // 筛选控件作为非定位子Sized首帧就按完整高度布局，100% 可点。
-    final title = AnimatedOpacity(
-      opacity: _isBrowseState ? 1.0 : 0.0,
-      duration: Motion.of(context, Motion.base),
-      curve: Curves.easeOutCubic,
-      child: ValueListenableBuilder<double>(
+    // 大标题始终留在滚动流顶部，滚动到中段平滑淡出并摘掉手势；
+    // 范围切换器与类型药丸直接紧跟其下，打开搜索即立即可用。
+    final title = ValueListenableBuilder<double>(
       valueListenable: _progress,
       builder: (context, p, child) => Opacity(
         key: const ValueKey<String>('search-large-title'),
@@ -1275,7 +1246,6 @@ class MusicSearchViewState extends State<MusicSearchView>
         child: IgnorePointer(ignoring: p > 0.45, child: child),
       ),
       child: const IosLargeTitle('搜索'),
-      ),
     );
     final filter = Column(
       key: const ValueKey('search-filter-visible'),
@@ -1339,35 +1309,8 @@ class MusicSearchViewState extends State<MusicSearchView>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Stack(
-          children: <Widget>[
-            if (_isBrowseState)
-              title
-            else
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: IgnorePointer(child: title),
-              ),
-            if (_isBrowseState)
-              const SizedBox.shrink(key: ValueKey('search-filter-hidden'))
-            else
-              TweenAnimationBuilder<double>(
-                    tween: Tween<double>(begin: 0.0, end: 1.0),
-                    duration: Motion.of(context, Motion.base),
-                    curve: Curves.easeOutCubic,
-                    builder: (context, t, child) => Opacity(
-                      opacity: t,
-                      child: Transform.translate(
-                        offset: Offset(0, 6 * (1 - t)),
-                        child: child,
-                      ),
-                    ),
-                    child: filter,
-                  ),
-          ],
-        ),
+        title,
+        filter,
       ],
     );
   }
@@ -1549,11 +1492,9 @@ class MusicSearchViewState extends State<MusicSearchView>
   /// 统一走 [showIosModalSheet] + [IosSheetPlate]（毛玻璃 / 不透明纸面两条路
   /// 自动按 highContrast / reducedMotion 切换），选项键与点击行为保持不变。
   Future<void> _showSourcePicker(bool dark, double tracking) async {
-    final wasIdleHot = _keyword.isEmpty && (_focused || _stayInIdleSearch);
     if (mounted) {
       setState(() {
         _sourcePickerOpen = true;
-        if (wasIdleHot) _stayInIdleSearch = true;
       });
     }
     HapticFeedback.selectionClick();
@@ -1846,11 +1787,6 @@ class MusicSearchViewState extends State<MusicSearchView>
       (widget.state.hasActiveTrack ? 68 : 0) +
       28;
 
-  /// AnimatedSwitcher 中当前态的 Key：用它区分进/出两态的淡入与淡出。
-  ValueKey<String> get _bodySwitchKey => ValueKey<String>(
-        _isBrowseState ? 'search-body-browse' : 'search-body-idle',
-      );
-
   /// 空态 / 报错态统一让出常驻底栏与悬浮搜索栏。
   Widget _aboveDock(Widget child) {
     return Padding(
@@ -1871,66 +1807,15 @@ class MusicSearchViewState extends State<MusicSearchView>
     if (_scope == _SearchScope.library) {
       return _librarySlivers(dark, tracking);
     }
-    // 浏览 <-> 输入空词态：两态都装进同一个 AnimatedSwitcher，标题与筛选在
-    // 头部同步换位的同时，内容也从分类网格淡出成历史/热词，不再各自跳动。
+    // 空词态直达历史搜索与热门搜索（分类浏览已在发现页提供，不再前置分类页）。
     if (_keyword.isEmpty && _scope == _SearchScope.online) {
       return <Widget>[
         SliverToBoxAdapter(
-          child: AnimatedSwitcher(
-            duration: Motion.of(context, Motion.base),
-            reverseDuration: Motion.of(context, Motion.base),
-            switchInCurve: Motion.enter,
-            switchOutCurve: Curves.easeOutCubic,
-            layoutBuilder: (
-              Widget? currentChild,
-              List<Widget> previousChildren,
-            ) =>
-                Stack(
-              alignment: Alignment.topCenter,
-              children: <Widget>[
-                ...previousChildren,
-                ?currentChild,
-              ],
-            ),
-            transitionBuilder: (child, animation) {
-              if (Motion.reduced(context)) return child;
-              if (child.key != _bodySwitchKey) {
-                return IgnorePointer(
-                  child: FadeTransition(opacity: animation, child: child),
-                );
-              }
-              return FadeTransition(
-                opacity: animation,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: const Offset(0, 0.025),
-                    end: Offset.zero,
-                  ).animate(animation),
-                  child: child,
-                ),
-              );
-            },
-            child: _isBrowseState
-                ? Column(
-                    key: const ValueKey('search-body-browse'),
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      _sectionHeading('浏览分类', dark, tracking),
-                      SliverCategoryGrid(
-                        labels: kMusicGenreTiles.keys.toList(growable: false),
-                        onTap: _pickQuery,
-                        asBox: true,
-                      ),
-                      SizedBox(height: _searchBottomInset),
-                    ],
-                  )
-                : Column(
-                    key: const ValueKey('search-body-idle'),
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: _idleBodyChildren(dark, tracking),
-                  ),
+          child: Column(
+            key: const ValueKey('search-body-idle'),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: _idleBodyChildren(dark, tracking),
           ),
         ),
       ];
