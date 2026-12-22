@@ -16,6 +16,7 @@ import '../core/meilo_type.dart';
 import '../echo_categories.dart';
 import '../home_feed.dart';
 import '../kuwo_catalog.dart';
+import '../mf_hub.dart';
 import '../models.dart';
 import '../music_book.dart';
 import '../music_netease.dart';
@@ -69,6 +70,9 @@ class SearchView extends StatefulWidget {
   /// 测试可注入受控的搜索服务，验证防抖与在途请求作废逻辑。
   final BookSearchService? searchService;
 
+  /// 宿主持有的听书插件运行时；不归本页关闭。
+  final MfHub? mfHub;
+
   const SearchView({
     super.key,
     required this.state,
@@ -81,6 +85,7 @@ class SearchView extends StatefulWidget {
     this.handleSystemBack = true,
     this.bookFirst = false,
     this.searchService,
+    this.mfHub,
   });
 
   @override
@@ -128,6 +133,7 @@ class _SearchViewState extends State<SearchView> {
       qtfm: qtfm,
       bili: bili,
       netease: netease,
+      mfHub: widget.mfHub,
     );
   }
 
@@ -390,6 +396,9 @@ class _SearchViewState extends State<SearchView> {
         RemoteBook.kuwoTs => await _kuwo.loadTingshuBook(rb),
         RemoteBook.qtfm => await _qtfm.loadBook(rb),
         RemoteBook.bili => await _bili.loadBook(rb),
+        RemoteBook.mf => widget.mfHub != null
+            ? await widget.mfHub!.loadBook(rb)
+            : throw const RemoteCatalogException('未启用听书插件运行时'),
         // 歌的单集表本地拼（不打网络），直链等开播才换。
         RemoteBook.netease => await _netease.loadBook(rb),
         // 三平台里只有网易云有整本目录接口；QQ/酷狗的「书」是单曲，集表本地

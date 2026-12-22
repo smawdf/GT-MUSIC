@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'bili_catalog.dart';
 import 'kuwo_catalog.dart';
+import 'mf_hub.dart';
 import 'music_netease.dart';
 import 'qtfm_catalog.dart';
 import 'query.dart';
@@ -43,6 +44,7 @@ class BookSearchService {
     QtfmCatalog? qtfm,
     BiliCatalog? bili,
     NeteaseCatalog? netease,
+    this.mfHub,
   }) : remote = remote ?? RemoteCatalog(HttpClient()),
        kuwo = kuwo ?? KuwoCatalog(HttpClient()),
        qtfm = qtfm ?? QtfmCatalog(HttpClient()),
@@ -54,6 +56,9 @@ class BookSearchService {
   final QtfmCatalog qtfm;
   final BiliCatalog bili;
   final NeteaseCatalog netease;
+
+  /// 宿主持有的听书插件运行时；本服务只借用，不负责关闭它。
+  final MfHub? mfHub;
 
   /// 已经收过口没有。收口只该发生一次：五个 catalog 各自握着一个 HttpClient，
   /// 重复关在部分替身实现上会抛（真机上是 keep-alive 连接池重复 close）。
@@ -80,6 +85,7 @@ class BookSearchService {
     qtfm.dispose();
     bili.dispose();
     netease.dispose();
+    // mfHub 由宿主（Shell）持有并 dispose，这里绝不关它。
   }
 
   /// 关键词 → 结果。任一路挂掉只当它返回空，不牵连其它源站。
@@ -112,6 +118,13 @@ class BookSearchService {
       // 第 0 路可能是听歌：只取 10 首，歌名短、重复多，多取只会把列表堆满。
       if (includeSongs)
         netease.search(head, limit: 10).catchError((_) => const <RemoteBook>[]),
+      // 插件听书结果与内置源站一视同仁：挂掉只当它返回空。
+      if (mfHub != null)
+        mfHub!.searchBooks(
+          head,
+          limitPerPlugin: 10,
+          perPluginTimeout: const Duration(milliseconds: 3000),
+        ).catchError((_) => const <RemoteBook>[]),
       remote.search(head, pageSize: 12).catchError((_) => const <RemoteBook>[]),
       for (final q in queries)
         kuwo.searchTingshu(q, limit: 8).catchError((_) => const <RemoteBook>[]),

@@ -152,6 +152,7 @@ class SourceSpec {
     required this.fetch,
     this.fetchQuality,
     this.fetchExact,
+    this.fetchLink,
     this.accepts,
     this.trustedMaster = false,
     this.headers = const {},
@@ -198,6 +199,12 @@ class SourceSpec {
   /// 如实回答「这一档给不给」。为空即退回 [fetchQuality]。
   final Future<SourceLink> Function(String rid, MusicQuality quality)?
   fetchExact;
+
+  /// 返回带动态请求头的直链入口（插件源用）。
+  ///
+  /// 与 [fetch] 的区别是能随每次换链返回一组新的 [SourceLink.headers]
+  /// （比如 B 站按申请时刻绑定的 Referer/UA）。为空即退回 [fetch]。
+  final Future<SourceLink> Function(String rid)? fetchLink;
 
   /// 这条链路是从规则文件（assets/sources/rules.json 或远程下发）来的，
   /// 不是随包写死的。UI 上要标出来 —— 用户排错时第一个该怀疑的就是它。
@@ -320,9 +327,12 @@ class PlatformProbe {
 /// 为什么直链要单包一层：只有链路自己知道「要无损却只给了 320k」。把它当纯
 /// 字符串一路传下去，界面上就只能猜档位。null = 这条链路没有档位概念。
 class SourceLink {
-  const SourceLink(this.url, {this.quality});
+  const SourceLink(this.url, {this.quality, this.headers = const <String, String>{}});
   final String url;
   final MusicQuality? quality;
+
+  /// 这次换链要带上的请求头（会与 [SourceSpec.headers] 合并，同名以这里为准）。
+  final Map<String, String> headers;
 }
 
 /// 体检结论：只针对「一条链路 × 一个档位」的一次试取。
@@ -418,6 +428,7 @@ class _Cached {
     this.ms, {
     this.wanted,
     this.actual,
+    this.headers = const <String, String>{},
   });
   final String url;
   final DateTime at;
@@ -433,6 +444,9 @@ class _Cached {
   final DateTime expiresAt;
   final String sourceId;
   final int ms;
+
+  /// 换链时带上的动态请求头（缓存命中时与 spec.headers 合并）。
+  final Map<String, String> headers;
 
   /// 还能用吗 —— 留 [SourceRouter.urlExpiryMargin] 的余量。
   bool get fresh =>
@@ -1233,7 +1247,9 @@ class SourceRouter {
     try {
       final SourceLink link;
       if (quality == null) {
-        link = SourceLink(await s.fetch(rid));
+        link = s.fetchLink != null
+            ? await s.fetchLink!(rid)
+            : SourceLink(await s.fetch(rid));
       } else if (exact && s.fetchExact != null) {
         link = await s.fetchExact!(rid, quality);
       } else if (s.fetchQuality != null) {
@@ -1245,7 +1261,7 @@ class SourceRouter {
         link.url,
         quality: quality,
         reported: link.quality,
-        headers: s.headers,
+        headers: <String, String>{...s.headers, ...link.headers},
         exact: exact,
         expectedSeconds: expectedSeconds,
         rid: rid,
@@ -1419,13 +1435,17 @@ class SourceRouter {
         if (spec == null) {
           _cache.remove(rid);
         } else {
+          final effectiveHeaders = hit.headers.isEmpty
+              ? spec.headers
+              : hit.headers;
           // 缓存命中也验一下死活：TTL 内被源站提前作废的地址很常见。
-          if (!verifyCachedUrls || await probeAlive(hit.url, spec.headers)) {
+          if (!verifyCachedUrls ||
+              await probeAlive(hit.url, effectiveHeaders)) {
             return Resolved(
               hit.url,
               spec,
               hit.ms,
-              headers: spec.headers,
+              headers: effectiveHeaders,
               expiresAt: hit.expiresAt,
               quality: hit.actual,
             );
@@ -1500,16 +1520,27 @@ class SourceRouter {
         // 320k」，而不是让用户以为无损在放。
         // exactQuality：跨平台换源要「只问这一档」，链路不许自己往下退。
         Future<SourceLink> linkFor() async {
-          if (quality == null) return SourceLink(await s.fetch(rid));
+          if (quality == null) {
+            if (s.fetchLink != null) return s.fetchLink!(rid);
+            return SourceLink(await s.fetch(rid));
+          }
           if (exactQuality && s.fetchExact != null) {
             return s.fetchExact!(rid, quality);
           }
           if (s.fetchQuality != null) return s.fetchQuality!(rid, quality);
+          if (s.fetchQuality == null && s.fetchLink != null) {
+            return s.fetchLink!(rid);
+          }
           return SourceLink(await s.fetch(rid));
         }
 
         final link = await linkFor();
         final url = link.url;
+        final effectiveHeaders = link.headers.isEmpty
+            ? s.headers
+            : (s.headers.isEmpty
+                ? link.headers
+                : <String, String>{...s.headers, ...link.headers});
         sw.stop();
         final parsed = Uri.tryParse(url);
         if (parsed == null ||
@@ -1526,7 +1557,7 @@ class SourceRouter {
         // 探测 —— 于是「请求无损、回 1.6MB AAC」的虚标一路过关。现在只要带
         // 了档位，无论链路自不自称 trusted 都探一次（一次 Range 读 16KB）。
         final probe = (quality != null || !s.trustedMaster)
-            ? await _probeMedia(url, s.headers)
+            ? await _probeMedia(url, effectiveHeaders)
             : null;
         final bytes = probe?.bytes;
         if (bytes != null &&
@@ -1561,12 +1592,13 @@ class SourceRouter {
           sw.elapsedMilliseconds,
           wanted: quality,
           actual: link.quality,
+          headers: effectiveHeaders,
         );
         return Resolved(
           url,
           s,
           sw.elapsedMilliseconds,
-          headers: s.headers,
+          headers: effectiveHeaders,
           expiresAt: expiresAt,
           quality: link.quality,
         );
@@ -1692,6 +1724,7 @@ class SourceRouter {
     int ms, {
     MusicQuality? wanted,
     MusicQuality? actual,
+    Map<String, String> headers = const <String, String>{},
   }) {
     final at = DateTime.now();
     final expiresAt = at.add(spec.lifetime ?? directLinkTtl);
@@ -1703,6 +1736,7 @@ class SourceRouter {
       ms,
       wanted: wanted,
       actual: actual,
+      headers: headers,
     );
     if (_cache.length <= _cacheLimit) return expiresAt;
     String? oldestKey;

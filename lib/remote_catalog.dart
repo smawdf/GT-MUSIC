@@ -101,6 +101,12 @@ class RemoteBook {
   /// 搜索走网易云旧 web 接口，换直链走 GT Music 内置音源脚本的换链服务。
   static const netease = 'wy';
 
+  /// 源标识：插件（用户自建/远程下发的音源脚本）。
+  ///
+  /// 与写死链路不同，这类源的直链可能每次换链都带不同的动态请求头，
+  /// 本地 id 前缀用 `f`，避免和其它源的 albumid 撞车。
+  static const String mf = 'mf';
+
   final String id; // 回声 bookId / 酷我 albumid
   final String title;
   final String artist; // player 字段：演播者
@@ -217,6 +223,7 @@ class RemoteBook {
     kugou => '酷狗',
     kuwoMusic => '酷我音乐',
     migu => '咪咕音乐',
+    mf => '插件',
     _ => '回声',
   };
 
@@ -246,6 +253,7 @@ class RemoteBook {
     kugou => 'g$id',
     kuwoMusic => 'u$id',
     migu => 'm$id',
+    mf => 'f$id',
     _ => 'e$id',
   };
 
@@ -270,6 +278,7 @@ class RemoteBook {
       'g' => kugou,
       'u' => kuwoMusic,
       'm' => migu,
+      'f' => mf,
       _ => null,
     };
   }

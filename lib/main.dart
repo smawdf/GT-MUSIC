@@ -44,6 +44,7 @@ import 'local_music.dart';
 import 'kuwo_catalog.dart';
 import 'lx_script_file.dart';
 import 'lx_source.dart';
+import 'mf_hub.dart';
 import 'models.dart';
 import 'music_feed.dart';
 import 'library_playlist.dart';
@@ -697,6 +698,7 @@ class _ShellState extends State<Shell>
       // 固定链路之上（见 SourceSpec.priority）。没有任何脚本时都不接 rid，
       // 等于不存在。
       ..._lxHub.specs,
+      _mfHub.spec,
     ],
     // 盘上的值要在这里接上：路由器的默认值是「脚本优先」，用户关过就得按
     // 他关的来。之后每次改动由 _onState 同步。
@@ -710,6 +712,9 @@ class _ShellState extends State<Shell>
     attemptTimeout: const Duration(seconds: 10),
     backgroundAttemptTimeout: const Duration(seconds: 18),
   );
+
+  /// MF 听书插件的运行容器；插件表跟着 [AppState] 走。
+  late final _mfHub = MfHub(plugins: _state.mfPlugins);
   late final _player = PlayerService(
     _state,
     sources: _sources,
@@ -1584,6 +1589,7 @@ class _ShellState extends State<Shell>
     }
     // 脚本表变了（导入/删除/开关）就交给容器：它自己比原文，没变就什么都不做。
     _lxHub.setScripts(_state.lxScripts);
+    _mfHub.setPlugins(_state.mfPlugins);
     // 脚本优先/兜底：设置页那个开关，改完下一次换源就按新顺序试。
     _sources.setScriptsFirst(_state.scriptsFirst);
     // 设置页开关同步到全局：玻璃质感 / 环境光晕呼吸。
@@ -1836,6 +1842,7 @@ class _ShellState extends State<Shell>
         RemoteBook.kuwoTs => await (kuwo ??= KuwoCatalog(HttpClient())).loadTingshuBook(rb),
         RemoteBook.qtfm => await (qtfm ??= QtfmCatalog(HttpClient())).loadBook(rb),
         RemoteBook.bili => await (bili ??= BiliCatalog(HttpClient())).loadBook(rb),
+        RemoteBook.mf => await _mfHub.loadBook(rb),
         // 歌曲的单集表是本地拼的（一首歌一条音轨），不打网络；直链等到真
         // 开播那一刻才去换。
         // 酷我音乐（localId 前缀 u）也走这条：它的 rid 就是数字歌曲 id，
@@ -3261,6 +3268,7 @@ class _ShellState extends State<Shell>
     _homeWidget.dispose();
     _player.dispose();
     _lxHub.dispose();
+    _mfHub.dispose();
     _biliCatalog?.dispose();
     _openingHudTimer?.cancel();
     _state.dispose();
@@ -3906,9 +3914,10 @@ class _ShellState extends State<Shell>
             keyword: keyword,
             state: _state,
             onOpenBook: _openBook,
-            onPickKeyword: pickKeyword,
-            onOpenRemote: _openBiliBook,
-          ),
+          onPickKeyword: pickKeyword,
+          onOpenRemote: _openBiliBook,
+          mfHub: _mfHub,
+        ),
           onRefreshBookSurface: () =>
               _bookSearchKey.currentState?.refresh() ?? Future<void>.value(),
           biliSearcher: (kw, order) =>
@@ -4580,6 +4589,7 @@ class _ShellState extends State<Shell>
           player: _player,
           rules: widget.rules,
           lxHub: _lxHub,
+          mfHub: _mfHub,
           downloads: _downloads,
           themeController: _effectiveThemeController,
           appUpdateService: _updateService,

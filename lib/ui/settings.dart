@@ -35,6 +35,7 @@ import '../listening_stats.dart';
 import '../local_music.dart';
 import '../models.dart';
 import '../lx_source.dart';
+import '../mf_hub.dart';
 import '../music_platform.dart';
 import '../music_quality.dart';
 import '../network_type.dart';
@@ -51,6 +52,7 @@ import 'data_page.dart';
 import 'disclaimer_sheet.dart';
 import 'eq_page.dart';
 import 'lx_scripts_page.dart';
+import 'mf_plugins_page.dart';
 import 'lyric_rows.dart';
 import 'player_log_sheet.dart';
 import 'sleep_sheet.dart';
@@ -141,6 +143,9 @@ class SettingsView extends StatefulWidget {
   /// 不参与调度；为 null 时（测试与旧调用点）脚本页照样能用，只是不报错因。
   final LxSourceHub? lxHub;
 
+  /// 听书插件运行容器（MusicFree 插件的在线检测入口）。
+  final MfHub? mfHub;
+
   /// 下载队列（听书整本 + 音乐「下载全部」）。null 时下载页只显示缓存统计。
   final DownloadManager? downloads;
 
@@ -160,6 +165,7 @@ class SettingsView extends StatefulWidget {
     this.loadCoverUsage,
     this.loadLyricUsage,
     this.lxHub,
+    this.mfHub,
     this.downloads,
     this.appUpdateService,
   });
@@ -180,6 +186,7 @@ class SettingsView extends StatefulWidget {
 enum _DeepPage {
   eq('均衡器', 'eq'),
   lxScripts('扩展音源', 'lx'),
+  mfPlugins('听书插件', 'mf'),
   sourcePriority('音源优先级', 'prio');
 
   const _DeepPage(this.title, this.key);
@@ -1215,6 +1222,20 @@ class SettingsViewState extends State<SettingsView> {
       );
     }
 
+    /// 听书插件入口：与音乐扩展音源彻底分开，只管 MusicFree 格式的听书源。
+    Widget mfPluginsRow() {
+      final list = widget.state.mfPlugins;
+      final on = list.where((s) => s.enabled).length;
+      return actionTile(
+        icon: AppIcons.folderMusic,
+        title: '听书插件',
+        subtitle: '导入 MusicFree 格式听书源，扩展有声书库',
+        value: list.isEmpty ? '未导入' : '$on/${list.length} 个已启用',
+        valueColor: list.isEmpty ? null : accent,
+        onTap: () => _openDeep(_DeepPage.mfPlugins),
+      );
+    }
+
     /// 音源优先级入口：管音乐扩展音源的尝试顺序。有内置音乐兜底时行尾报
     /// 「谁优先」；没有兜底时（线上真实配置）改为报已启用的扩展音源数，
     /// 不谎称「内置线路优先」。
@@ -1296,7 +1317,7 @@ class SettingsViewState extends State<SettingsView> {
       ],
     );
 
-    /// 音源二级页：只保留音乐扩展音源相关入口。
+    /// 音源二级页：音乐音源与听书音源分节摆放，职责互不混淆。
     Widget sourcesPage() => Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1306,6 +1327,10 @@ class SettingsViewState extends State<SettingsView> {
           lxScriptsRow(),
           smartFailoverRow(),
           sourcePriorityRow(),
+        ]),
+        subSection('听书音源'),
+        list(<Widget>[
+          mfPluginsRow(),
         ]),
       ],
     );
@@ -1726,6 +1751,11 @@ class SettingsViewState extends State<SettingsView> {
     Widget lxScriptsPage() =>
         LxScriptsPage(state: widget.state, hub: widget.lxHub);
 
+    Widget mfPluginsPage() => MfPluginsPage(
+      state: widget.state,
+      hub: widget.mfHub,
+    );
+
     /// 音源优先级页：开关与脚本顺序都直接写回 state，路由器跟着 [AppState] 走。
     Widget sourcePriorityPage() =>
         SourcePriorityPage(state: widget.state, router: widget.player.sources);
@@ -1951,6 +1981,7 @@ class SettingsViewState extends State<SettingsView> {
             body: (_) => switch (deepPage) {
               _DeepPage.eq => EqPage(state: widget.state),
               _DeepPage.lxScripts => lxScriptsPage(),
+              _DeepPage.mfPlugins => mfPluginsPage(),
               _DeepPage.sourcePriority => sourcePriorityPage(),
             },
           ),

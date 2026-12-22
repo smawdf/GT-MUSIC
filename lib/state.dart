@@ -13,6 +13,7 @@ import 'core/lyric_style.dart';
 import 'fav_store.dart';
 import 'lx_script.dart';
 import 'lx_script_store.dart';
+import 'mf_plugin.dart';
 import 'models.dart';
 import 'music_platform.dart';
 import 'music_quality.dart';
@@ -1001,6 +1002,39 @@ class AppState extends ChangeNotifier {
     unawaited(LxScriptStore.save(lxScripts));
   }
 
+  /// 换一份 MusicFree 插件表（导入 / 删除 / 开关都走这里）。
+  void markMfPlugins(List<MfPluginEntry> next) {
+    if (_sameMfPlugins(next, mfPlugins)) return;
+    mfPlugins = List<MfPluginEntry>.unmodifiable(next);
+    notifyListeners();
+    unawaited(MfPluginStore.saveEntries(mfPlugins));
+  }
+
+  static bool _sameMfPlugins(List<MfPluginEntry> a, List<MfPluginEntry> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.id != y.id ||
+          x.enabled != y.enabled ||
+          x.version != y.version ||
+          x.updatedAt != y.updatedAt ||
+          x.srcUrl != y.srcUrl ||
+          !_sameStringMaps(x.userVariableValues, y.userVariableValues)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _sameStringMaps(Map<String, String> a, Map<String, String> b) {
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (b[entry.key] != entry.value) return false;
+    }
+    return true;
+  }
+
   /// 比对脚本身份、原文、开关与来源链接（任一项变了都必须落盘）。
   static bool _sameScripts(List<LxScript> a, List<LxScript> b) {
     if (a.length != b.length) return false;
@@ -1446,6 +1480,9 @@ class AppState extends ChangeNotifier {
   /// 和音频链路的直链缓存一样，这份表是「用户明示」而非「学来的」：
   /// 它排在权重最前面（见 SourceSpec.priority），关掉即彻底不参与调度。
   List<LxScript> lxScripts = const <LxScript>[];
+
+  /// 用户导入的 MusicFree 听书插件，按导入顺序存。
+  List<MfPluginEntry> mfPlugins = const <MfPluginEntry>[];
 
   /// 封面动态环境光晕呼吸：极光层缓慢起伏。
   bool ambientBreath = true;
@@ -2440,6 +2477,8 @@ class AppState extends ChangeNotifier {
 
       final savedScripts = p.getString(kLxScriptsKey);
       if (savedScripts != null) lxScripts = LxScriptStore.decode(savedScripts);
+
+      mfPlugins = MfPluginStore.decodeEntries(p.getString(kMfPluginsKey));
 
       final savedLog = p.getStringList(_kEventLog);
       if (savedLog != null) {

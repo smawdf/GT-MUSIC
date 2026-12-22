@@ -109,3 +109,5 @@ flutter:
     # LX 音源脚本的运行时 preload（洛雪脚本契约的 JS 实现，纯算力，无依赖）。
     # 单文件、约 27KB，跟着 app 走，不做远程热更。
     - assets/lx/
+    # MF 插件运行时 preload（axios/crypto-js/qs 等 require shim，纯 JS）。
+    - assets/mf/

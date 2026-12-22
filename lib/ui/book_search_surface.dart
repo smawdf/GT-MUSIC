@@ -8,6 +8,7 @@ import '../book_search.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../home_feed.dart';
+import '../mf_hub.dart';
 import '../remote_catalog.dart';
 import '../state.dart';
 import 'common.dart';
@@ -33,6 +34,7 @@ class BookSearchSurface extends StatefulWidget {
     required this.onPickKeyword,
     this.onOpenRemote,
     this.service,
+    this.mfHub,
   });
 
   /// 宿主搜索框里的当前词。宿主不在这里放 TextField —— 换面不换框。
@@ -52,6 +54,9 @@ class BookSearchSurface extends StatefulWidget {
 
   /// 测试可注入受控请求，验证输入防抖期间的旧响应不会回写。
   final BookSearchService? service;
+
+  /// 宿主持有的听书插件运行时；不归本页关闭。
+  final MfHub? mfHub;
 
   @override
   State<BookSearchSurface> createState() => BookSearchSurfaceState();
@@ -80,7 +85,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
 
   /// 宿主注入了就用宿主的，否则用自己这份。
   BookSearchService get _svc =>
-      widget.service ?? (_owned ??= BookSearchService());
+      widget.service ?? (_owned ??= BookSearchService(mfHub: widget.mfHub));
 
   List<String> _history = const <String>[];
   List<String> _hot = const <String>[];
@@ -233,6 +238,9 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
         RemoteBook.kuwoTs => await _svc.kuwo.loadTingshuBook(rb),
         RemoteBook.qtfm => await _svc.qtfm.loadBook(rb),
         RemoteBook.bili => await _svc.bili.loadBook(rb),
+        RemoteBook.mf => (_svc.mfHub ?? widget.mfHub) != null
+            ? await (_svc.mfHub ?? widget.mfHub)!.loadBook(rb)
+            : throw const RemoteCatalogException('未启用听书插件运行时'),
         _ => await _svc.remote.loadBook(rb),
       };
       widget.state.adoptRemote(book);

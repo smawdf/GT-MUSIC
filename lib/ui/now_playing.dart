@@ -2582,6 +2582,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     'qt' || 'qtfm' || 'q' => '蜻蜓 FM',
     'sub' || 'subsonic' || 's' => '自建音乐库',
     'v' || 'bili' => '哔哩哔哩',
+    'mf' || 'f' => '听书插件',
     _ => null,
   };
 
