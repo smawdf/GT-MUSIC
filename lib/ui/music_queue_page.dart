@@ -386,13 +386,12 @@ class _MusicQueuePageState extends State<MusicQueuePage>
 
   /// 控制排（含「即将播放」标题行）滚到视口顶部时切到吸顶态。
   ///
-  /// 阈值取「历史区高度 + 68dp 当前曲槽 + 16dp 间隔 + 36dp 控制排」：
-  /// 越过它说明原地的控制排已经贴到/滚过视口顶端，此刻叠加吸顶条才不会
-  /// 与滚动的曲目行文字互相穿插。
+  /// 吸顶玻璃从视口顶端开始绘制，所以要等当前曲头部完整滚出：
+  /// 「历史区高度 + 68dp 当前曲槽 + 16dp 间隔」。
   void _syncStickyControls() {
     if (!_scrollController.hasClients) return;
-    const controlRowTop = AmLayout.lyricHeaderSize + 16 + 36;
-    final threshold = _historyHeight + controlRowTop;
+    const currentHeaderEnd = AmLayout.lyricHeaderSize + 16;
+    final threshold = _historyHeight + currentHeaderEnd;
     final shouldShow = _scrollController.offset >= threshold;
     if (_showStickyControls != shouldShow && mounted) {
       setState(() => _showStickyControls = shouldShow);

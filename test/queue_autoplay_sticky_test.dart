@@ -341,6 +341,50 @@ void main() {
     controller.dispose();
   });
 
+  testWidgets('当前曲头部离开顶栏后才显示吸顶玻璃', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final state = AppState();
+    for (var i = 1; i <= 20; i++) {
+      state.db['s$i'] = song('s$i', '歌曲$i', '歌手$i');
+    }
+    state.queue.setList([
+      for (var i = 1; i <= 20; i++) QueueItem('s$i', 1),
+    ], startAt: 0);
+
+    final controller = ScrollController();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(brightness: Brightness.dark),
+        home: Scaffold(
+          body: SizedBox(
+            width: 390,
+            height: 500,
+            child: MusicQueuePage(state: state, scrollController: controller),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    const headerEnd = AmLayout.lyricHeaderSize + 16;
+    controller.jumpTo(headerEnd - 1);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('queue-sticky-controls')),
+      findsNothing,
+    );
+
+    controller.jumpTo(headerEnd);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('queue-sticky-controls')),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
   // 仅用于让 AmLayout 的 import 被分析器认为已使用（阈值断言需要它）。
   test('control row threshold uses AmLayout', () {
     expect(AmLayout.lyricHeaderSize, 68);
