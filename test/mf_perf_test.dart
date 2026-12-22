@@ -230,6 +230,82 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 120));
       expect(created.single.disposed, isTrue);
     });
+
+    test('in-flight sandboxes are never evicted mid-search when >maxActiveSandboxes', () async {
+      final created = <_FakeEngine>[];
+      final calls = <String, Object Function(String, List<Object?>)>{
+        'search': (id, args) => <String, Object?>{
+          'isEnd': true,
+          'data': <Object?>[
+            <String, Object?>{'id': 'b-$id', 'title': '书-$id'},
+          ],
+        },
+      };
+      final hub = MfHub(
+        plugins: <MfPluginEntry>[
+          _entry('p1'),
+          _entry('p2'),
+          _entry('p3'),
+          _entry('p4'),
+          _entry('p5'),
+          _entry('p6'),
+        ],
+        loadCode: (e) async {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          return '// ${e.id}';
+        },
+        engineFactory: _factory(calls, created: created),
+        preload: '',
+        maxActiveSandboxes: 2,
+        maxSearchConcurrency: 3,
+        sandboxIdleTtl: null,
+      );
+      addTearDown(hub.dispose);
+
+      final books = await hub.searchBooks('凡人');
+      expect(books.length, 6);
+      // 结束后空闲沙箱应收敛回 maxActiveSandboxes=2（其余 4 个被回收）。
+      final alive = created.where((e) => !e.disposed).length;
+      expect(alive, lessThanOrEqualTo(2));
+    });
+
+    test('searchBooks honors totalBudget and returns fast plugin hits early', () async {
+      final calls = <String, Object Function(String, List<Object?>)>{
+        'search': (_, args) => <String, Object?>{
+          'isEnd': true,
+          'data': <Object?>[
+            <String, Object?>{'id': 'fast1', 'title': '快插件命中'},
+          ],
+        },
+      };
+      final hub = MfHub(
+        plugins: <MfPluginEntry>[
+          _entry('fast'),
+          _entry('slow'),
+        ],
+        loadCode: (e) async {
+          if (e.id == 'slow') {
+            await Future<void>.delayed(const Duration(seconds: 5));
+          }
+          return '// ${e.id}';
+        },
+        engineFactory: _factory(calls),
+        preload: '',
+        maxSearchConcurrency: 2,
+        sandboxIdleTtl: null,
+      );
+      addTearDown(hub.dispose);
+
+      final sw = Stopwatch()..start();
+      final books = await hub.searchBooks(
+        '凡人',
+        perPluginTimeout: const Duration(seconds: 3),
+        totalBudget: const Duration(milliseconds: 200),
+      );
+      sw.stop();
+      expect(books.map((b) => b.title), contains('快插件命中'));
+      expect(sw.elapsedMilliseconds, lessThan(1500));
+    });
   });
 
   group('MfHub search cooldown', () {

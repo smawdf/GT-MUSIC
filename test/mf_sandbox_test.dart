@@ -479,6 +479,7 @@ void main() {
       if (!hasQuickJs || liveDir == null || liveDir.isEmpty) return;
       final prevOverrides = HttpOverrides.current;
       HttpOverrides.global = null;
+      resetMfSharedHttpClient();
       try {
       final dir = Directory(liveDir);
       final files = dir
@@ -546,6 +547,7 @@ void main() {
       expect(searched, greaterThanOrEqualTo(1));
       expect(resolved, greaterThanOrEqualTo(1));
       } finally {
+        resetMfSharedHttpClient();
         HttpOverrides.global = prevOverrides;
       }
     }, skip: (!hasQuickJs || liveDir == null || liveDir.isEmpty) ? '仅设 GT_LIVE_MF_DIR 时运行真实插件联调' : false);

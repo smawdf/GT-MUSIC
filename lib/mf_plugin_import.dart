@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'mf_hub.dart';
+import 'mf_isolate.dart';
 import 'mf_plugin.dart';
 import 'mf_sandbox.dart';
 
@@ -142,6 +143,7 @@ final class MfPluginImporter {
   }
 
   /// Compile-and-inspect [code] in a temporary sandbox, always disposing it.
+  /// 真实运行（未注入假 engineFactory）时放到后台 Isolate，避免批量导入卡 UI。
   static Future<MfPluginEntry> parseAndValidate(
     String code, {
     String? srcUrl,
@@ -152,48 +154,53 @@ final class MfPluginImporter {
     if (code.trim().isEmpty) {
       throw const FormatException('插件代码为空');
     }
-    final sandbox = await MfSandbox.create(
-      code: code,
-      engineFactory: engineFactory,
-      preload: preload,
-    );
-    try {
-      final meta = sandbox.meta;
-      if (!(meta.hasMethod('search') ||
-          meta.hasMethod('getMediaSource') ||
-          meta.hasMethod('getAlbumInfo') ||
-          meta.hasMethod('getMusicSheetInfo'))) {
-        throw const FormatException('不是有效的 MusicFree 插件');
-      }
-      final platform = meta.platform.isNotEmpty
-          ? meta.platform
-          : (fallbackName ?? 'plugin');
-      final name = (fallbackName != null && fallbackName.isNotEmpty)
-          ? fallbackName
-          : platform;
-      final resolvedSrcUrl = (srcUrl != null && srcUrl.isNotEmpty)
-          ? srcUrl
-          : meta.srcUrl;
-      final now = DateTime.now().millisecondsSinceEpoch;
-      return MfPluginEntry(
-        id: MfPluginEntry.idOf(
-          platform,
-          resolvedSrcUrl.isNotEmpty ? resolvedSrcUrl : name,
-        ),
-        name: name,
-        platform: platform,
-        version: meta.version,
-        author: meta.author,
-        srcUrl: resolvedSrcUrl,
-        enabled: true,
-        supportedSearchType: meta.supportedSearchType,
-        userVariables: meta.userVariables,
-        addedAt: now,
-        updatedAt: now,
+    late final MfPluginMeta meta;
+    if (engineFactory == null && preload == null) {
+      meta = await sharedMfValidateWorker().validatePlugin(code);
+    } else {
+      final sandbox = await MfSandbox.create(
+        code: code,
+        engineFactory: engineFactory,
+        preload: preload,
       );
-    } finally {
-      sandbox.dispose();
+      try {
+        meta = sandbox.meta;
+      } finally {
+        sandbox.dispose();
+      }
     }
+    if (!(meta.hasMethod('search') ||
+        meta.hasMethod('getMediaSource') ||
+        meta.hasMethod('getAlbumInfo') ||
+        meta.hasMethod('getMusicSheetInfo'))) {
+      throw const FormatException('不是有效的 MusicFree 插件');
+    }
+    final platform = meta.platform.isNotEmpty
+        ? meta.platform
+        : (fallbackName ?? 'plugin');
+    final name = (fallbackName != null && fallbackName.isNotEmpty)
+        ? fallbackName
+        : platform;
+    final resolvedSrcUrl = (srcUrl != null && srcUrl.isNotEmpty)
+        ? srcUrl
+        : meta.srcUrl;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return MfPluginEntry(
+      id: MfPluginEntry.idOf(
+        platform,
+        resolvedSrcUrl.isNotEmpty ? resolvedSrcUrl : name,
+      ),
+      name: name,
+      platform: platform,
+      version: meta.version,
+      author: meta.author,
+      srcUrl: resolvedSrcUrl,
+      enabled: true,
+      supportedSearchType: meta.supportedSearchType,
+      userVariables: meta.userVariables,
+      addedAt: now,
+      updatedAt: now,
+    );
   }
 
   /// Validate and import [items], isolating failures per item.

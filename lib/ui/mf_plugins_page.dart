@@ -695,20 +695,22 @@ class _SubscriptionPickerState extends State<_SubscriptionPicker> {
           ),
         );
 
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(
-          MeiloSkin.pagePad,
-          0,
-          MeiloSkin.pagePad,
-          10,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const IosSheetGrip(),
-            const SizedBox(height: 8),
+    return IosSheetPlate(
+      dark: dark,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            MeiloSkin.pagePad,
+            4,
+            MeiloSkin.pagePad,
+            12,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              IosSheetGrip(dark: dark),
+              const SizedBox(height: 8),
             Text(
               '订阅清单（${widget.items.length} 个）',
               style: MeiloType.headline(tracking).copyWith(
@@ -787,7 +789,9 @@ class _SubscriptionPickerState extends State<_SubscriptionPicker> {
                   padding: const EdgeInsets.symmetric(vertical: 13),
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: accent.withValues(alpha: pressed ? 0.75 : 1),
+                    color: accent.withValues(
+                      alpha: _selected.isEmpty ? 0.4 : (pressed ? 0.75 : 1),
+                    ),
                     borderRadius: BorderRadius.circular(MeiloSkin.radiusPill),
                   ),
                   child: Text(
@@ -802,6 +806,7 @@ class _SubscriptionPickerState extends State<_SubscriptionPicker> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -861,20 +866,22 @@ class _VariablesSheetState extends State<_VariablesSheet> {
     final tracking = iosTracking(context);
     final accent = iosAccent(context);
     final onAccent = MeiloAccent.content(accent);
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          MeiloSkin.pagePad,
-          0,
-          MeiloSkin.pagePad,
-          10 + MediaQuery.of(context).viewInsets.bottom,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const IosSheetGrip(),
-            const SizedBox(height: 8),
+    return IosSheetPlate(
+      dark: dark,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            MeiloSkin.pagePad,
+            4,
+            MeiloSkin.pagePad,
+            12 + MediaQuery.of(context).viewInsets.bottom,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              IosSheetGrip(dark: dark),
+              const SizedBox(height: 8),
             Text(
               widget.title,
               style: MeiloType.headline(tracking).copyWith(
@@ -929,6 +936,7 @@ class _VariablesSheetState extends State<_VariablesSheet> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

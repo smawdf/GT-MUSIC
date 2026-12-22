@@ -2,12 +2,16 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gt_listen/mf_hub.dart';
 import 'package:gt_listen/mf_plugin.dart';
 import 'package:gt_listen/mf_plugin_import.dart';
 import 'package:gt_listen/mf_sandbox.dart';
 import 'package:gt_listen/state.dart';
+import 'package:gt_listen/ui/book_search_surface.dart';
 import 'package:gt_listen/ui/ios/kit.dart';
+import 'package:gt_listen/ui/ios/sheet.dart';
 import 'package:gt_listen/ui/mf_plugins_page.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 只回 __mf_load / __mf_setup / __mf_invoke 的假引擎：widget 测试不跑真 QuickJS。
@@ -148,6 +152,10 @@ void main() {
     await _until(tester, find.text('订阅清单（2 个）'));
     await tester.pumpAndSettle();
 
+    // 抽屉必须包在 IosSheetPlate 里，避免透明底透出下层页面文字；浅色下抓手走暗色。
+    expect(find.byType(IosSheetPlate), findsOneWidget);
+    expect(tester.widget<IosSheetGrip>(find.byType(IosSheetGrip)).dark, isFalse);
+
     // 默认只勾「像听书源」的一条，并默认筛到「仅看听书源」。
     expect(find.text('普通音乐插件'), findsNothing);
     expect(find.text('导入选中的 1 个插件'), findsOneWidget);
@@ -192,6 +200,8 @@ void main() {
     );
     await tester.tap(find.descendant(of: row, matching: find.byType(Icon)).first);
     await tester.pumpAndSettle();
+    expect(find.byType(IosSheetPlate), findsOneWidget);
+    expect(tester.widget<IosSheetGrip>(find.byType(IosSheetGrip)).dark, isFalse);
     expect(find.text('Cookie'), findsOneWidget);
     expect(find.text('可选登录态'), findsOneWidget);
     await tester.enterText(find.byType(TextField), '1&_token=demo');
@@ -217,5 +227,99 @@ void main() {
     await tester.pumpAndSettle();
     final text = tester.widget<Text>(find.text('拉取清单'));
     expect(text.style?.color, isNot(Colors.white));
+  });
+
+  testWidgets('BookSearchSurface 来源筛选药丸可选单个听书插件并直达搜索', (tester) async {
+    final queried = <String>[];
+    final hub = MfHub(
+      plugins: const <MfPluginEntry>[
+        MfPluginEntry(
+          id: 'lrts',
+          name: '懒人听书',
+          platform: 'lrts',
+          version: '1.2.0',
+          enabled: true,
+          supportedSearchType: <String>['album'],
+        ),
+        MfPluginEntry(
+          id: 'fq',
+          name: '番茄畅听',
+          platform: 'fanqie',
+          version: '1.4.0',
+          enabled: true,
+          supportedSearchType: <String>['album'],
+        ),
+      ],
+      loadCode: (entry) async {
+        queried.add(entry.id);
+        return '// ${entry.id}';
+      },
+      engineFactory: (onMessage) => _TestEngine(onMessage),
+      preload: '',
+      sandboxIdleTtl: null,
+    );
+    addTearDown(hub.dispose);
+
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        theme: const GlassThemeData(
+          light: GlassThemeVariant.minimal,
+          dark: GlassThemeVariant.minimal,
+        ),
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: BookSearchSurface(
+                keyword: '',
+                state: AppState(),
+                onOpenBook: (_) async {},
+                onPickKeyword: (_) {},
+                mfHub: hub,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('book-source-picker')), findsOneWidget);
+    expect(find.text('全部 ▾'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('book-source-picker')));
+    await tester.pumpAndSettle();
+    expect(find.byType(IosSheetPlate), findsOneWidget);
+    expect(find.byKey(const ValueKey('book-source-option-lrts')), findsOneWidget);
+    expect(find.byKey(const ValueKey('book-source-option-fq')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('book-source-option-lrts')));
+    await tester.pumpAndSettle();
+    expect(find.text('懒人听书 ▾'), findsOneWidget);
+
+    // 换词触发搜索：只应唤醒被选中的 lrts，不碰 fq。
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        theme: const GlassThemeData(
+          light: GlassThemeVariant.minimal,
+          dark: GlassThemeVariant.minimal,
+        ),
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: BookSearchSurface(
+                keyword: '凡人修仙传',
+                state: AppState(),
+                onOpenBook: (_) async {},
+                onPickKeyword: (_) {},
+                mfHub: hub,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pumpAndSettle();
+    expect(queried, <String>['lrts']);
   });
 }

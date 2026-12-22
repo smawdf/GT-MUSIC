@@ -2,29 +2,34 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show SystemChannels;
+import 'package:flutter/services.dart' show HapticFeedback, SystemChannels;
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart'
+    show GlassQuality;
 
 import '../book_search.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
+import '../core/skin_controller.dart';
 import '../home_feed.dart';
 import '../mf_hub.dart';
+import '../mf_plugin.dart';
+import '../query.dart';
 import '../remote_catalog.dart';
 import '../state.dart';
 import 'common.dart';
 import 'ios/app_icons.dart';
 import 'ios/kit.dart';
+import 'ios/nav.dart' show IosGlassPillButton;
+import 'ios/sheet.dart' show IosSheetGrip, IosSheetPlate, showIosModalSheet;
 import 'surface.dart';
 import 'toast.dart' show showToast;
 
-/// 音乐搜索页里的「听书」结果面。
+/// 音乐搜索页里的「听书」结果面（子 Tab，与音乐面共用顶栏、大标题、搜索框与返回键）。
 ///
-/// 它不是一层页面：宿主（[MusicSearchView]）只把结果区换成它，顶栏、大标题、
-/// 搜索框、关闭键全是同一套 —— 网页版 QQ 音乐的搜索也是一根 tab 换结果区，
-/// 换的只是列表，页面不重建（见 m04501 用户的对照）。
-///
-/// 取数与排序复用 [BookSearchService]（与听书那一页同一份实现），这里只负责
-/// 一段列表该有的四件事：加载态、空态、失败态、点开播。
+/// - 支持来源筛选（`全部` / `内置听书源` / 单个已启用听书插件），交互样式与音乐面
+///   右侧的 `全部 ▾` 玻璃药丸保持一致。
+/// - 「全部」模式下采用**增量上屏**：内置听书源先返回立即可见，听书插件在后台 Isolate
+///   并发搜完后平滑合并去重，不再被慢插件拖住整屏。
 class BookSearchSurface extends StatefulWidget {
   const BookSearchSurface({
     super.key,
@@ -62,8 +67,7 @@ class BookSearchSurface extends StatefulWidget {
   State<BookSearchSurface> createState() => BookSearchSurfaceState();
 }
 
-/// 空态种子：全是演播者。搜书时人名比书名好使 —— 单田芳、郭德纲这种
-/// 一搜就是一整串，书名差一个字就落空。
+/// 空态种子：全是演播者与经典评书。
 const List<String> _seedQueries = <String>[
   '单田芳',
   '郭德纲',
@@ -75,42 +79,63 @@ const List<String> _seedQueries = <String>[
   '西游记',
 ];
 
+const String _kFilterAll = '__all__';
+const String _kFilterBuiltin = '__builtin__';
+
 class BookSearchSurfaceState extends State<BookSearchSurface> {
-  /// 本页自建的 service（只在 `widget.service == null` 时才有）。
-  ///
-  /// 特意不写成 `late final _svc = widget.service ?? BookSearchService()`：
-  /// 那个写法是懒初始化的，于是「一次都没搜过就关页」的路径会在 dispose 里
-  /// 现建 6 个 HttpClient 再立刻关掉。存下来才分得清「谁建的」。
   BookSearchService? _owned;
 
-  /// 宿主注入了就用宿主的，否则用自己这份。
   BookSearchService get _svc =>
       widget.service ?? (_owned ??= BookSearchService(mfHub: widget.mfHub));
+
+  MfHub? get _hub => widget.mfHub ?? widget.service?.mfHub;
 
   List<String> _history = const <String>[];
   List<String> _hot = const <String>[];
 
+  /// 当前选中的听书来源：`_kFilterAll` / `_kFilterBuiltin` / 具体插件 id。
+  String _sourceFilter = _kFilterAll;
+
   List<RemoteBook> _hits = const <RemoteBook>[];
-  // 结果（尤其 B站上千条）先只建前 30 行，点「显示更多」再加，避免首帧铺满。
   int _shown = 30;
   bool _loading = false;
+  bool _loadingPlugins = false;
   String? _error;
   bool _networkFailed = false;
   int _seq = 0;
   Timer? _debounce;
   String? _openingId;
 
-  /// 拼音扩展用的词表，与听书页同一份（本应用已知检索词 + 演播者名）。
   List<String> get _dictionary => <String>[
-    ...HomeFeed.cachedKeywords,
-    ...HomeFeed.artistNames,
-  ];
+        ...HomeFeed.cachedKeywords,
+        ...HomeFeed.artistNames,
+      ];
+
+  List<MfPluginEntry> get _enabledPlugins =>
+      _hub?.enabledPlugins ?? const <MfPluginEntry>[];
+
+  MfPluginEntry? get _selectedPlugin {
+    if (_sourceFilter == _kFilterAll || _sourceFilter == _kFilterBuiltin) {
+      return null;
+    }
+    for (final p in _enabledPlugins) {
+      if (p.id == _sourceFilter) return p;
+    }
+    return null;
+  }
+
+  String get _sourceLabel {
+    if (_sourceFilter == _kFilterAll) return '全部';
+    if (_sourceFilter == _kFilterBuiltin) return '内置源';
+    return _selectedPlugin?.name ?? '全部';
+  }
+
+  bool get _isFiltered => _sourceLabel != '全部';
 
   @override
   void initState() {
     super.initState();
     if (widget.keyword.trim().length >= 2) {
-      // 从发现页题材 / 名家直接带词进来：首帧就该有结果。
       unawaited(_run(widget.keyword));
     }
     unawaited(_loadBoards());
@@ -121,7 +146,6 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
     if (mounted) setState(() => _history = BookSearchHistory.notifier.value);
   }
 
-  /// 热搜 + 历史。两次都不挡首帧：先摆缓存，再补网络。
   Future<void> _loadBoards() async {
     final cached = BookHotWords.peek();
     if (mounted && cached.isNotEmpty) setState(() => _hot = cached);
@@ -131,7 +155,6 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
     if (mounted && fresh.isNotEmpty) setState(() => _hot = fresh);
   }
 
-  /// 宿主回车 / 点种子词时调一下，把当前词记进听书历史。
   void remember(String keyword) {
     unawaited(
       BookSearchHistory.remember(keyword).then((list) {
@@ -154,25 +177,18 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
 
   @override
   void dispose() {
-    // 顺序：先停掉还在跑的东西（订阅、防抖计时器），最后才关 service。
-    // 反过来的话，计时器在 service 关掉之后触发一次 search，就是拿已关的连接
-    // 打请求（行为取决于各 catalog 的兜底，不该靠它）。
     BookSearchHistory.notifier.removeListener(_onHistoryChanged);
     _debounce?.cancel();
-    // 只关自己建的那一个：传进来的 service 是宿主的（音乐搜索页里由宿主持有），
-    // 这里关掉等于替别人收口，宿主下一次搜索会撞上已关闭的连接池。
     _owned?.dispose();
     super.dispose();
   }
 
-  /// 宿主下拉刷新或失败态重试入口。
   Future<void> refresh() async {
     final kw = widget.keyword.trim();
     if (kw.length < 2) return;
     await _run(kw);
   }
 
-  /// 宿主每敲一个字都会把新词传下来，这里自己压 350ms —— 与听书页一致。
   void _schedule(String kw) {
     _debounce?.cancel();
     _seq++;
@@ -183,38 +199,321 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
     setState(() {
       _hits = const <RemoteBook>[];
       _loading = false;
+      _loadingPlugins = false;
       _error = null;
       _networkFailed = false;
     });
   }
 
+  String _headTerm(String kw) {
+    final terms = Query.terms(kw);
+    final queries = <String>{...terms, ...Query.expand(kw, _dictionary)}
+        .where((t) => t.trim().isNotEmpty)
+        .take(Query.maxTerms + 1)
+        .toList(growable: false);
+    return queries.firstWhere(
+      (t) => RegExp(r'[\u4e00-\u9fa5]').hasMatch(t),
+      orElse: () => kw.trim(),
+    );
+  }
+
+  List<RemoteBook> _mergeBooks(
+    String kw,
+    List<RemoteBook> first,
+    List<RemoteBook> second,
+  ) {
+    final queries = <String>{
+      ...Query.terms(kw),
+      ...Query.expand(kw, _dictionary),
+    }.where((t) => t.trim().isNotEmpty).toList(growable: false);
+    final seen = <String>{};
+    final out = <RemoteBook>[];
+    for (final list in <List<RemoteBook>>[first, second]) {
+      for (final r in list) {
+        if (!seen.add(Query.bookKey(r.title, r.artist))) continue;
+        out.add(r);
+      }
+    }
+    out.sort((a, b) {
+      final byScore = Query.score(b.title, b.artist, queries)
+          .compareTo(Query.score(a.title, a.artist, queries));
+      if (byScore != 0) return byScore;
+      return b.heat.compareTo(a.heat);
+    });
+    return out;
+  }
+
   Future<void> _run(String kw) async {
     _debounce?.cancel();
     final seq = ++_seq;
+    // 若先前选中的插件已被禁用或删掉，自动回退到「全部」。
+    if (_sourceFilter != _kFilterAll &&
+        _sourceFilter != _kFilterBuiltin &&
+        _selectedPlugin == null) {
+      _sourceFilter = _kFilterAll;
+    }
+
+    final selectedPlugin = _selectedPlugin;
+    final hub = _hub;
+    final hasPlugins = hub != null && hub.enabledPlugins.isNotEmpty;
+
     setState(() {
       _loading = true;
+      _loadingPlugins =
+          _sourceFilter == _kFilterAll && hasPlugins && widget.service == null;
       _error = null;
       _networkFailed = false;
     });
-    try {
-      final hits = await _svc.search(kw, dictionary: _dictionary);
+
+    // 1) 选中单个听书插件：只查这一个，不唤醒其他插件也不等内置源。
+    if (selectedPlugin != null && hub != null) {
+      try {
+        final head = _headTerm(kw);
+        final books = await hub.searchSinglePlugin(
+          selectedPlugin,
+          head,
+          limit: 20,
+          timeout: const Duration(seconds: 6),
+        );
+        if (!mounted || seq != _seq) return;
+        setState(() {
+          _hits = books;
+          _shown = 30;
+          _loading = false;
+          _loadingPlugins = false;
+          _networkFailed = false;
+          _error = books.isEmpty
+              ? '「${selectedPlugin.name}」未找到与「$kw」相关的内容'
+              : null;
+        });
+      } catch (_) {
+        if (!mounted || seq != _seq) return;
+        setState(() {
+          _hits = const <RemoteBook>[];
+          _loading = false;
+          _loadingPlugins = false;
+          _networkFailed = true;
+          _error = '「${selectedPlugin.name}」响应超时，请稍后重试';
+        });
+      }
+      return;
+    }
+
+    // 2) 仅查内置听书源（或外部注入了测试 service）。
+    if (_sourceFilter == _kFilterBuiltin || !hasPlugins || widget.service != null) {
+      try {
+        final hits = _sourceFilter == _kFilterBuiltin && widget.service == null
+            ? await _svc.searchBuiltin(kw, dictionary: _dictionary)
+            : await _svc.search(kw, dictionary: _dictionary);
+        if (!mounted || seq != _seq) return;
+        setState(() {
+          _hits = hits.books;
+          _shown = 30;
+          _loading = false;
+          _loadingPlugins = false;
+          _networkFailed = false;
+          _error = hits.books.isEmpty ? '未找到与「$kw」相关的内容' : null;
+        });
+      } catch (_) {
+        if (!mounted || seq != _seq) return;
+        setState(() {
+          _hits = const <RemoteBook>[];
+          _loading = false;
+          _loadingPlugins = false;
+          _networkFailed = true;
+          _error = '网络响应超时，请稍后重试';
+        });
+      }
+      return;
+    }
+
+    // 3) 「全部」模式（有已启用听书插件）：内置源与插件并行，先到先上屏，绝不死等慢插件。
+    final head = _headTerm(kw);
+    var builtinDone = false;
+    var pluginDone = false;
+    var builtinBooks = const <RemoteBook>[];
+    var pluginBooks = const <RemoteBook>[];
+    var builtinFailed = false;
+
+    void syncMerged() {
       if (!mounted || seq != _seq) return;
+      final merged = _mergeBooks(kw, builtinBooks, pluginBooks);
+      final allDone = builtinDone && pluginDone;
       setState(() {
-        _hits = hits.books;
-        _shown = 30;
-        _loading = false;
-        _networkFailed = false;
-        _error = hits.books.isEmpty ? '未找到与「$kw」相关的内容' : null;
-      });
-    } catch (_) {
-      if (!mounted || seq != _seq) return;
-      setState(() {
-        _hits = const <RemoteBook>[];
-        _loading = false;
-        _networkFailed = true;
-        _error = '网络响应超时，请稍后重试';
+        _hits = merged;
+        if (_shown < 30) _shown = 30;
+        _loading = !allDone && merged.isEmpty;
+        _loadingPlugins = !pluginDone;
+        if (allDone) {
+          _networkFailed = merged.isEmpty && builtinFailed;
+          _error = merged.isEmpty
+              ? (builtinFailed ? '网络响应超时，请稍后重试' : '未找到与「$kw」相关的内容')
+              : null;
+        }
       });
     }
+
+    final builtinFuture = _svc
+        .searchBuiltin(kw, dictionary: _dictionary)
+        .then((hits) {
+      builtinBooks = hits.books;
+      builtinDone = true;
+      syncMerged();
+    }).catchError((Object _) {
+      builtinFailed = true;
+      builtinDone = true;
+      syncMerged();
+    });
+
+    final pluginFuture = hub
+        .searchBooks(
+      head,
+      limitPerPlugin: 10,
+      perPluginTimeout: const Duration(milliseconds: 3000),
+      totalBudget: const Duration(milliseconds: 4000),
+    )
+        .then((books) {
+      pluginBooks = books;
+      pluginDone = true;
+      syncMerged();
+    }).catchError((Object _) {
+      pluginDone = true;
+      syncMerged();
+    });
+
+    await Future.wait<void>(<Future<void>>[builtinFuture, pluginFuture]);
+  }
+
+  void _pickSourceFilter(String next) {
+    if (_sourceFilter == next) return;
+    HapticFeedback.selectionClick();
+    setState(() => _sourceFilter = next);
+    final kw = widget.keyword.trim();
+    if (kw.length >= 2) {
+      unawaited(_run(kw));
+    }
+  }
+
+  Future<void> _showSourcePicker(bool dark, double tracking) async {
+    final plugins = _enabledPlugins;
+    final options = <({String id, String title, String? subtitle})>[
+      (
+        id: _kFilterAll,
+        title: '全部',
+        subtitle: plugins.isEmpty
+            ? '内置听书源'
+            : '内置源 + ${plugins.length} 个已启用插件',
+      ),
+      (
+        id: _kFilterBuiltin,
+        title: '内置源',
+        subtitle: '酷我 / 蜻蜓 / 回声 / B站',
+      ),
+      for (final p in plugins)
+        (
+          id: p.id,
+          title: p.name,
+          subtitle: p.version.isNotEmpty ? '听书插件 v${p.version}' : '听书插件',
+        ),
+    ];
+
+    HapticFeedback.selectionClick();
+    await showIosModalSheet<void>(
+      context: context,
+      builder: (sheetContext) {
+        final sheetDark = iosIsDark(sheetContext);
+        final brandAccent = MeiloSkin.musicBrandAccent(
+          sheetContext,
+          override: SkinScope.maybeOf(sheetContext)?.accent,
+        );
+        return IosSheetPlate(
+          dark: sheetDark,
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                IosSheetGrip(dark: sheetDark),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.56,
+                  ),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(
+                      IosKit.rowInset,
+                      4,
+                      IosKit.rowInset,
+                      12,
+                    ),
+                    child: IosGroupedCard(
+                      dark: sheetDark,
+                      children: <Widget>[
+                        for (final opt in options)
+                          IosListRow(
+                            key: ValueKey('book-source-option-${opt.id}'),
+                            title: opt.title,
+                            subtitle: opt.subtitle,
+                            trailing: _sourceFilter == opt.id
+                                ? Icon(
+                                    AppIcons.checkmarkAlt,
+                                    size: 18,
+                                    color: brandAccent,
+                                  )
+                                : null,
+                            onTap: () {
+                              Navigator.of(sheetContext).pop();
+                              _pickSourceFilter(opt.id);
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _sourcePickerPill(bool dark, double tracking) {
+    final brandAccent = MeiloSkin.musicBrandAccent(
+      context,
+      override: SkinScope.maybeOf(context)?.accent,
+    );
+    return IosGlassPillButton(
+      key: const ValueKey('book-source-picker'),
+      dark: dark,
+      height: 32,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      quality: GlassQuality.standard,
+      semanticLabel: '$_sourceLabel ▾',
+      onTap: () => _showSourcePicker(dark, tracking),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 120),
+        child: Text(
+          '$_sourceLabel ▾',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: MeiloType.footnote(tracking).copyWith(
+            color: _isFiltered ? brandAccent : MeiloSkin.text(dark),
+            fontWeight: FontWeight.w600,
+            leadingDistribution: TextLeadingDistribution.even,
+          ),
+          strutStyle: const StrutStyle(
+            fontSize: 13,
+            height: 1.2,
+            leadingDistribution: TextLeadingDistribution.even,
+            forceStrutHeight: true,
+          ),
+          textHeightBehavior: const TextHeightBehavior(
+            leadingDistribution: TextLeadingDistribution.even,
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _open(RemoteBook rb) async {
@@ -224,7 +523,6 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
     final biliOpener = widget.onOpenRemote;
     setState(() => _openingId = rb.id);
     try {
-      // B 站的分 P 就是播放列表，只有宿主知道要怎么入队。
       if (rb.sourceId == RemoteBook.bili && biliOpener != null) {
         remember(widget.keyword);
         await biliOpener(rb);
@@ -238,8 +536,8 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
         RemoteBook.kuwoTs => await _svc.kuwo.loadTingshuBook(rb),
         RemoteBook.qtfm => await _svc.qtfm.loadBook(rb),
         RemoteBook.bili => await _svc.bili.loadBook(rb),
-        RemoteBook.mf => (_svc.mfHub ?? widget.mfHub) != null
-            ? await (_svc.mfHub ?? widget.mfHub)!.loadBook(rb)
+        RemoteBook.mf => _hub != null
+            ? await _hub!.loadBook(rb)
             : throw const RemoteCatalogException('未启用听书插件运行时'),
         _ => await _svc.remote.loadBook(rb),
       };
@@ -261,9 +559,6 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
     final tracking = iosTracking(context);
     final kw = widget.keyword.trim();
     if (kw.isEmpty) return _idle(dark, tracking);
-    // 1 个字就搜：源站对单字基本只回噪声（见 _schedule 的 2 字门槛）。但这一屏
-    // 不能落进下面那句「源站没找到」—— 那句是「问过了、没结果」，这里根本没问，
-    // 写出来会让人以为源站连一个字都搜不到。
     if (kw.length < 2) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(
@@ -272,10 +567,17 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
           IosKit.rowInset,
           0,
         ),
-        child: Text(
-          '至少输入 2 个字开始搜索',
-          style: MeiloType.caption1(tracking)
-              .copyWith(color: MeiloSkin.sub(dark)),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                '至少输入 2 个字开始搜索',
+                style: MeiloType.caption1(tracking)
+                    .copyWith(color: MeiloSkin.sub(dark)),
+              ),
+            ),
+            if (_hub != null) _sourcePickerPill(dark, tracking),
+          ],
         ),
       );
     }
@@ -290,17 +592,22 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
         ),
         child: Row(
           children: <Widget>[
-            SizedBox(
+            const SizedBox(
               width: 12,
               height: 12,
-              child: const CupertinoActivityIndicator(radius: 7),
+              child: CupertinoActivityIndicator(radius: 7),
             ),
             const SizedBox(width: 8),
-            Text(
-              '正在搜索各平台内容…',
-              style: MeiloType.caption1(tracking)
-                  .copyWith(color: MeiloSkin.faint(dark)),
+            Expanded(
+              child: Text(
+                _selectedPlugin != null
+                    ? '正在搜索「${_selectedPlugin!.name}」…'
+                    : '正在搜索各平台内容…',
+                style: MeiloType.caption1(tracking)
+                    .copyWith(color: MeiloSkin.faint(dark)),
+              ),
             ),
+            if (_hub != null) _sourcePickerPill(dark, tracking),
           ],
         ),
       );
@@ -316,10 +623,17 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text(
-              _error ?? '源站没找到「$kw」',
-              style: MeiloType.caption1(tracking)
-                  .copyWith(color: MeiloSkin.sub(dark)),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    _error ?? '源站没找到「$kw」',
+                    style: MeiloType.caption1(tracking)
+                        .copyWith(color: MeiloSkin.sub(dark)),
+                  ),
+                ),
+                if (_hub != null) _sourcePickerPill(dark, tracking),
+              ],
             ),
             if (_networkFailed) ...<Widget>[
               const SizedBox(height: 12),
@@ -345,7 +659,7 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        if (_loading || _error != null)
+        if (_loadingPlugins || _loading || _error != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(
               IosKit.rowInset,
@@ -353,13 +667,34 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
               IosKit.rowInset,
               0,
             ),
-            child: Text(
-              _loading ? '正在补问源站…' : (_error ?? ''),
-              style: MeiloType.caption1(tracking)
-                  .copyWith(color: MeiloSkin.faint(dark)),
+            child: Row(
+              children: <Widget>[
+                if (_loadingPlugins || _loading) ...<Widget>[
+                  const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CupertinoActivityIndicator(radius: 6),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Text(
+                    _loadingPlugins
+                        ? '正在补充听书插件结果…'
+                        : (_loading ? '正在补问源站…' : (_error ?? '')),
+                    style: MeiloType.caption1(tracking)
+                        .copyWith(color: MeiloSkin.faint(dark)),
+                  ),
+                ),
+              ],
             ),
           ),
-        _sectionHeader('有声书（${_hits.length}）', tracking, dark),
+        _sectionHeader(
+          '有声书（${_hits.length}）',
+          tracking,
+          dark,
+          trailing: _hub != null ? _sourcePickerPill(dark, tracking) : null,
+        ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
           child: IosGroupedCard(
@@ -381,88 +716,87 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
     );
   }
 
-  /// Apple Music Title-3 分组标题：20 / w700 / -0.35 字距 / 正文墨色。
-  ///
-  /// 热门搜索、历史搜索、试试这些、有声书（N）全走这一处，空态与结果面
-  /// 不再出现「小灰 footnote」与「粗标题」混排。
-  Widget _sectionHeader(String text, double tracking, bool dark) {
-    return Text(
-      text,
-      style: MeiloType.title3(tracking).copyWith(
-        color: MeiloSkin.text(dark),
-        fontWeight: FontWeight.w700,
-        letterSpacing: -0.35,
+  /// 与 MusicSearchView._sectionHeading 完全对齐的分组标题与左右边距。
+  Widget _sectionHeader(
+    String text,
+    double tracking,
+    bool dark, {
+    Widget? trailing,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        IosKit.rowInset,
+        20,
+        IosKit.rowInset,
+        8,
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              text,
+              style: MeiloType.title3(tracking).copyWith(
+                color: MeiloSkin.text(dark),
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.35,
+              ),
+            ),
+          ),
+          if (trailing != null) ...<Widget>[const SizedBox(width: 12), trailing],
+        ],
       ),
     );
   }
 
-  /// 空态：热搜 + 历史 + 演播者种子。热搜是真的（酷我听书接口），历史是
-  /// 用户自己搜过的；两样都取不到时才只剩种子。
+  /// 空态布局与音乐搜索面保持一致：历史在上，热门在下（右侧挂来源筛选药丸）。
   Widget _idle(bool dark, double tracking) {
-    // Apple Music 的空态种子词：带一枚细小搜索字形 + 发丝玻璃边的胶囊。
-    Widget chips(List<String> words) => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: <Widget>[
-          for (final q in words)
-            SurfaceChip(
-              label: q,
-              dark: dark,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-              labelStyle: MeiloType.footnote(tracking).copyWith(
-                color: MeiloSkin.text(dark),
-                fontWeight: FontWeight.w500,
-              ),
-              onTap: () => widget.onPickKeyword(q),
-            ),
-        ],
-      ),
+    final brandAccent = MeiloSkin.musicBrandAccent(
+      context,
+      override: SkinScope.maybeOf(context)?.accent,
     );
+    Widget chips(List<String> words) => Padding(
+          padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final q in words)
+                SurfaceChip(
+                  label: q,
+                  dark: dark,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 7,
+                  ),
+                  labelStyle: MeiloType.footnote(tracking).copyWith(
+                    color: MeiloSkin.text(dark),
+                    fontWeight: FontWeight.w500,
+                  ),
+                  onTap: () => widget.onPickKeyword(q),
+                ),
+            ],
+          ),
+        );
+    final hasHot = _hot.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        if (_hot.isNotEmpty) ...[
-          _sectionHeader('热门搜索', tracking, dark),
-          chips(_hot),
-          const SizedBox(height: 18),
-        ],
         if (_history.isNotEmpty) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              IosKit.rowInset,
-              2,
-              IosKit.rowInset,
-              10,
-            ),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: _sectionHeader('历史搜索', tracking, dark),
+          _sectionHeader(
+            '历史搜索',
+            tracking,
+            dark,
+            trailing: Pressable(
+              onTap: _clearHistory,
+              builder: (context, pressed) => Text(
+                '清空',
+                style: MeiloType.subheadline(tracking).copyWith(
+                  color: pressed ? MeiloSkin.text(dark) : brandAccent,
+                  fontWeight: FontWeight.w500,
                 ),
-                Pressable(
-                  onTap: _clearHistory,
-                  builder: (context, pressed) => Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 2,
-                    ),
-                    child: Text(
-                      '清空',
-                      style: MeiloType.subheadline(tracking).copyWith(
-                        color: pressed
-                            ? MeiloSkin.text(dark)
-                            : MeiloSkin.musicBrandAccent(context),
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
-          // 干净的历史行：裸时计图标 + 15/w500 词 + 尾部细箭头。
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: IosKit.rowInset),
             child: IosGroupedCard(
@@ -476,7 +810,6 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
                       color: MeiloSkin.sub(dark),
                     ),
                     title: q,
-                    // IosListRow 的正文就是 15sp；这里只定 w500 与文字色。
                     titleColor: MeiloSkin.text(dark),
                     titleWeight: FontWeight.w500,
                     trailing: Icon(
@@ -489,9 +822,24 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
               ],
             ),
           ),
-          const SizedBox(height: 18),
         ],
-        _sectionHeader('试试这些', tracking, dark),
+        if (hasHot) ...[
+          _sectionHeader(
+            '热门搜索',
+            tracking,
+            dark,
+            trailing: _hub != null ? _sourcePickerPill(dark, tracking) : null,
+          ),
+          chips(_hot),
+        ],
+        _sectionHeader(
+          '试试这些',
+          tracking,
+          dark,
+          trailing: !hasHot && _hub != null
+              ? _sourcePickerPill(dark, tracking)
+              : null,
+        ),
         chips(_seedQueries),
       ],
     );
@@ -513,10 +861,10 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
       title: rb.title,
       subtitle: bits.isEmpty ? null : bits.join(' · '),
       trailing: opening
-          ? SizedBox(
+          ? const SizedBox(
               width: 16,
               height: 16,
-              child: const CupertinoActivityIndicator(radius: 8),
+              child: CupertinoActivityIndicator(radius: 8),
             )
           : Icon(AppIcons.chevronRight, size: 18, color: MeiloSkin.faint(dark)),
       enabled: _openingId == null,
@@ -524,7 +872,6 @@ class BookSearchSurfaceState extends State<BookSearchSurface> {
     );
   }
 
-  /// 播放量写「12.3 万」；不足一万照原数。
   static String _wan(int play) {
     if (play < 10000) return '$play';
     final v = play / 10000;

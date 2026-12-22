@@ -1251,17 +1251,23 @@ class MusicSearchViewState extends State<MusicSearchView>
       key: const ValueKey('search-filter-visible'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        // 1) iOS 26 玻璃范围切换器：全网 | 音乐库（仅音乐面）。
-        if (_surface == _Surface.music)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              IosKit.rowInset,
-              0,
-              IosKit.rowInset,
-              12,
-            ),
-            child: _scopeSwitch(dark, tracking),
-          ),
+        // 1) iOS 26 玻璃范围切换器：全网 | 音乐库（仅音乐面；切听书时平滑收起不生硬跳动）。
+        AnimatedSize(
+          duration: Motion.of(context, Motion.fast),
+          curve: Motion.standard,
+          alignment: Alignment.topCenter,
+          child: _surface == _Surface.music
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    IosKit.rowInset,
+                    0,
+                    IosKit.rowInset,
+                    12,
+                  ),
+                  child: _scopeSwitch(dark, tracking),
+                )
+              : const SizedBox.shrink(),
+        ),
         // 2) 全网作用域（含听书面）：单行轻量类型药丸条，随时可在歌曲/歌单/专辑/
         //    艺术家/听书之间一键切换；音乐面有词时右侧并一枚紧凑来源药丸。
         if (_scope == _SearchScope.online)
@@ -1747,7 +1753,7 @@ class MusicSearchViewState extends State<MusicSearchView>
   void _openBookSurface() {
     if (_surface == _Surface.book) return;
     HapticFeedback.selectionClick();
-    _dismissIme();
+    // 作为同页子 Tab 切换时不强收键盘，避免打字中途点「听书」像跳了新页。
     setState(() {
       _surface = _Surface.book;
       _seq++;

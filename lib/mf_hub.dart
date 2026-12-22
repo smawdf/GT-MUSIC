@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'mf_isolate.dart';
 import 'mf_plugin.dart';
 import 'mf_sandbox.dart';
 import 'models.dart';
@@ -11,8 +12,10 @@ const String kMfRidPrefix = 'mf:';
 const String kMfSpecId = 'mf.plugin';
 
 const int kMfDefaultMaxSandboxes = 4;
+const int kMfDefaultMaxSearchConcurrency = 3;
 const Duration kMfDefaultIdleTtl = Duration(minutes: 5);
 const Duration kMfSearchCooldown = Duration(seconds: 60);
+const Duration kMfDefaultSearchTotalBudget = Duration(milliseconds: 4000);
 
 typedef MfCodeLoader = Future<String?> Function(MfPluginEntry entry);
 
@@ -48,12 +51,17 @@ final class MfHub {
     this._preload,
     this.defaultTimeout = const Duration(seconds: 12),
     int maxActiveSandboxes = kMfDefaultMaxSandboxes,
+    int maxSearchConcurrency = kMfDefaultMaxSearchConcurrency,
     Duration? sandboxIdleTtl = kMfDefaultIdleTtl,
     this.searchCooldown = kMfSearchCooldown,
+    bool? useIsolateWorker,
   })  : _plugins = List<MfPluginEntry>.from(plugins),
         _maxActiveSandboxes = maxActiveSandboxes < 1 ? 1 : maxActiveSandboxes,
+        _maxSearchConcurrency = maxSearchConcurrency < 1 ? 1 : maxSearchConcurrency,
         // ignore: prefer_initializing_formals
         _sandboxIdleTtl = sandboxIdleTtl,
+        _useIsolateWorker =
+            useIsolateWorker ?? (_engineFactory == null && _fetch == null),
         _loadCode = loadCode ??
             ((entry) async =>
                 await (store ?? MfPluginStore()).readCode(entry));
@@ -64,13 +72,23 @@ final class MfHub {
   final String? _preload;
   final Duration defaultTimeout;
   final int _maxActiveSandboxes;
+  final int _maxSearchConcurrency;
   final Duration? _sandboxIdleTtl;
   final Duration searchCooldown;
+  final bool _useIsolateWorker;
+  MfIsolateWorker? _worker;
   final LinkedHashMap<String, Future<MfSandbox>> _sandboxes =
       LinkedHashMap<String, Future<MfSandbox>>();
+  final Map<String, int> _inFlightSandboxes = <String, int>{};
   final Map<String, Timer> _sandboxIdleTimers = <String, Timer>{};
   Future<void> _initGate = Future<void>.value();
   final Map<String, DateTime> _searchCooldownUntil = <String, DateTime>{};
+
+  MfIsolateWorker _ensureWorker() => _worker ??= MfIsolateWorker(
+        maxActiveSandboxes: _maxActiveSandboxes,
+        sandboxIdleTtl: _sandboxIdleTtl,
+        preload: _preload,
+      );
 
   List<MfPluginEntry> _plugins;
   List<MfPluginEntry> get plugins => List<MfPluginEntry>.unmodifiable(_plugins);
@@ -92,7 +110,7 @@ final class MfHub {
     final oldById = <String, MfPluginEntry>{
       for (final entry in _plugins) entry.id: entry,
     };
-    for (final id in _sandboxes.keys.toList(growable: false)) {
+    for (final id in <String>{..._sandboxes.keys, ...oldById.keys}) {
       final old = oldById[id];
       final now = nextById[id];
       if (old == null ||
@@ -102,6 +120,7 @@ final class MfHub {
           old.updatedAt != now.updatedAt ||
           !_sameVariables(old.userVariableValues, now.userVariableValues)) {
         _disposeSandbox(id);
+        _worker?.evict(id);
         _searchCooldownUntil.remove(id);
       }
     }
@@ -132,6 +151,20 @@ final class MfHub {
     );
   }
 
+  void _evictIdleOverflow() {
+    while (_sandboxes.length > _maxActiveSandboxes) {
+      String? victim;
+      for (final id in _sandboxes.keys) {
+        if ((_inFlightSandboxes[id] ?? 0) <= 0) {
+          victim = id;
+          break;
+        }
+      }
+      if (victim == null) break;
+      _disposeSandbox(victim);
+    }
+  }
+
   void _touchSandbox(String id) {
     final future = _sandboxes.remove(id);
     if (future == null) return;
@@ -139,7 +172,11 @@ final class MfHub {
     final ttl = _sandboxIdleTtl;
     if (ttl == null) return;
     _sandboxIdleTimers.remove(id)?.cancel();
-    _sandboxIdleTimers[id] = Timer(ttl, () => _disposeSandbox(id));
+    _sandboxIdleTimers[id] = Timer(ttl, () {
+      if ((_inFlightSandboxes[id] ?? 0) <= 0) {
+        _disposeSandbox(id);
+      }
+    });
   }
 
   Future<MfSandbox> _sandboxFor(MfPluginEntry entry) {
@@ -148,9 +185,7 @@ final class MfHub {
       _touchSandbox(entry.id);
       return existing;
     }
-    while (_sandboxes.length >= _maxActiveSandboxes) {
-      _disposeSandbox(_sandboxes.keys.first);
-    }
+    _evictIdleOverflow();
     final future = _buildSandbox(entry);
     _sandboxes[entry.id] = future;
     future.then(
@@ -164,6 +199,34 @@ final class MfHub {
     );
     _touchSandbox(entry.id);
     return future;
+  }
+
+  Future<T> _withLocalSandbox<T>(
+    MfPluginEntry entry,
+    Future<T> Function(MfSandbox sandbox) action,
+  ) async {
+    _inFlightSandboxes[entry.id] = (_inFlightSandboxes[entry.id] ?? 0) + 1;
+    try {
+      final sandbox = await _sandboxFor(entry);
+      return await action(sandbox);
+    } finally {
+      final left = (_inFlightSandboxes[entry.id] ?? 1) - 1;
+      if (left <= 0) {
+        _inFlightSandboxes.remove(entry.id);
+      } else {
+        _inFlightSandboxes[entry.id] = left;
+      }
+      _touchSandbox(entry.id);
+      _evictIdleOverflow();
+    }
+  }
+
+  Future<String> _requireCode(MfPluginEntry entry) async {
+    final code = await _loadCode(entry);
+    if (code == null || code.isEmpty) {
+      throw MfSandboxError('插件代码为空：${entry.name}', kind: MfErrorKind.load);
+    }
+    return code;
   }
 
   Future<MfSandbox> _buildSandbox(MfPluginEntry entry) async {
@@ -216,6 +279,7 @@ final class MfHub {
     String keyword, {
     int limitPerPlugin = 12,
     Duration perPluginTimeout = const Duration(seconds: 6),
+    Duration? totalBudget = kMfDefaultSearchTotalBudget,
   }) async {
     if (keyword.isEmpty) return const <RemoteBook>[];
     final active = enabledPlugins;
@@ -226,12 +290,42 @@ final class MfHub {
       return until == null || !until.isAfter(now);
     }).toList(growable: false);
     if (eligible.isEmpty) return const <RemoteBook>[];
-    final groups = await Future.wait<List<RemoteBook>>(
-      eligible.map((entry) => _searchOne(entry, keyword, limitPerPlugin, perPluginTimeout)),
+
+    // 限流并发（默认同时最多 3 个插件）+ 整次搜索总预算，避免多插件同时启动
+    // 争抢资源或被单个慢插件把结果列表拖死。
+    final sw = Stopwatch()..start();
+    final out = <RemoteBook>[];
+    var cursor = 0;
+
+    Future<void> workerLoop() async {
+      while (true) {
+        if (totalBudget != null && sw.elapsed >= totalBudget) return;
+        final idx = cursor++;
+        if (idx >= eligible.length) return;
+        final entry = eligible[idx];
+        var budgetLeft = perPluginTimeout;
+        if (totalBudget != null) {
+          final rem = totalBudget - sw.elapsed;
+          if (rem <= Duration.zero) return;
+          if (rem < budgetLeft) budgetLeft = rem;
+        }
+        final group = await _searchOne(entry, keyword, limitPerPlugin, budgetLeft);
+        out.addAll(group);
+      }
+    }
+
+    final workerCount = eligible.length < _maxSearchConcurrency
+        ? eligible.length
+        : _maxSearchConcurrency;
+    final allDone = Future.wait<void>(
+      List<Future<void>>.generate(workerCount, (_) => workerLoop()),
     );
-    return <RemoteBook>[
-      for (final group in groups) ...group,
-    ];
+    if (totalBudget == null) {
+      await allDone;
+    } else {
+      await allDone.timeout(totalBudget, onTimeout: () => const <void>[]);
+    }
+    return out;
   }
 
   /// Search a single plugin regardless of its [MfPluginEntry.enabled] flag,
@@ -244,14 +338,46 @@ final class MfHub {
     Duration timeout = const Duration(seconds: 10),
   }) async {
     if (keyword.isEmpty) return const <RemoteBook>[];
-    final sandbox = await _sandboxFor(entry);
-    final searchType = sandbox.meta.preferredBookSearchType;
-    final page = await sandbox.search(
-      keyword,
-      page: 1,
-      type: searchType,
-      timeout: timeout,
-    );
+    late final String searchType;
+    late final MfSearchPage page;
+    if (_useIsolateWorker) {
+      final code = await _requireCode(entry).timeout(
+        timeout,
+        onTimeout: () => throw MfSandboxError(
+          '读取插件代码超时（${timeout.inMilliseconds}ms）',
+          kind: MfErrorKind.timeout,
+        ),
+      );
+      final res = await _ensureWorker().search(
+        pluginId: entry.id,
+        code: code,
+        userVariables: entry.userVariableValues,
+        keyword: keyword,
+        page: 1,
+        timeout: timeout,
+      );
+      searchType = res.searchType;
+      page = res.page;
+    } else {
+      final res = await _withLocalSandbox(entry, (sandbox) async {
+        final st = sandbox.meta.preferredBookSearchType;
+        final p = await sandbox.search(
+          keyword,
+          page: 1,
+          type: st,
+          timeout: timeout,
+        );
+        return (searchType: st, page: p);
+      }).timeout(
+        timeout,
+        onTimeout: () => throw MfSandboxError(
+          '插件搜索超时（${timeout.inMilliseconds}ms）',
+          kind: MfErrorKind.timeout,
+        ),
+      );
+      searchType = res.searchType;
+      page = res.page;
+    }
     final books = <RemoteBook>[];
     for (final item in page.data.take(limit)) {
       final book = _bookFromItem(entry, item, searchType: searchType);
@@ -387,7 +513,6 @@ final class MfHub {
     if (kind != 'a' && kind != 's') {
       throw RemoteCatalogException('未知的 MF 书籍类型：$kind');
     }
-    final sandbox = await _sandboxFor(entry);
     final bookId = book.id;
     final item = _bookPayloads[bookId] ??= <String, Object?>{
       'id': rawId,
@@ -397,42 +522,68 @@ final class MfHub {
     final episodes = <Map<String, dynamic>>[];
     final seen = <String>{};
     final sw = Stopwatch()..start();
-    for (var page = 1; page <= maxPages; page++) {
-      Duration callTimeout = pageTimeout;
-      if (page >= 2) {
-        if (sw.elapsed >= totalBudget) break;
-        final rem = totalBudget - sw.elapsed;
-        if (rem < const Duration(milliseconds: 800)) {
-          callTimeout = const Duration(milliseconds: 800);
-        } else if (rem < pageTimeout) {
-          callTimeout = rem;
+
+    Future<void> collectPages(
+      Future<MfAlbumResult> Function(int page, Duration callTimeout) fetchPage,
+    ) async {
+      for (var page = 1; page <= maxPages; page++) {
+        Duration callTimeout = pageTimeout;
+        if (page >= 2) {
+          if (sw.elapsed >= totalBudget) break;
+          final rem = totalBudget - sw.elapsed;
+          if (rem < const Duration(milliseconds: 800)) {
+            callTimeout = const Duration(milliseconds: 800);
+          } else if (rem < pageTimeout) {
+            callTimeout = rem;
+          }
         }
-      }
-      late final MfAlbumResult result;
-      try {
-        if (kind == 'a') {
-          result = await sandbox.getAlbumInfo(item, page: page, timeout: callTimeout);
-        } else {
-          result = await sandbox.getMusicSheetInfo(item, page: page, timeout: callTimeout);
+        late final MfAlbumResult result;
+        try {
+          result = await fetchPage(page, callTimeout);
+        } on Object {
+          // 第 2 页起失败时保留已取到的回目，不让整本书失败。
+          if (page >= 2 && episodes.isNotEmpty) break;
+          rethrow;
         }
-      } on Object {
-        // 第 2 页起失败时保留已取到的回目，不让整本书失败。
-        if (page >= 2 && episodes.isNotEmpty) break;
-        rethrow;
+        for (final track in result.musicList) {
+          final trackId = _firstString(track, const <String>['id', 'musicId', 'songId', 'rid']);
+          if (trackId.isEmpty || !seen.add(trackId)) continue;
+          final trackRid = '$kMfRidPrefix${entry.id}:$trackId';
+          _rememberTrack(trackRid, track);
+          episodes.add(<String, dynamic>{
+            'index': episodes.length + 1,
+            'rid': trackRid,
+            'name': _firstString(track, const <String>['title', 'name', 'songName']),
+            'duration': (track['duration'] as num?)?.toInt() ?? 0,
+          });
+        }
+        if (result.isEnd || result.musicList.isEmpty) break;
       }
-      for (final track in result.musicList) {
-        final trackId = _firstString(track, const <String>['id', 'musicId', 'songId', 'rid']);
-        if (trackId.isEmpty || !seen.add(trackId)) continue;
-        final trackRid = '$kMfRidPrefix${entry.id}:$trackId';
-        _rememberTrack(trackRid, track);
-        episodes.add(<String, dynamic>{
-          'index': episodes.length + 1,
-          'rid': trackRid,
-          'name': _firstString(track, const <String>['title', 'name', 'songName']),
-          'duration': (track['duration'] as num?)?.toInt() ?? 0,
+    }
+
+    if (_useIsolateWorker) {
+      final code = await _requireCode(entry);
+      final worker = _ensureWorker();
+      await collectPages(
+        (page, callTimeout) => worker.loadCollection(
+          pluginId: entry.id,
+          code: code,
+          userVariables: entry.userVariableValues,
+          kind: kind,
+          item: item,
+          page: page,
+          timeout: callTimeout,
+        ),
+      );
+    } else {
+      await _withLocalSandbox(entry, (sandbox) {
+        return collectPages((page, callTimeout) {
+          if (kind == 'a') {
+            return sandbox.getAlbumInfo(item, page: page, timeout: callTimeout);
+          }
+          return sandbox.getMusicSheetInfo(item, page: page, timeout: callTimeout);
         });
-      }
-      if (result.isEnd || result.musicList.isEmpty) break;
+      });
     }
     if (episodes.isEmpty) {
       throw const RemoteCatalogException('这本书在插件里没有可取的回目');
@@ -464,12 +615,27 @@ final class MfHub {
         kind: SourceErrorKind.parse,
       );
     }
-    final sandbox = await _sandboxFor(entry);
     final item = _trackPayloads[rid] ?? <String, Object?>{
       'id': parsed.trackId,
       'platform': entry.platform,
     };
-    final src = await sandbox.getMediaSource(item, timeout: timeout ?? defaultTimeout);
+    final callTimeout = timeout ?? defaultTimeout;
+    late final MfMediaSource src;
+    if (_useIsolateWorker) {
+      final code = await _requireCode(entry);
+      src = await _ensureWorker().getMediaSource(
+        pluginId: entry.id,
+        code: code,
+        userVariables: entry.userVariableValues,
+        item: item,
+        timeout: callTimeout,
+      );
+    } else {
+      src = await _withLocalSandbox(
+        entry,
+        (sandbox) => sandbox.getMediaSource(item, timeout: callTimeout),
+      );
+    }
     final url = src.url;
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
       throw SourceException(
@@ -494,6 +660,8 @@ final class MfHub {
       );
 
   void dispose() {
+    _worker?.dispose();
+    _worker = null;
     for (final id in _sandboxes.keys.toList(growable: false)) {
       _disposeSandbox(id);
     }
@@ -501,6 +669,7 @@ final class MfHub {
       timer.cancel();
     }
     _sandboxIdleTimers.clear();
+    _inFlightSandboxes.clear();
     _searchCooldownUntil.clear();
     _bookPayloads.clear();
     _trackPayloads.clear();

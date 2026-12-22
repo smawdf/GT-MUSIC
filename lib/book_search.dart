@@ -98,6 +98,36 @@ class BookSearchService {
     List<String> dictionary = const <String>[],
     bool includeSongs = false,
     bool includeBili = true,
+  }) =>
+      _search(
+        keyword,
+        dictionary: dictionary,
+        includeSongs: includeSongs,
+        includeBili: includeBili,
+        includeMf: true,
+      );
+
+  /// 仅检索内置有声书源（不调用听书插件），供增量上屏和「内置源」筛选使用。
+  Future<BookSearchHits> searchBuiltin(
+    String keyword, {
+    List<String> dictionary = const <String>[],
+    bool includeSongs = false,
+    bool includeBili = true,
+  }) =>
+      _search(
+        keyword,
+        dictionary: dictionary,
+        includeSongs: includeSongs,
+        includeBili: includeBili,
+        includeMf: false,
+      );
+
+  Future<BookSearchHits> _search(
+    String keyword, {
+    required List<String> dictionary,
+    required bool includeSongs,
+    required bool includeBili,
+    required bool includeMf,
   }) async {
     // 源站只认一个整串，所以先把输入拆开、把拼音翻回汉字。
     // 「三国 单田芳」拆成两个词各问一次；「sxj」翻成「三侠剑」再问。
@@ -119,7 +149,7 @@ class BookSearchService {
       if (includeSongs)
         netease.search(head, limit: 10).catchError((_) => const <RemoteBook>[]),
       // 插件听书结果与内置源站一视同仁：挂掉只当它返回空。
-      if (mfHub != null)
+      if (includeMf && mfHub != null)
         mfHub!.searchBooks(
           head,
           limitPerPlugin: 10,

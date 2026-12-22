@@ -911,15 +911,24 @@ globalThis.__mf_setup = function (key, userVarsJson, appVersion, os) {
   }
 
   // ---- module loader --------------------------------------------------------
+  function withDefault(mod){
+    if(mod&&(typeof mod==='object'||typeof mod==='function')&&!mod.default){
+      try{mod.default=mod;}catch(e){}
+    }
+    return mod;
+  }
+  var qsMod=withDefault({stringify:qsStringify,parse:qsParse,escape:function(s){return encodeURIComponent(String(s));},unescape:function(s){try{return decodeURIComponent(String(s));}catch(e){return String(s);}}});
+  var cheerioMod=withDefault({load:cheerioLoad});
+  withDefault(axios);withDefault(CryptoJS);withDefault(BigIntWrap);withDefault(HE);withDefault(dayjs);
   function requireModule(name){
     switch(name){
       case 'axios':return axios;
       case 'crypto-js':return CryptoJS;
-      case 'qs':return {stringify:qsStringify,parse:qsParse,escape:function(s){return encodeURIComponent(String(s));},unescape:function(s){try{return decodeURIComponent(String(s));}catch(e){return String(s);}}};
+      case 'qs':return qsMod;
       case 'big-integer':return BigIntWrap;
       case 'he':return HE;
       case 'dayjs':return dayjs;
-      case 'cheerio':return {load:cheerioLoad};
+      case 'cheerio':return cheerioMod;
       default:throw new Error('Unsupported module: '+name);
     }
   }
