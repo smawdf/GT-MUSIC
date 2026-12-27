@@ -7,6 +7,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/app_info.dart';
 import 'package:gt_listen/app_update.dart';
 
+/// 合法 APK 前 4 字节必须是 ZIP 魔数 PK\x03\x04。
+List<int> fakeApk(int length, [int fill = 1]) => <int>[
+      0x50, 0x4B, 0x03, 0x04,
+      ...List<int>.filled(length < 4 ? 0 : length - 4, fill),
+    ];
+
 /// 应用内更新（GitHub Releases）的纯逻辑契约。
 ///
 /// 这一组测试不碰真实网络：release 列表喂 JSON 字符串，下载喂伪造的分块字节流，
@@ -328,7 +334,7 @@ void main() {
           statusCode: 200,
           totalBytes: 40,
           bytes: Stream<List<int>>.fromIterable(<List<int>>[
-            List<int>.filled(10, 1),
+            fakeApk(10, 1),
             List<int>.filled(10, 2),
             List<int>.filled(10, 3),
             List<int>.filled(10, 4),
@@ -355,7 +361,7 @@ void main() {
           statusCode: 200,
           totalBytes: 40,
           bytes: (() async* {
-            yield List<int>.filled(10, 1);
+            yield fakeApk(10, 1);
             await Future<void>.delayed(const Duration(milliseconds: 20));
             yield List<int>.filled(10, 2);
           })(),
@@ -390,7 +396,7 @@ void main() {
           return AppDownloadStream(
             statusCode: 200,
             totalBytes: 40,
-            bytes: Stream<List<int>>.value(List<int>.filled(40, 7)),
+            bytes: Stream<List<int>>.value(fakeApk(40, 7)),
           );
         },
       );
@@ -426,7 +432,7 @@ void main() {
         opener: (_) async => AppDownloadStream(
           statusCode: 200,
           totalBytes: 100,
-          bytes: Stream<List<int>>.value(List<int>.filled(40, 1)),
+          bytes: Stream<List<int>>.value(fakeApk(40, 1)),
         ),
       );
       await expectLater(
@@ -440,10 +446,17 @@ void main() {
     });
 
     test('非 2xx 直接失败，不会把错误页当安装包写盘', () async {
+      var cancelled = 0;
       final service = serviceWith(
         opener: (_) async => AppDownloadStream(
           statusCode: 404,
-          bytes: Stream<List<int>>.value(<int>[1, 2, 3]),
+          bytes: (() async* {
+            try {
+              yield <int>[1, 2, 3];
+            } finally {
+              cancelled++;
+            }
+          })(),
         ),
       );
       await expectLater(
@@ -456,6 +469,39 @@ void main() {
           ),
         ),
       );
+      expect(cancelled, 1, reason: '非 2xx 必须取消流以触发 client.close()');
+    });
+
+    test('非 ZIP 魔数（JSON 报错 / 纯文本 / 空流）判为无效 APK，不留残骸', () async {
+      for (final payload in <List<int>>[
+        '{"error":"rate limit"}'.codeUnits,
+        'not an apk'.codeUnits,
+        <int>[],
+        <int>[0x50, 0x4B],
+      ]) {
+        final service = serviceWith(
+          opener: (_) async => AppDownloadStream(
+            statusCode: 200,
+            totalBytes: 0,
+            bytes: Stream<List<int>>.value(payload),
+          ),
+        );
+        await expectLater(
+          service.downloadAsset(apk(), allowProxyFallback: false),
+          throwsA(
+            isA<AppUpdateException>().having(
+              (e) => e.message,
+              'message',
+              contains('不是有效的 APK'),
+            ),
+          ),
+        );
+        final leftovers = await dir
+            .list()
+            .where((e) => e.path.endsWith('.part') || e.path.endsWith('.apk'))
+            .toList();
+        expect(leftovers, isEmpty);
+      }
     });
 
     test('下载接口返回 HTML 校验页时判失败，不保存成 APK', () async {
@@ -497,11 +543,11 @@ void main() {
       final service = serviceWith(
         opener: (_) async => AppDownloadStream(
           statusCode: 200,
-          totalBytes: 1,
-          bytes: Stream<List<int>>.value(<int>[9]),
+          totalBytes: 4,
+          bytes: Stream<List<int>>.value(fakeApk(1, 9)),
         ),
       );
-      await service.downloadAsset(apk(size: 1));
+      await service.downloadAsset(apk(size: 4));
 
       expect(await stale.exists(), isFalse, reason: '40 分钟前的残骸该删');
       expect(await fresh.exists(), isTrue, reason: '可能是另一个下载的临时文件');
@@ -539,6 +585,44 @@ void main() {
       expect(releases.last.notes, contains('修复 & 改进'));
       expect(releases.last.notes.split('\n'), contains('修复崩溃'));
       expect(releases.last.notes.split('\n'), contains('提升速度'));
+    });
+
+    test('parseAtomFeed 从原始 HTML 提取蓝奏云链接并识别预发布标记', () {
+      const xml = '''<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/123/v1.2.0-4200</id>
+    <link rel="alternate" href="https://github.com/smawdf/GT-MUSIC/releases/tag/v1.2.0-4200"/>
+    <title>GT Music 1.2.0-4200</title>
+    <updated>2026-05-01T00:00:00Z</updated>
+    <content type="html">&lt;p&gt;&lt;a href="https://wwbfc.lanzoue.com/abc"&gt;蓝奏云下载&lt;/a&gt;&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/123/v2.0.0-4201</id>
+    <link rel="alternate" href="https://github.com/smawdf/GT-MUSIC/releases/tag/v2.0.0-4201"/>
+    <title>GT Music 2.0 Beta</title>
+    <updated>2026-06-01T00:00:00Z</updated>
+    <content type="html">&lt;p&gt;蓝奏云：https://wwbfc.lanzoue.com/beta&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/123/v9.9.9-9999</id>
+    <link rel="alternate" href="https://github.com/smawdf/GT-MUSIC/releases/tag/v9.9.9-9999"/>
+    <title>GT Music 9.9.9 正式版</title>
+    <updated>2026-07-01T00:00:00Z</updated>
+    <content type="html">&lt;p&gt;正式发布&lt;/p&gt;</content>
+  </entry>
+</feed>''';
+      final releases = AppRelease.parseAtomFeed(xml);
+      expect(releases.map((r) => r.tag), <String>[
+        'v9.9.9-9999',
+        'v2.0.0-4201',
+        'v1.2.0-4200',
+      ]);
+      expect(releases[2].lanzouUrl, 'https://wwbfc.lanzoue.com/abc');
+      expect(releases[1].lanzouUrl, 'https://wwbfc.lanzoue.com/beta');
+      expect(releases[1].prerelease, isTrue);
+      expect(releases[0].prerelease, isFalse);
+      expect(releases[2].prerelease, isFalse);
     });
 
     test('parseExpandedAssetsHtml 解析 APK 链接与 29.1 MB 大小并忽略 Source code zip', () {
@@ -785,7 +869,7 @@ void main() {
           return AppDownloadStream(
             statusCode: 400,
             totalBytes: 9,
-            bytes: Stream<List<int>>.value(List<int>.filled(9, 1)),
+            bytes: Stream<List<int>>.value(fakeApk(9, 1)),
           );
         },
       );
@@ -814,7 +898,7 @@ void main() {
           statusCode: uri.host == 'h1066.lanosso.com' ? 403 : 200,
           totalBytes: uri.host == 'h1066.lanosso.com' ? 9 : 10,
           bytes: Stream<List<int>>.value(
-            List<int>.filled(uri.host == 'h1066.lanosso.com' ? 9 : 10, 7),
+            fakeApk(uri.host == 'h1066.lanosso.com' ? 9 : 10, 7),
           ),
         ),
       );
@@ -837,7 +921,10 @@ void main() {
         updatesDir: () async => Directory.systemTemp.path,
         downloadOpener: (_) async {
           opened = true;
-          return AppDownloadStream(statusCode: 200, bytes: Stream.empty());
+              return AppDownloadStream(
+                statusCode: 200,
+                bytes: Stream<List<int>>.value(fakeApk(10, 3)),
+              );
         },
       );
       await expectLater(

@@ -2,8 +2,22 @@ import 'dart:async';
 import 'dart:isolate';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 
 import 'mf_sandbox.dart';
+
+/// 供单测注入 worker 启动行为的钩子；默认即 [Isolate.spawn]。
+typedef MfIsolateSpawner = Future<Isolate?> Function(
+  void Function(Map<String, Object?> message) entry,
+  Map<String, Object?> message, {
+  SendPort? onExit,
+  String? debugName,
+});
+
+/// 供单测注入引擎工厂的回调；默认即 [QuickJsMfEngine.create]。
+typedef MfWorkerEngineFactory = MfEngine Function(
+  void Function(Map<String, Object?>) onMessage,
+);
 
 /// 在独立后台 [Isolate] 中运行 QuickJS 听书插件沙箱，彻底避免重度混淆 JS 的
 /// 编译、解密和 JSON/HTML 解析阻塞 Flutter UI 主线程。
@@ -19,16 +33,36 @@ final class MfIsolateWorker {
     this.maxActiveSandboxes = 4,
     this.sandboxIdleTtl = const Duration(minutes: 5),
     String? preload,
-  }) : _preloadOverride = preload;
+    @visibleForTesting MfIsolateSpawner? spawnIsolate,
+    @visibleForTesting this._engineFactory,
+  })  : _preloadOverride = preload,
+        _spawnIsolate = spawnIsolate ?? _defaultIsolateSpawner;
+
+  static Future<Isolate?> _defaultIsolateSpawner(
+    void Function(Map<String, Object?> message) entry,
+    Map<String, Object?> message, {
+    SendPort? onExit,
+    String? debugName,
+  }) =>
+      Isolate.spawn(
+        entry,
+        message,
+        onExit: onExit,
+        debugName: debugName,
+      );
 
   final int maxActiveSandboxes;
   final Duration? sandboxIdleTtl;
   final String? _preloadOverride;
+  final MfWorkerEngineFactory? _engineFactory;
+  final MfIsolateSpawner _spawnIsolate;
 
   Isolate? _isolate;
   SendPort? _workerPort;
   ReceivePort? _responsePort;
   StreamSubscription<Object?>? _responseSub;
+  ReceivePort? _exitPort;
+  StreamSubscription<Object?>? _exitSub;
   Future<SendPort>? _starting;
   int _nextId = 1;
   bool _disposed = false;
@@ -54,16 +88,19 @@ final class MfIsolateWorker {
   }
 
   Future<SendPort> _spawn() async {
+    ReceivePort? readyPort;
+    ReceivePort? responsePort;
+    ReceivePort? exitPort;
     try {
       final preload = _preloadOverride ??
           await rootBundle.loadString(kMfPreloadAsset);
       if (_disposed) {
         throw const MfSandboxError('插件工作线程已释放', kind: MfErrorKind.closed);
       }
-      final readyPort = ReceivePort();
-      final responsePort = ReceivePort();
-      final exitPort = ReceivePort();
-      final isolate = await Isolate.spawn<Map<String, Object?>>(
+      readyPort = ReceivePort();
+      responsePort = ReceivePort();
+      exitPort = ReceivePort();
+      final Isolate? isolate = await _spawnIsolate(
         _mfWorkerEntry,
         <String, Object?>{
           'readyPort': readyPort.sendPort,
@@ -71,19 +108,24 @@ final class MfIsolateWorker {
           'preload': preload,
           'maxActiveSandboxes': maxActiveSandboxes,
           'idleTtlMs': sandboxIdleTtl?.inMilliseconds,
+          'engineFactory': _engineFactory,
         },
-        debugName: 'mf_quickjs_worker',
         onExit: exitPort.sendPort,
+        debugName: 'mf_quickjs_worker',
       );
 
-      final workerPort = await readyPort.first as SendPort;
-      readyPort.close();
+      // 必须在 spawn 返回后立刻同时监听 ready 与 exit：worker 若在发 ready
+      // 之前崩溃，只等 readyPort.first 会永久挂死 _starting 并泄漏端口。
+      final workerPort = await _awaitStartup(
+        isolate: isolate,
+        readyPort: readyPort,
+        responsePort: responsePort,
+        exitPort: exitPort,
+      );
 
       if (_disposed) {
         workerPort.send(const <String, Object?>{'op': 'shutdown'});
-        responsePort.close();
-        exitPort.close();
-        isolate.kill(priority: Isolate.immediate);
+        isolate?.kill(priority: Isolate.immediate);
         throw const MfSandboxError('插件工作线程已释放', kind: MfErrorKind.closed);
       }
 
@@ -91,17 +133,59 @@ final class MfIsolateWorker {
       _workerPort = workerPort;
       _responsePort = responsePort;
       _responseSub = responsePort.listen(_onWorkerMessage);
-      unawaited(exitPort.first.then((_) {
-        exitPort.close();
-        if (identical(_isolate, isolate)) {
-          _resetAfterCrash('插件工作线程意外退出');
-        }
-      }));
+      _exitPort = exitPort;
       return workerPort;
     } catch (e) {
+      _exitSub?.cancel();
+      _exitSub = null;
+      readyPort?.close();
+      responsePort?.close();
+      exitPort?.close();
       _starting = null;
       rethrow;
     }
+  }
+
+  Future<SendPort> _awaitStartup({
+    required Isolate? isolate,
+    required ReceivePort readyPort,
+    required ReceivePort responsePort,
+    required ReceivePort exitPort,
+  }) {
+    final completer = Completer<SendPort>();
+    var ready = false;
+    late final StreamSubscription<Object?> readySub;
+    late final StreamSubscription<Object?> exitSub;
+    exitSub = exitPort.listen((Object? _) {
+      if (!ready) {
+        ready = true;
+        readySub.cancel();
+        readyPort.close();
+        responsePort.close();
+        exitPort.close();
+        if (!completer.isCompleted) {
+          completer.completeError(const MfSandboxError(
+            '插件工作线程启动失败',
+            kind: MfErrorKind.closed,
+          ));
+        }
+        return;
+      }
+      exitPort.close();
+      if (!_disposed && identical(_isolate, isolate)) {
+        _resetAfterCrash('插件工作线程意外退出');
+      }
+    });
+    readySub = readyPort.listen((Object? message) {
+      if (ready || message is! SendPort) return;
+      ready = true;
+      readySub.cancel();
+      readyPort.close();
+      // 同一个 exitPort 订阅继续存活，监听后续 worker 崩溃。
+      _exitSub = exitSub;
+      completer.complete(message);
+    });
+    return completer.future;
   }
 
   void _onWorkerMessage(Object? message) {
@@ -121,6 +205,10 @@ final class MfIsolateWorker {
     _responseSub = null;
     _responsePort?.close();
     _responsePort = null;
+    _exitSub?.cancel();
+    _exitSub = null;
+    _exitPort?.close();
+    _exitPort = null;
     final err = MfSandboxError(reason, kind: MfErrorKind.closed);
     for (final c in _pending.values) {
       if (!c.isCompleted) c.completeError(err);
@@ -311,6 +399,10 @@ final class MfIsolateWorker {
     _responseSub = null;
     _responsePort?.close();
     _responsePort = null;
+    _exitSub?.cancel();
+    _exitSub = null;
+    _exitPort?.close();
+    _exitPort = null;
     final iso = _isolate;
     _isolate = null;
     // 给 worker 一点时间自己 dispose QuickJS 句柄，再兜底 kill。
@@ -349,13 +441,19 @@ void _mfWorkerEntry(Map<String, Object?> boot) {
   final maxSandboxes = (boot['maxActiveSandboxes'] as int? ?? 4).clamp(1, 16);
   final idleTtlMs = boot['idleTtlMs'] as int?;
   final idleTtl = idleTtlMs == null ? null : Duration(milliseconds: idleTtlMs);
+  // 仅单测注入：跨 Isolate 时此字段为 null，走真实 QuickJS 引擎。
+  final MfWorkerEngineFactory engineFactory =
+      boot['engineFactory'] as MfWorkerEngineFactory? ?? QuickJsMfEngine.create;
 
   final commandPort = ReceivePort();
   readyPort.send(commandPort.sendPort);
 
   final cache = <String, _WorkerSandboxEntry>{};
   final inFlight = <String, int>{};
+  final sandboxInFlight = <Future<MfSandbox>, int>{};
   final idleTimers = <String, Timer>{};
+  /// 已从 cache 移除、但仍有在途调用正在使用的旧沙箱；等该沙箱自身引用归零再释放。
+  final retiredSandboxes = <Future<MfSandbox>>{};
   var initGate = Future<void>.value();
 
   String fingerprintOf(String code, Map<String, String> vars) {
@@ -371,11 +469,19 @@ void _mfWorkerEntry(Map<String, Object?> boot) {
     return '${code.length}:${code.hashCode}:${vb.toString().hashCode}';
   }
 
+  void disposeSandboxFuture(Future<MfSandbox> future) {
+    future.then((box) => box.dispose(), onError: (Object _) {});
+  }
+
   void disposeKey(String key) {
     idleTimers.remove(key)?.cancel();
     final entry = cache.remove(key);
     if (entry == null) return;
-    entry.sandbox.then((box) => box.dispose(), onError: (Object _) {});
+    if ((sandboxInFlight[entry.sandbox] ?? 0) > 0) {
+      retiredSandboxes.add(entry.sandbox);
+      return;
+    }
+    disposeSandboxFuture(entry.sandbox);
   }
 
   void evictIdleOverflow() {
@@ -416,9 +522,9 @@ void _mfWorkerEntry(Map<String, Object?> boot) {
       touchKey(pluginId);
       return existing.sandbox;
     }
-    if (existing != null && (inFlight[pluginId] ?? 0) <= 0) {
-      disposeKey(pluginId);
-    }
+    // 指纹变更时无论是否还有在途调用都必须把旧条目摘出 cache：空闲则立刻
+    // 释放，在途则挂进 pendingDispose，避免旧 QuickJS 句柄失去引用泄漏。
+    if (existing != null) disposeKey(pluginId);
     evictIdleOverflow();
 
     final prevGate = initGate;
@@ -431,7 +537,7 @@ void _mfWorkerEntry(Map<String, Object?> boot) {
         return await MfSandbox.create(
           code: code,
           userVariables: vars,
-          engineFactory: QuickJsMfEngine.create,
+          engineFactory: engineFactory,
           preload: preload,
         );
       } finally {
@@ -461,10 +567,24 @@ void _mfWorkerEntry(Map<String, Object?> boot) {
     Future<T> Function(MfSandbox box) action,
   ) async {
     inFlight[pluginId] = (inFlight[pluginId] ?? 0) + 1;
+    Future<MfSandbox>? sandboxFuture;
     try {
-      final box = await acquireSandbox(pluginId, code, vars);
+      sandboxFuture = acquireSandbox(pluginId, code, vars);
+      sandboxInFlight[sandboxFuture] = (sandboxInFlight[sandboxFuture] ?? 0) + 1;
+      final box = await sandboxFuture;
       return await action(box);
     } finally {
+      if (sandboxFuture != null) {
+        final boxLeft = (sandboxInFlight[sandboxFuture] ?? 1) - 1;
+        if (boxLeft <= 0) {
+          sandboxInFlight.remove(sandboxFuture);
+          if (retiredSandboxes.remove(sandboxFuture)) {
+            disposeSandboxFuture(sandboxFuture);
+          }
+        } else {
+          sandboxInFlight[sandboxFuture] = boxLeft;
+        }
+      }
       final left = (inFlight[pluginId] ?? 1) - 1;
       if (left <= 0) {
         inFlight.remove(pluginId);
@@ -511,6 +631,11 @@ void _mfWorkerEntry(Map<String, Object?> boot) {
       for (final k in cache.keys.toList()) {
         disposeKey(k);
       }
+      for (final f in retiredSandboxes.toList()) {
+        disposeSandboxFuture(f);
+      }
+      retiredSandboxes.clear();
+      sandboxInFlight.clear();
       resetMfSharedHttpClient();
       commandPort.close();
       return;
@@ -531,7 +656,7 @@ void _mfWorkerEntry(Map<String, Object?> boot) {
           final box = await MfSandbox.create(
             code: code,
             userVariables: vars,
-            engineFactory: QuickJsMfEngine.create,
+            engineFactory: engineFactory,
             preload: preload,
           );
           try {

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.content.res.AssetFileDescriptor
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -15,6 +16,7 @@ import android.database.Cursor
 import android.provider.OpenableColumns
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.provider.MediaStore
 import android.media.audiofx.Equalizer
@@ -195,10 +197,14 @@ class MainActivity : AudioServiceActivity() {
         MiuiIsland.ensureMediaChannel(applicationContext)
         super.onCreate(savedInstanceState)
         requestHighRefreshRate()
-        requestNotificationPermission()
-        requestAudioReadPermissionIfNeeded()
+        requestStartupPermissions()
         // launchMode=singleTop，冷启动由这里接；热启动走 onNewIntent。
         handleIncomingImportIntent(intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        requestHighRefreshRate()
     }
 
     override fun onResume() {
@@ -328,6 +334,26 @@ class MainActivity : AudioServiceActivity() {
             requestPermissions(arrayOf(audioReadPermission()), 1002)
         } catch (e: Exception) {
             // 权限弹窗失败只是让扫描返回 permissionDenied，不能让启动崩溃。
+        }
+    }
+
+    /// 冷启动时把通知权限与音频读取权限合并成一次 requestPermissions，
+    /// 避免连续两次弹窗被 Android 静默丢弃第二个。
+    private fun requestStartupPermissions() {
+        val missing = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            missing.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (!hasAudioReadPermission()) {
+            missing.add(audioReadPermission())
+        }
+        if (missing.isEmpty()) return
+        try {
+            requestPermissions(missing.toTypedArray(), 1001)
+        } catch (e: Exception) {
+            // 权限弹窗失败不能让启动崩溃。
         }
     }
 
@@ -1169,7 +1195,9 @@ class MainActivity : AudioServiceActivity() {
                 while (true) {
                     val room = MAX_INCOMING_IMPORT_BYTES - total
                     if (room <= 0) {
-                        overLimit = true
+                        // 精确判断是否真的超过上限：再读一个字节即可，
+                        // 恰好等于上限时不应误报超限。
+                        if (stream.read() != -1) overLimit = true
                         break
                     }
                     val read = stream.read(buffer, 0, minOf(buffer.size, room))
@@ -1178,18 +1206,6 @@ class MainActivity : AudioServiceActivity() {
                         out.write(buffer, 0, read)
                         total += read
                     }
-                }
-            }
-            // 再探一个字节判断是否恰好卡在 cap：超限就把标记带回去。
-            if (!overLimit && total == MAX_INCOMING_IMPORT_BYTES) {
-                try {
-                    contentResolver.openInputStream(uri)?.use { probe ->
-                        if (probe.skip(MAX_INCOMING_IMPORT_BYTES.toLong()) == MAX_INCOMING_IMPORT_BYTES.toLong() &&
-                            probe.read() != -1
-                        ) overLimit = true
-                    }
-                } catch (e: Exception) {
-                    // 探不到就按未超限处理，已读的字节照常导入。
                 }
             }
         } catch (e: Exception) {
@@ -1547,6 +1563,31 @@ class MainActivity : AudioServiceActivity() {
 
     /// 当前活跃输出类型：有外接设备（蓝牙 / 有线 / USB）时优先，否则内置扬声器。
     private fun activeOutputType(devices: List<AudioDeviceInfo>): String {
+        // Android 13+ 直接查询媒体属性对应的真实路由设备，比枚举所有已连接设备更准。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+                val mediaDevices = audioManager.getAudioDevicesForAttributes(attrs)
+                if (!mediaDevices.isNullOrEmpty()) {
+                    val mediaTypes = mediaDevices
+                        .map { classifyOutputType(it.type) }
+                        .filter { it != "other" }
+                    if (mediaTypes.isNotEmpty()) {
+                        return when {
+                            mediaTypes.contains("bluetooth") -> "bluetooth"
+                            mediaTypes.contains("wiredHeadset") -> "wiredHeadset"
+                            mediaTypes.contains("usb") -> "usb"
+                            else -> "speaker"
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                // ROM 不支持或拒绝查询：回退到传入的设备列表。
+            }
+        }
         val types = devices.map { classifyOutputType(it.type) }
         return when {
             types.contains("bluetooth") -> "bluetooth"
@@ -1680,25 +1721,42 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
-    /// 唤起系统媒体输出切换面板。Android 11+ 先发 SystemUI 的广播，失败再回退
-    /// 到系统音量面板 / 蓝牙设置 / 声音设置。全部 try/catch，绝不崩。
+    /// 唤起系统媒体输出切换面板。Android 11+ 先发 SystemUI 的公开广播，
+    /// 失败再回退到 Android 10+ 系统音量面板 / 蓝牙设置 / 声音设置。全部 try/catch，绝不崩。
     private fun openSystemOutputPicker(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
-                val intent = Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG")
+                val mediaOutput = Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG")
                     .setPackage("com.android.systemui")
                     .putExtra("package_name", packageName)
-                sendBroadcast(intent)
-                return true
+                val receivers = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.queryBroadcastReceivers(
+                        mediaOutput,
+                        PackageManager.ResolveInfoFlags.of(0),
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.queryBroadcastReceivers(mediaOutput, 0)
+                }
+                // sendBroadcast 对无接收者或权限不足不会抛异常，因此必须先确认
+                // 存在对外暴露的接收者，否则直接回退到系统音量面板。
+                if (receivers.any { it.activityInfo?.exported == true }) {
+                    sendBroadcast(mediaOutput)
+                    return true
+                }
             } catch (e: Exception) {
                 // 部分 ROM 不接受这条隐式广播，继续往下试。
             }
-            try {
-                val intent = Intent(Settings.Panel.ACTION_VOLUME)
-                startActivity(intent)
-                return true
-            } catch (e: Exception) {
-                // 没有 Activity 能处理：继续回退。
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val volumePanel = Intent(Settings.Panel.ACTION_VOLUME)
+            if (volumePanel.resolveActivity(packageManager) != null) {
+                try {
+                    startActivity(volumePanel)
+                    return true
+                } catch (e: Exception) {
+                    // 没有 Activity 能处理：继续回退。
+                }
             }
         }
         val fallbacks = listOf(Settings.ACTION_BLUETOOTH_SETTINGS, Settings.ACTION_SOUND_SETTINGS)
@@ -1714,38 +1772,21 @@ class MainActivity : AudioServiceActivity() {
         return false
     }
 
-    /// 切换设备。Android 12+ 支持 setCommunicationDevice 时对蓝牙/SCO 设备直接切换；
-    /// 其余情况回退到系统输出面板（由系统决定路由）。返回是否真的发起过切换。
+    /// 切换设备。三方 App 无法直接强制切换 STREAM_MUSIC（setCommunicationDevice
+    /// 只作用于通话流且会钉死通话路由），统一交给系统媒体输出面板处理。
     private fun selectAudioOutputDevice(deviceId: String): Boolean {
-        if (deviceId.isEmpty()) return openSystemOutputPicker()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                val wantedType = classifyOutputTypeFromId(deviceId)
-                val target = audioManager.availableCommunicationDevices
-                    .firstOrNull { classifyOutputType(it.type) == wantedType }
-                if (target != null && audioManager.setCommunicationDevice(target)) {
-                    pushAudioOutputDevices()
-                    return true
-                }
-            } catch (e: Exception) {
-                // 不支持 / 被 ROM 拒绝：回退系统面板。
-            }
-        }
         return openSystemOutputPicker()
     }
 
-    private fun classifyOutputTypeFromId(deviceId: String): String =
-        deviceId.substringBefore(":", deviceId)
-
     private fun pushAudioOutputDevices() {
-        audioOutputSink?.success(listAudioOutputDevices())
+        runOnUiThread { audioOutputSink?.success(listAudioOutputDevices()) }
     }
 
     private fun registerAudioDeviceCallback() {
         if (audioDeviceCallbackRegistered) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         try {
-            audioManager.registerAudioDeviceCallback(audioDeviceCallback, null)
+            audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
             audioDeviceCallbackRegistered = true
         } catch (e: Exception) {
             audioDeviceCallbackRegistered = false
@@ -1781,16 +1822,6 @@ class MainActivity : AudioServiceActivity() {
         releaseAudioFx()
         releaseResolveLock()
         super.onDestroy()
-    }
-
-    // Android 13 起通知要运行时授权，媒体通知也不例外。用 Activity 自带的
-    // 方法而不引 androidx.core，少一个依赖。
-    private fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        ) return
-        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
     }
 
     private companion object {

@@ -5,6 +5,8 @@ import 'package:gt_listen/models.dart';
 import 'package:gt_listen/queue.dart';
 import 'package:gt_listen/state.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -361,4 +363,63 @@ void main() {
       expect(state.queue.isEmpty, isTrue);
     });
   });
+
+  group('偏好写盘竞态回归（#12）', () {
+    test('reloadFromPrefs 不会被在途旧脏写盘反向覆盖', () async {
+      SharedPreferences.setMockInitialValues({'set.allowAudioMixing': false});
+      final state = AppState();
+      await state.loadSettings();
+      expect(state.allowAudioMixing, isFalse);
+
+      // 旧批次刚启动、还卡在 getInstance() 时，备份已把磁盘改回 false。
+      state.markAllowAudioMixing(true);
+      await state.reloadFromPrefs();
+      expect(state.allowAudioMixing, isFalse);
+
+      await state.flushPendingPrefs();
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('set.allowAudioMixing'), isFalse);
+    });
+
+    test('写盘异常时未写成功的键重新入队且不覆盖更新值', () async {
+      SharedPreferences.setMockInitialValues({});
+      var failOnce = true;
+      AppState? state;
+      final store = _FailOncePrefsStore(
+        onFail: () {
+          failOnce = false;
+          // 写盘失败的同时，用户又改了同一个键：新值必须胜出。
+          state!.markAllowAudioMixing(false);
+          throw StateError('simulated disk write failure');
+        },
+        shouldFail: () => failOnce,
+      );
+      SharedPreferencesStorePlatform.instance = store;
+      addTearDown(() => SharedPreferences.setMockInitialValues({}));
+
+      state = AppState();
+      state.markAllowAudioMixing(true);
+      await state.flushPendingPrefs();
+      // 首次落盘失败，新值 false 应保留在待写队列里；下一次落盘即可成功写出。
+      await state.flushPendingPrefs();
+      expect((await store.getAll())['flutter.set.allowAudioMixing'], isFalse);
+      expect(failOnce, isFalse);
+    });
+  });
+}
+
+class _FailOncePrefsStore extends InMemorySharedPreferencesStore {
+  _FailOncePrefsStore({required this.onFail, required this.shouldFail})
+      : super.withData({});
+
+  final void Function() onFail;
+  final bool Function() shouldFail;
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (shouldFail() && key == 'flutter.set.allowAudioMixing') {
+      onFail();
+    }
+    return super.setValue(valueType, key, value);
+  }
 }

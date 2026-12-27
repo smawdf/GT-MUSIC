@@ -259,9 +259,9 @@ class HotWords {
   static Future<List<String>> _kuwo() async {
     final body = await _json(
       'GET',
-      'http://hotword.kuwo.cn/hotword.s?prod=kwplayer_ar_[IP]'
-          '&corp=kuwo&newver=2&vipver=[IP]'
-          '&source=kwplayer_ar_[IP]_40.apk&p2p=1&notrace=0&uid=0'
+      'http://hotword.kuwo.cn/hotword.s?prod=kwplayer_ar_10.7.6.1'
+          '&corp=kuwo&newver=2&vipver=10.7.6.1'
+          '&source=kwplayer_ar_10.7.6.1_40.apk&p2p=1&notrace=0&uid=0'
           '&plat=kwplayer_ar&rformat=json&encoding=utf8&tabid=1',
       headers: const <String, String>{
         'User-Agent': 'Dalvik/2.1.0 (Linux; U; Android 9;)',

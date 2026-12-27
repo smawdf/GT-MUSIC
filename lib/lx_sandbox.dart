@@ -320,6 +320,13 @@ LxFetcher createLxFetcher({HttpClient? client}) {
         _fillLxRequest(req, request);
         return await _readLxResponse(req, request.timeout);
       } on TimeoutException {
+        // 与注入 client 分支对齐：超时后必须 abort，避免挂起请求继续占着
+        // 共用 client 的 maxConnectionsPerHost = 6 连接槽。
+        try {
+          req?.abort();
+        } on Object {
+          // 已关闭/中止失败不影响原超时向上抛。
+        }
         rethrow;
       } on Object catch (error) {
         final retriable = error is SocketException ||

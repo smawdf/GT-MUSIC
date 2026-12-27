@@ -265,7 +265,7 @@ object MiuiIsland {
     }
 
     /** audio_service 的服务类名，用来判断它到底有没有起来。 */
-    private const val AUDIO_SERVICE_CLASS = "us.ryanheise.audioservice.AudioService"
+    private const val AUDIO_SERVICE_CLASS = "com.ryanheise.audioservice.AudioService"
 
     /// audio_service 那份本地补丁写通知构建异常用的 prefs 名，两处必须逐字一致。
     private const val SHADOW_PREFS = "gt_island_shadow"

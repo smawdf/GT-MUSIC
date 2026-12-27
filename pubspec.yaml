@@ -36,6 +36,7 @@ dependencies:
   # CookieManager 读回 cookie（详见 lib/account/account_platform.dart
   # 头部注释：为什么走网页登录而不是逆向各家签名）。
   webview_flutter: ^4.10.0
+  webview_flutter_android: ^4.10.0
 
   # 酷狗登录：网页登录被站方 WAF 全封（见 account_platform.dart 的
   # webLoginBlocked 证据），只剩登录接口能用。那套协议是 AES+RSA+md5 三段

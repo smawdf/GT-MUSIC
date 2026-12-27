@@ -45,7 +45,7 @@ class KuwoCatalog {
 
   static const _ua =
       'Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/[IP] Mobile Safari/537.36';
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
   /// 专辑搜索。返回的 RemoteBook 用 albumid 当 id，episodeCount 取 musiccnt。
   Future<List<RemoteBook>> search(String keyword, {int limit = 12}) async {

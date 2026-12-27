@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_background/just_audio_background.dart';
 
 /// 一条可注入的音频轨。
 ///
@@ -33,9 +34,12 @@ class CrossfadeSource {
 /// 包装一条独立 AudioPlayer 的真实 deck。
 class JustAudioCrossfadeDeck implements CrossfadeDeck {
   JustAudioCrossfadeDeck()
-      : _player = AudioPlayer(
-          handleInterruptions: false,
-          handleAudioSessionActivation: false,
+      : _player = JustAudioBackground.runWithAuxiliaryPlayerSync(
+          () => AudioPlayer(
+            handleInterruptions: false,
+            handleAudioSessionActivation: false,
+            androidApplyAudioAttributes: false,
+          ),
         );
 
   final AudioPlayer _player;
@@ -45,31 +49,40 @@ class JustAudioCrossfadeDeck implements CrossfadeDeck {
 
   @override
   Future<void> prepare(String url, [Map<String, String>? headers]) async {
-    await _player.setUrl(
-      url,
-      headers: headers,
-      preload: true,
-    );
-    await _player.setVolume(0.0);
+    await JustAudioBackground.runWithAuxiliaryPlayer(() async {
+      await _player.setUrl(
+        url,
+        headers: headers,
+        preload: true,
+      );
+      await _player.setVolume(0.0);
+    });
   }
 
   @override
-  Future<void> setVolume(double v) => _player.setVolume(v.clamp(0.0, 1.0));
+  Future<void> setVolume(double v) => JustAudioBackground.runWithAuxiliaryPlayer(
+        () => _player.setVolume(v.clamp(0.0, 1.0)),
+      );
 
   @override
-  Future<void> play() => _player.play();
+  Future<void> play() =>
+      JustAudioBackground.runWithAuxiliaryPlayer(() => _player.play());
 
   @override
-  Future<void> pause() => _player.pause();
+  Future<void> pause() =>
+      JustAudioBackground.runWithAuxiliaryPlayer(() => _player.pause());
 
   @override
   Future<void> stop() async {
-    await _player.pause();
-    await _player.stop();
+    await JustAudioBackground.runWithAuxiliaryPlayer(() async {
+      await _player.pause();
+      await _player.stop();
+    });
   }
 
   @override
-  Future<void> dispose() => _player.dispose();
+  Future<void> dispose() =>
+      JustAudioBackground.runWithAuxiliaryPlayer(() => _player.dispose());
 
   @override
   Duration get position => _player.position;
@@ -120,13 +133,20 @@ class CrossfadeController {
   int _operationGen = 0;
   bool _crossfading = false;
   bool _disposed = false;
+  bool _failPromoteForTest = false;
   Timer? _timer;
   VoidCallback? _activeCancel;
+
+  @visibleForTesting
+  set failPromoteForTest(bool value) => _failPromoteForTest = value;
 
   bool get isDisposed => _disposed;
   bool get isCrossfading => _crossfading;
   bool get isPrepared => _preparedKey != null;
   bool isPreparedFor(String key) => isPrepared && _preparedKey == key;
+  /// 在不改动任何状态的前提下，判断 [promoteGapless] 能否成功。
+  bool get canPromoteGapless =>
+      !_disposed && !_failPromoteForTest && _deck != null && isPrepared;
   String? get preparedKey => _preparedKey;
 
   /// 交接瞬间副轨的真实进度：重建主轨时用它对齐时间轴。
@@ -147,14 +167,21 @@ class CrossfadeController {
     _preparingKey = key;
     return _deckWork = _deckWork.then((_) async {
       if (_disposed || gen != _operationGen) return;
+      CrossfadeDeck? deck;
       try {
-        final deck = _deck ??= deckFactory();
+        deck = _deck ??= deckFactory();
         await _stopDeck(deck);
         if (_disposed || gen != _operationGen) return;
         await deck.prepare(source.url, source.headers);
         if (!_disposed && gen == _operationGen) _preparedKey = key;
       } catch (_) {
         // 装载失败时让播放器回到单轨切歌，下次可以重试同一首。
+        // 坏掉的 deck 不能留着复用（平台实例可能已僵死），下次 prepare 新建一条。
+        final broken = deck;
+        if (broken != null && identical(_deck, broken)) {
+          _deck = null;
+          unawaited(broken.dispose().catchError((Object _) {}));
+        }
       } finally {
         if (gen == _operationGen) _preparingKey = null;
       }
@@ -229,7 +256,7 @@ class CrossfadeController {
   ///
   /// 返回是否真的完成了衔接（没有预装载副轨时返回 false）。
   bool promoteGapless({required double targetVolume}) {
-    if (_disposed) return false;
+    if (_disposed || _failPromoteForTest) return false;
     final deck = _deck;
     if (deck == null || !isPrepared) return false;
     if (_crossfading) _stopMix(notifyCancel: true);

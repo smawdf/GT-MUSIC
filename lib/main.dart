@@ -1182,6 +1182,15 @@ class _ShellState extends State<Shell>
     }
   }
 
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    // 屏幕旋转 / 窗口尺寸变化后统一由主壳同步沉浸态（横屏进沉浸、竖屏退沉浸）。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncPlayerOrientation();
+    });
+  }
+
   void _onCoverSeedChange() {
     final skin = _skinListened;
     if (!mounted || skin == null || skin.themeSource != ThemeSource.cover) {
@@ -2096,8 +2105,10 @@ class _ShellState extends State<Shell>
           PlayerOrientationMode.portraitLocked) {
         PlayerOrientation.instance.enableNowPlayingAutoRotate();
       }
-      if (mounted && AmLayout.isLandscapePlay(MediaQuery.sizeOf(context))) {
-        PlayerOrientation.instance.setImmersive(true);
+      if (mounted) {
+        PlayerOrientation.instance.setImmersive(
+          AmLayout.isLandscapePlay(MediaQuery.sizeOf(context)),
+        );
       }
     } else {
       PlayerOrientation.instance.lockPortrait(exitImmersive: true);
@@ -2163,6 +2174,16 @@ class _ShellState extends State<Shell>
     late final bool animateLayer;
     setState(() {
       _purgeClosingEntries(incomingLayer: layer);
+      // 关闭播放页的弹簧还在跑就推入非播放层：立刻结算这次关闭，避免旧
+      // 弹簧回调在新层之上误删后来重新打开的 nowPlaying。
+      if (layer != _Layer.nowPlaying && _closingPlay) {
+        _playAnimGen++;
+        _closingPlay = false;
+        _playSettleInteractive = false;
+        _playEnter.stop();
+        _playEnter.value = 0;
+        _layerStack.removeWhere((e) => e.layer == _Layer.nowPlaying);
+      }
       final int? prevTopId = _topEntry?.id;
       entry = _pushEntry(
         layer,
@@ -2501,8 +2522,13 @@ class _ShellState extends State<Shell>
             setState(() => _playSettleInteractive = false);
           }
           if (!opening) {
-            _closingPlay = false;
-            _dropTopOf(_Layer.nowPlaying);
+            // 防御：若关闭已被新层打断结算（_playAnimGen 已递增或 _closingPlay 已清），
+            // 旧回调不得再删掉后来重新打开的 nowPlaying。
+            if (_closingPlay) {
+              _closingPlay = false;
+              _playSettleInteractive = false;
+              _dropTopOf(_Layer.nowPlaying);
+            }
           }
         });
   }
@@ -4141,6 +4167,7 @@ class _ShellState extends State<Shell>
                     ),
                     sheetProgress: _playEnter,
                     showBackground: false,
+                    manageImmersive: false,
                     sheetContainerSource: _sheetFrom,
                     sheetArtworkSource: _sheetArtworkFrom,
                     sheetInteractiveDrag:

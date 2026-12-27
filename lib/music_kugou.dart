@@ -444,7 +444,7 @@ const String _iosUa =
 
 const String _kgUa =
     'Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 '
-    '(KHTML, like Gecko) Chrome/[IP] Mobile Safari/537.36';
+    '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
 /// 可注入的 HTTP 出口（返回响应体原文）。
 typedef KugouGetter = Future<String> Function(

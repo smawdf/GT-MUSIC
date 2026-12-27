@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../core/anim_scope.dart';
+import '../core/am_layout.dart';
 import '../core/app_colors.dart';
 import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
@@ -990,9 +991,9 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
           SafeArea(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final isLandscape =
-                    constraints.maxWidth > constraints.maxHeight &&
-                    constraints.maxHeight < 500;
+                final isLandscape = AmLayout.isLandscapePlay(
+                  Size(constraints.maxWidth, constraints.maxHeight),
+                );
                 final isShort = constraints.maxHeight < 560;
 
                 // 三套版式（横屏 / 短屏 / 竖屏）共用同一个外壳：顶栏在上，

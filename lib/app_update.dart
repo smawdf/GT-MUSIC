@@ -291,8 +291,27 @@ class AppRelease {
   }
 
   static String? _extractLanzouUrl(String body) {
+    // 原始 HTML 中 <a href="https://...lanzou...">蓝奏云...</a>：
+    // 优先认 URL 本身含 lanzou 的下载链接，避免误抓“蓝奏云说明文档”等非下载页。
+    String? textMatch;
+    for (final m in RegExp(
+      r"""<a\b[^>]*href\s*=\s*["'](https?://[^"']+)["'][^>]*>(.*?)</a\s*>""",
+      dotAll: true,
+      caseSensitive: false,
+    ).allMatches(body)) {
+      final url = _decodeHtmlEntities(m.group(1) ?? '').trim();
+      final text = m.group(2) ?? '';
+      if (url.toLowerCase().contains('lanzou')) {
+        return url;
+      }
+      if (textMatch == null &&
+          (text.contains('蓝奏云') || text.toLowerCase().contains('lanzou'))) {
+        textMatch = url;
+      }
+    }
+    if (textMatch != null) return textMatch;
     final match = RegExp(
-      r'(?:蓝奏云|lanzou)[^\r\n]{0,30}(https?://[^\s)]+)',
+      r"""(?:蓝奏云|lanzou)[^\r\n]{0,30}(https?://[^\s)"'<>]+)""",
       caseSensitive: false,
     ).firstMatch(body);
     return match?.group(1)?.replaceFirst(RegExp(r'[，。；;,]+$'), '');
@@ -347,9 +366,10 @@ class AppRelease {
         dotAll: true,
         caseSensitive: false,
       ).firstMatch(block);
-      final notes = contentMatch == null
-          ? ''
-          : _htmlToPlainText(contentMatch.group(1) ?? '');
+      final rawHtml =
+          contentMatch == null ? '' : _decodeHtmlEntities(contentMatch.group(1) ?? '');
+      final notes = _htmlToPlainText(rawHtml);
+      final lanzouUrl = _extractLanzouUrl(rawHtml) ?? _extractLanzouUrl(notes);
       final htmlUrl =
           '$kAppUpdateRepoUrl/releases/tag/${Uri.encodeComponent(tag)}';
       out.add(
@@ -361,16 +381,23 @@ class AppRelease {
           notes: notes,
           publishedAt: DateTime.tryParse(updated.trim()),
           htmlUrl: htmlUrl,
-          prerelease: false,
+          prerelease: _isPrereleaseTag('$tag $title'),
           draft: false,
           assets: const <AppAsset>[],
-          lanzouUrl: _extractLanzouUrl(notes),
+          lanzouUrl: lanzouUrl,
         ),
       );
     }
     out.sort((a, b) => b.version.compareTo(a.version));
     return List<AppRelease>.unmodifiable(out);
   }
+
+  /// 识别 Atom 标签/标题里的预发布标记；不能误伤 `v1.2.0-4200` 这类纯数字构建号。
+  static bool _isPrereleaseTag(String text) => RegExp(
+        r'(?:^|[^\w])(?:alpha|beta|rc|pre|prerelease|预发布|测试版)(?:[^\w]|$)'
+            r'|-alpha\b|-beta\b|-rc\b|-pre\b',
+        caseSensitive: false,
+      ).hasMatch(text);
 
   static String _atomTag(String block) {
     // 优先 <link ... href=".../releases/tag/<tag>" .../>，其次 <id>.../<tag></id>。
@@ -1149,6 +1176,10 @@ class AppUpdateService {
         ? await _downloadOpener(url)
         : await _downloadOpenerWithHeaders(url, requestHeaders);
     if (stream.statusCode < 200 || stream.statusCode >= 300) {
+      // 启动并立即取消字节流，触发 async* 生成器 finally 里的 client.close(force: true)。
+      try {
+        await stream.bytes.listen((_) {}).cancel();
+      } catch (_) {}
       throw AppUpdateException('下载地址返回 ${stream.statusCode}');
     }
     final total = stream.totalBytes > 0 ? stream.totalBytes : expectedBytes;
@@ -1179,6 +1210,13 @@ class AppUpdateService {
                 head.startsWith('<html') ||
                 head.startsWith('<script')) {
               throw const AppUpdateException('下载地址返回了网页而不是 APK');
+            }
+            // 首 16 字节即可判断 ZIP/APK 魔数 PK\x03\x04，提前中断避免白下大体积错误流。
+            if (headerProbe[0] != 0x50 ||
+                headerProbe[1] != 0x4B ||
+                headerProbe[2] != 0x03 ||
+                headerProbe[3] != 0x04) {
+              throw const AppUpdateException('下载的文件不是有效的 APK 安装包');
             }
           }
         }
@@ -1224,6 +1262,14 @@ class AppUpdateService {
           head.startsWith('<script')) {
         throw const AppUpdateException('下载地址返回了网页而不是 APK');
       }
+    }
+    // APK 本质是 ZIP：前 4 字节必须是 PK\x03\x04，挡掉 JSON 错误页/纯文本/空响应。
+    if (headerProbe.length < 4 ||
+        headerProbe[0] != 0x50 ||
+        headerProbe[1] != 0x4B ||
+        headerProbe[2] != 0x03 ||
+        headerProbe[3] != 0x04) {
+      throw const AppUpdateException('下载的文件不是有效的 APK 安装包');
     }
     if (total > 0 && received < total) {
       throw AppUpdateException(
@@ -1303,30 +1349,37 @@ class AppUpdateService {
   ]) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
-    configureHttpClientProxy(client, proxySpec);
-    final req = await client.getUrl(url);
-    req.headers.set(HttpHeaders.userAgentHeader, 'GT-Music/$kAppVersion');
-    final resp = await req.close();
-    // 用一个生成器把响应包起来：消费者取消（用户点取消 / 抛错）或正常读完时，
-    // finally 都会关掉连接。直接把 resp 交出去的话，取消之后这条连接会一直挂着，
-    // 下一次下载又开一条 —— 连着取消几次就会看到「连接数只增不减」。
-    Stream<List<int>> bytes() async* {
-      try {
-        await for (final chunk in resp) {
-          yield chunk;
-        }
-      } finally {
+    try {
+      configureHttpClientProxy(client, proxySpec);
+      final req = await client.getUrl(url);
+      req.headers.set(HttpHeaders.userAgentHeader, 'GT-Music/$kAppVersion');
+      final resp = await req.close();
+      // 用一个生成器把响应包起来：消费者取消（用户点取消 / 抛错）或正常读完时，
+      // finally 都会关掉连接。直接把 resp 交出去的话，取消之后这条连接会一直挂着，
+      // 下一次下载又开一条 —— 连着取消几次就会看到「连接数只增不减」。
+      Stream<List<int>> bytes() async* {
         try {
-          client.close(force: true);
-        } catch (_) {}
+          await for (final chunk in resp) {
+            yield chunk;
+          }
+        } finally {
+          try {
+            client.close(force: true);
+          } catch (_) {}
+        }
       }
-    }
 
-    return AppDownloadStream(
-      bytes: bytes(),
-      statusCode: resp.statusCode,
-      totalBytes: resp.contentLength,
-    );
+      return AppDownloadStream(
+        bytes: bytes(),
+        statusCode: resp.statusCode,
+        totalBytes: resp.contentLength,
+      );
+    } catch (_) {
+      try {
+        client.close(force: true);
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   Future<AppDownloadStream> _downloadOpenerWithHeaders(

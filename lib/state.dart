@@ -1713,6 +1713,8 @@ class AppState extends ChangeNotifier {
   final Map<String, Object?> _dirtyPrefs = <String, Object?>{};
   Future<void> _prefsWriteChain = Future<void>.value();
   bool _prefsDraining = false;
+  /// 每次备份恢复/重载前递增：让仍在途的旧批次立即停写，绝不覆盖刚恢复的磁盘。
+  int _prefsEpoch = 0;
 
   /// 删除键的哨兵值。
   static const Object _kRemovePref = Object();
@@ -1747,26 +1749,42 @@ class AppState extends ChangeNotifier {
 
   Future<void> _drainDirtyPrefs() async {
     _prefsDraining = true;
+    final epoch = _prefsEpoch;
     try {
       final p = await SharedPreferences.getInstance();
+      if (epoch != _prefsEpoch) return;
       while (_dirtyPrefs.isNotEmpty) {
         final batch = Map<String, Object?>.of(_dirtyPrefs);
         _dirtyPrefs.clear();
-        for (final entry in batch.entries) {
-          final value = entry.value;
-          if (identical(value, _kRemovePref)) {
-            await p.remove(entry.key);
-          } else if (value is bool) {
-            await p.setBool(entry.key, value);
-          } else if (value is int) {
-            await p.setInt(entry.key, value);
-          } else if (value is double) {
-            await p.setDouble(entry.key, value);
-          } else if (value is String) {
-            await p.setString(entry.key, value);
-          } else if (value is List<String>) {
-            await p.setStringList(entry.key, value);
+        final remaining = Map<String, Object?>.of(batch);
+        try {
+          for (final entry in batch.entries) {
+            if (epoch != _prefsEpoch) return;
+            final value = entry.value;
+            if (identical(value, _kRemovePref)) {
+              await p.remove(entry.key);
+            } else if (value is bool) {
+              await p.setBool(entry.key, value);
+            } else if (value is int) {
+              await p.setInt(entry.key, value);
+            } else if (value is double) {
+              await p.setDouble(entry.key, value);
+            } else if (value is String) {
+              await p.setString(entry.key, value);
+            } else if (value is List<String>) {
+              await p.setStringList(entry.key, value);
+            }
+            remaining.remove(entry.key);
           }
+        } catch (e) {
+          debugPrint('设置保存失败: $e');
+          // 只把未写成功的键按 putIfAbsent 合回：绝不覆盖写盘期间新来的脏值。
+          if (epoch == _prefsEpoch) {
+            for (final entry in remaining.entries) {
+              _dirtyPrefs.putIfAbsent(entry.key, () => entry.value);
+            }
+          }
+          return;
         }
       }
     } catch (e) {
@@ -1774,6 +1792,12 @@ class AppState extends ChangeNotifier {
     } finally {
       _prefsDraining = false;
     }
+  }
+
+  /// 等待所有在途的偏好写盘结束（供备份恢复等需要严格排他的场景调用）。
+  Future<void> flushPendingPrefs() async {
+    _flushDirtyPrefs();
+    await _prefsWriteChain;
   }
 
   Future<void> _saveFlags() async {
@@ -2237,6 +2261,13 @@ class AppState extends ChangeNotifier {
   /// [SettingsBackup.contentPrefixes]），不清这两个标记的话，恢复完页面上还是
   /// 旧的那一份。断点不在这里处理 —— 它只影响下一次开书时的续播。
   Future<void> reloadFromPrefs() async {
+    // 先挡住新批次，再让在途旧批次立即中止，最后等它彻底退出，
+    // 否则备份刚写进磁盘就会被旧 batch 反向覆盖。
+    _prefsEpoch++;
+    _dirtyPrefs.clear();
+    try {
+      await _prefsWriteChain;
+    } catch (_) {}
     _dirtyPrefs.clear();
     _queueModifiedBeforeLoad = false;
     _favsModifiedByUser = false;

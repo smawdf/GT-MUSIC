@@ -646,4 +646,107 @@ void main() {
       expect(await rig.manager.episodeCached('b1', 'b1_r2'), isTrue);
     });
   });
+
+  group('HTTP 层回归（#9）', () {
+    test('服务端忽略 Range 回 200 OK 时 total 不重复加 resumeAt', () async {
+      final prev = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = prev);
+
+      final full = List<int>.filled(96 * 1024, 9);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+      server.listen((req) async {
+        // 故意无视 Range，直接回 200 OK + 完整长度。
+        req.response.statusCode = HttpStatus.ok;
+        req.response.contentLength = full.length;
+        req.response.add(full);
+        await req.response.close();
+      });
+
+      final state = _stateWith(count: 1);
+      final manager = DownloadManager(
+        state: state,
+        sources: _router(),
+        resolve: (rid, {exclude}) async =>
+            Resolved('http://127.0.0.1:${server.port}/$rid', _spec, 1),
+      );
+      addTearDown(() {
+        manager.cancelAll();
+        manager.dispose();
+      });
+
+      // 预先留下半截 .part，触发带 Range 的续传请求。
+      final part = await AudioCache.fileFor('b1', 'b1_r1');
+      await part.writeAsBytes(List<int>.filled(1024, 9), flush: true);
+
+      await manager.startSingle(bookId: 'b1', rid: 'b1_r1', title: 'x');
+      final task = manager.taskOf('b1#b1_r1')!;
+      expect(task.isComplete, isTrue);
+      expect(task.expectedBytes, full.length);
+    });
+
+    test('网络异常触发连接池重置（不再吞死 _resetHttpClient）', () async {
+      var created = 0;
+      var closed = 0;
+      final prev = HttpOverrides.current;
+      HttpOverrides.global = _SocketFailOverrides(
+        onCreate: () => created++,
+        onClose: () => closed++,
+      );
+      addTearDown(() => HttpOverrides.global = prev);
+
+      final state = _stateWith(count: 1);
+      final manager = DownloadManager(
+        state: state,
+        sources: _router(),
+        resolve: (rid, {exclude}) async =>
+            Resolved('http://127.0.0.1:1/$rid', _spec, 1),
+      );
+      addTearDown(() {
+        manager.cancelAll();
+        manager.dispose();
+      });
+
+      await manager.startSingle(bookId: 'b1', rid: 'b1_r1', title: 'x');
+      expect(closed, greaterThan(0), reason: 'SocketException 必须丢弃旧连接池');
+      final createdAfterFirst = created;
+      final closedAfterFirst = closed;
+      await manager.startSingle(bookId: 'b1', rid: 'b1_r2', title: 'y');
+      expect(created, greaterThan(createdAfterFirst), reason: '重建了新连接池');
+      expect(closed, greaterThan(closedAfterFirst));
+    });
+  });
+}
+
+class _SocketFailOverrides extends HttpOverrides {
+  _SocketFailOverrides({required this.onCreate, required this.onClose});
+  final void Function() onCreate;
+  final void Function() onClose;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    onCreate();
+    return _SocketFailClient(onClose);
+  }
+}
+
+class _SocketFailClient implements HttpClient {
+  _SocketFailClient(this.onClose);
+  final void Function() onClose;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.isSetter) return null;
+    if (invocation.memberName == #getUrl || invocation.memberName == #openUrl) {
+      return Future<HttpClientRequest>.error(
+        const SocketException('forced network failure'),
+      );
+    }
+    if (invocation.memberName == #close) {
+      onClose();
+      return Future<void>.value();
+    }
+    return super.noSuchMethod(invocation);
+  }
 }

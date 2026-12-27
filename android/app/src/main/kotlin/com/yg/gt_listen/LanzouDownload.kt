@@ -42,7 +42,13 @@ internal class LanzouDownload(
     }
 
     /** Cancel native work and reply exactly once. */
-    fun cancel() = finish(null)
+    fun cancel() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            finish(null)
+        } else {
+            handler.post { finish(null) }
+        }
+    }
 
     private fun finish(session: Map<String, String>?) {
         if (resultSent) return
@@ -57,7 +63,7 @@ internal class LanzouDownload(
             old.removeJavascriptInterface(BRIDGE)
             old.destroy()
         }
-        reply?.success(session)
+        runCatching { reply?.success(session) }
     }
 
     private fun accept(candidate: String?) {
@@ -184,7 +190,9 @@ internal class LanzouDownload(
               if (window.gtClickPending) return;
               const bridge = window.gtLanzou;
               const report = (u) => {
-                if (u && u.pathname.toLowerCase().endsWith('.apk') && u.search) {
+                if (u && u.search &&
+                    (u.pathname.toLowerCase().endsWith('.apk') ||
+                     (u.searchParams.get('fn') || '').toLowerCase().endsWith('.apk'))) {
                   bridge.ready(u.href);
                   return true;
                 }

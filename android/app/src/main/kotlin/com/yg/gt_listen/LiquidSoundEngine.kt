@@ -7,6 +7,7 @@ import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * 液体主题切换原生提示音引擎（基于 Android AudioTrack MODE_STATIC）。
@@ -24,10 +25,21 @@ internal class LiquidSoundEngine {
     private val lock = Any()
 
     private val activeOneShots = mutableListOf<AudioTrack>()
+    private val fadingTracks = mutableSetOf<AudioTrack>()
     private var flowTrack: AudioTrack? = null
     private var flowVolume: Float = 0f
     private var flowGeneration: Int = 0
     private var disposed: Boolean = false
+
+    private fun postToExecutor(block: () -> Unit) {
+        synchronized(lock) {
+            if (disposed) return
+        }
+        try {
+            executor.execute(block)
+        } catch (_: RejectedExecutionException) {
+        }
+    }
 
     fun unlock(): Boolean {
         synchronized(lock) {
@@ -41,22 +53,22 @@ internal class LiquidSoundEngine {
         val gain = volume.coerceIn(0f, 1f)
         if (gain <= 0.001f) return
         val copy = pcm.copyOf()
-        executor.execute {
+        postToExecutor {
             synchronized(lock) {
-                if (disposed) return@execute
+                if (disposed) return@postToExecutor
                 cleanupFinishedOneShotsLocked()
                 // 限制并发短音轨上限，避免极端连点造成音轨句柄堆积。
                 while (activeOneShots.size >= 3) {
                     releaseQuietly(activeOneShots.removeAt(0))
                 }
                 val track = createStaticTrack(copy, sampleRate, loop = false, gain = gain)
-                    ?: return@execute
+                    ?: return@postToExecutor
                 try {
                     track.play()
                     activeOneShots.add(track)
                     val durationMs = ((copy.size / 2L) * 1000L / sampleRate).coerceAtLeast(60L) + 120L
                     mainHandler.postDelayed({
-                        executor.execute {
+                        postToExecutor {
                             synchronized(lock) {
                                 if (activeOneShots.remove(track)) {
                                     releaseQuietly(track)
@@ -76,13 +88,13 @@ internal class LiquidSoundEngine {
         val gain = volume.coerceIn(0f, 1f)
         if (gain <= 0.001f) return
         val copy = pcm.copyOf()
-        executor.execute {
+        postToExecutor {
             synchronized(lock) {
-                if (disposed) return@execute
+                if (disposed) return@postToExecutor
                 flowGeneration++
                 stopFlowImmediateLocked()
                 val track = createStaticTrack(copy, sampleRate, loop = true, gain = gain)
-                    ?: return@execute
+                    ?: return@postToExecutor
                 try {
                     track.play()
                     flowTrack = track
@@ -96,10 +108,10 @@ internal class LiquidSoundEngine {
 
     fun updateFlow(volume: Float) {
         val gain = volume.coerceIn(0f, 1f)
-        executor.execute {
+        postToExecutor {
             synchronized(lock) {
-                if (disposed) return@execute
-                val track = flowTrack ?: return@execute
+                if (disposed) return@postToExecutor
+                val track = flowTrack ?: return@postToExecutor
                 flowVolume = gain
                 try {
                     track.setVolume(gain)
@@ -110,31 +122,36 @@ internal class LiquidSoundEngine {
     }
 
     fun stopFlow(fadeOut: Boolean) {
-        executor.execute {
+        postToExecutor {
             synchronized(lock) {
-                val track = flowTrack ?: return@execute
+                val track = flowTrack ?: return@postToExecutor
                 val gen = ++flowGeneration
                 if (!fadeOut || flowVolume <= 0.02f || disposed) {
                     stopFlowImmediateLocked()
-                    return@execute
+                    return@postToExecutor
                 }
                 val startVol = flowVolume
                 flowTrack = null
                 flowVolume = 0f
+                fadingTracks.add(track)
                 // 极短 40ms 阶梯淡出，消除骤停咔哒声；若新会话抢占则立即停止释放。
                 val steps = 4
                 for (step in 1..steps) {
                     val delayMs = step * 10L
                     mainHandler.postDelayed({
-                        executor.execute {
+                        postToExecutor {
                             synchronized(lock) {
+                                // 若已被 stopAll / dispose / 前一步异常处理释放，直接跳过避免重复释放。
+                                if (!fadingTracks.contains(track)) return@postToExecutor
                                 val nextVol = startVol * (1f - step.toFloat() / steps)
                                 if (disposed || gen != flowGeneration || step == steps) {
+                                    fadingTracks.remove(track)
                                     releaseQuietly(track)
                                 } else {
                                     try {
                                         track.setVolume(nextVol.coerceAtLeast(0f))
                                     } catch (_: Throwable) {
+                                        fadingTracks.remove(track)
                                         releaseQuietly(track)
                                     }
                                 }
@@ -147,10 +164,11 @@ internal class LiquidSoundEngine {
     }
 
     fun stopAll() {
-        executor.execute {
+        postToExecutor {
             synchronized(lock) {
                 flowGeneration++
                 stopFlowImmediateLocked()
+                releaseFadingTracksLocked()
                 for (track in activeOneShots) {
                     releaseQuietly(track)
                 }
@@ -164,13 +182,24 @@ internal class LiquidSoundEngine {
             if (disposed) return
             disposed = true
             flowGeneration++
+            mainHandler.removeCallbacksAndMessages(null)
             stopFlowImmediateLocked()
+            releaseFadingTracksLocked()
             for (track in activeOneShots) {
                 releaseQuietly(track)
             }
             activeOneShots.clear()
         }
         executor.shutdownNow()
+    }
+
+    private fun releaseFadingTracksLocked() {
+        val iterator = fadingTracks.iterator()
+        while (iterator.hasNext()) {
+            val track = iterator.next()
+            iterator.remove()
+            releaseQuietly(track)
+        }
     }
 
     private fun stopFlowImmediateLocked() {

@@ -1320,13 +1320,16 @@ class PlayerService {
     await _rampVolume(effectiveVolume, ms: _resumeFadeInMs, expectedGen: gen);
   }
 
+  bool _refusingForeignPlay = false;
+
   /// 拦下一次「没人叫过」的平台起播：按回去，并把账记在日志里。
   ///
   /// 为什么不走 [pause]：用户的意图本来就还是「暂停」，再走一遍 [pause] 只会
   /// 往日志里多写一条「点暂停」。这里直接按平台层，再用 [_adoptExternalPause]
   /// 把状态、断点、看门狗收干净 —— 那条路径正是「外部暂停」的既有收尾。
   Future<void> _refuseForeignPlay() async {
-    if (_disposed) return;
+    if (_disposed || _refusingForeignPlay) return;
+    _refusingForeignPlay = true;
     _selfPausing = true;
     try {
       await _player.pause();
@@ -1334,8 +1337,9 @@ class PlayerService {
       // 平台层已经不在了：照样把状态收尾，别让界面亮着播放键。
     } finally {
       _selfPausing = false;
+      _refusingForeignPlay = false;
     }
-    if (!_disposed) await _adoptExternalPause();
+    if (!_disposed && !_shouldPlayAfterLoad) await _adoptExternalPause();
   }
 
   /// 睡眠定时；minutes = 0 取消。
@@ -1516,7 +1520,13 @@ class PlayerService {
       // 进度在走 = 音频确实在放。若界面状态还停在「暂停」，这里以 just_audio
       // 的 playing 为准纠一次 —— 否则一条早先入队的 playing=false 事件会把
       // 状态钉死成暂停，用户看到「明明在放，播放页却显示▶」。
-      if (_player.playing && !state.playing) {
+      // 仅在意图为播放且未处于暂停淡出/自停中时才纠偏，否则暂停后会与
+      // pause() / _refuseForeignPlay() 对打，导致播放/暂停图标持续闪烁。
+      if (_shouldPlayAfterLoad &&
+          !_fadingOutToPause &&
+          !_selfPausing &&
+          _player.playing &&
+          !state.playing) {
         state.markPlaying(true);
       }
       final d = _player.duration ?? state.duration;
@@ -1530,7 +1540,23 @@ class PlayerService {
             !isLoading &&
             state.playing &&
             crossfade.isPreparedFor('${next.bookId}:${next.epIndex}')) {
-          unawaited(_handoffToPreparedDeck(next));
+          final handoffEpoch = _handoffCancelEpoch;
+          final atTail = d - p <= Duration(seconds: state.crossFadeSeconds);
+          unawaited(_handoffToPreparedDeck(next).then((ok) {
+            // 交接返回 false（例如 gapless promote 失败 / 中途取消）时，不能留
+            // 孤儿副轨继续响，也不能把 isLoading 卡住。
+            if (!ok &&
+                !_disposed &&
+                _handoffCancelEpoch == handoffEpoch &&
+                !isLoading &&
+                _shouldPlayAfterLoad &&
+                atTail) {
+              crossfade.cancel();
+              _preparedCrossfadeSource = null;
+              _autoNextEp = null;
+              state.notifyStateChanged();
+            }
+          }));
         }
       }
       _maybePrepareCrossfade(p, d);
@@ -1581,6 +1607,9 @@ class PlayerService {
           // 发的 play、焦点回来时冒出的一次起播。认下它 = 用户按过的暂停
           // 白按了（YG 2026-11-23 实测：暂停 → 微信语音 → 语音结束自己唱起来）。
           if (!_shouldPlayAfterLoad) {
+            // 自家暂停淡出或正在执行 _player.pause() 期间，底层还没停属正常过渡，
+            // 不能当成外来起播并发重入。
+            if (_fadingOutToPause || _selfPausing) return;
             foreignPlayCount++;
             debugPrint('[播放] 拦下一次外来起播（第 $foreignPlayCount 次）');
             state.logEvent('外来起播已拦（第 $foreignPlayCount 次）');
@@ -2042,6 +2071,14 @@ class PlayerService {
       await _player.dispose().timeout(limit);
     } catch (_) {
       state.logEvent('重建：释放旧实例超时');
+      // 僵死实例没走完 platform dispose，插件里的主槽位还被占着；
+      // 不清掉的话下面新建的 AudioPlayer 会撞上单实例错误。
+      try {
+        await JustAudioBackground.resetPrimaryPlayerForRebuild().timeout(
+          const Duration(seconds: 1),
+          onTimeout: () {},
+        );
+      } catch (_) {}
     }
     _player = AudioPlayer(
       handleInterruptions: false,
@@ -3387,6 +3424,8 @@ class PlayerService {
         try {
           await _setVolumeSafe(0.0);
         } catch (_) {}
+        // 归零音量期间用户可能已暂停或切歌，别再把新的一轮拉起播放。
+        if (_disposed || !_shouldPlayAfterLoad || _gen != loadGen) return;
       }
     }
     try {
@@ -3507,9 +3546,12 @@ class PlayerService {
       try {
         await _applyEffectiveVolume();
       } catch (_) {}
+      // 与淡出分支一致：音量通道 await 期间用户可能又点了播放 / 切歌。
+      if (_disposed || _shouldPlayAfterLoad || _gen != loadGen) return;
       if (!isLoading && lastError == null) {
         await state.savePlayback(force: true);
       }
+      if (_disposed || _shouldPlayAfterLoad || _gen != loadGen) return;
       _selfPausing = true;
       try {
         await _player.pause();
@@ -4312,6 +4354,17 @@ class PlayerService {
     final gapless = seconds == 0 && state.gaplessPlayback;
     if (seconds < 1 && !gapless) return false;
 
+    // 必须在改动 state 之前校验并完成 gapless promote，避免 promoteGapless
+    // 返回 false 时界面已经切到下一首、音频却停在旧歌。
+    if (gapless) {
+      if (!crossfade.promoteGapless(targetVolume: effectiveVolume)) {
+        crossfade.cancel();
+        _preparedCrossfadeSource = null;
+        return false;
+      }
+    }
+
+    final cancelEpoch = _handoffCancelEpoch;
     final gen = ++_gen;
     isLoading = true;
     _crossfadePrepPending = false;
@@ -4335,14 +4388,12 @@ class PlayerService {
       handoff.complete(false);
       isLoading = false;
       _autoNextEp = null;
+      crossfade.cancel();
+      _preparedCrossfadeSource = null;
     }
 
     if (gapless) {
-      if (!crossfade.promoteGapless(targetVolume: effectiveVolume)) {
-        abort();
-        return false;
-      }
-      await _finishCrossfadeHandoff(gen, t);
+      await _finishCrossfadeHandoff(gen, t, cancelEpoch);
       if (identical(_handoffCompleter, handoff)) _handoffCompleter = null;
       return true;
     }
@@ -4371,7 +4422,7 @@ class PlayerService {
     final handedOff = await handoff.future;
     if (identical(_handoffCompleter, handoff)) _handoffCompleter = null;
     if (!handedOff || !_isCurrentLoad(gen)) return false;
-    await _finishCrossfadeHandoff(gen, t);
+    await _finishCrossfadeHandoff(gen, t, cancelEpoch);
     return true;
   }
 
@@ -4382,7 +4433,32 @@ class PlayerService {
   Future<void> rampVolumeForTest(double target, {int ms = 80}) =>
       _rampVolume(target, ms: ms);
 
-  Future<void> _finishCrossfadeHandoff(int gen, QueueItem t) async {
+  @visibleForTesting
+  Future<bool> handoffToPreparedDeckForTest(QueueItem t) =>
+      _handoffToPreparedDeck(t);
+
+  Future<void> _finishCrossfadeHandoff(
+    int gen,
+    QueueItem t, [
+    int? cancelEpoch,
+  ]) async {
+    final epoch = cancelEpoch ?? _handoffCancelEpoch;
+    bool checkAbort() {
+      // 已被新一轮 load 接管或已释放：绝不碰新一轮的 isLoading / crossfade。
+      if (!_isCurrentLoad(gen)) return true;
+      if (_handoffCancelEpoch != epoch || !_shouldPlayAfterLoad) {
+        crossfade.cancel();
+        _preparedCrossfadeSource = null;
+        isLoading = false;
+        _autoNextEp = null;
+        state.notifyStateChanged();
+        return true;
+      }
+      return false;
+    }
+
+    // 用户此刻已暂停/取消，绝不强行起播或回落自动播放。
+    if (checkAbort()) return;
     final ep = state.episode(t.bookId, t.epIndex);
     final book = state.book(t.bookId);
     final source = _preparedCrossfadeSource;
@@ -4393,7 +4469,7 @@ class PlayerService {
           ? null
           : await CoverCache.cachedPathFor(cover)
                 .catchError((Object _) => null);
-      if (!_isCurrentLoad(gen)) return;
+      if (checkAbort()) return;
       final line = notifyLineOf(
         rid: ep.rid,
         episodeTitle: ep.notifyTitle,
@@ -4419,11 +4495,12 @@ class PlayerService {
     try {
       await _pauseStaleTrack();
     } catch (_) {}
-    if (!_isCurrentLoad(gen)) return;
+    if (checkAbort()) return;
     // 进度必须在 await CoverCache / 暂停旧轨之后、cancel() 之前现取，
     // 否则副轨在这段时间又走了几秒，交接后会听到「跳回去重播」。
     final handoffPosition = crossfade.preparedDeckPosition;
-    _shouldPlayAfterLoad = true;
+    // 注意：不在此处强写 _shouldPlayAfterLoad = true —— 进入交接时用户必须
+    // 仍在播放，否则交接途中按暂停会在这里被「诈尸」续播。
     // 主控马上要换成新曲目：旧的「从哪条链路来的 / 什么档位 / 哪个缓存文件」
     // 全部作废，否则设置页会显示上一首的音质档，缓存 trim 也还护着旧文件。
     _currentSourceId = null;
@@ -4458,6 +4535,7 @@ class PlayerService {
               }
             } catch (_) {}
           }
+          if (checkAbort()) return;
         }
       } catch (_) {
         handoffFailed = true;
@@ -4465,7 +4543,7 @@ class PlayerService {
     } else {
       handoffFailed = true;
     }
-    if (!_isCurrentLoad(gen)) return;
+    if (checkAbort()) return;
     // 副轨使命完成：先停掉，避免两套播放器同时发声。
     crossfade.cancel();
     _preparedCrossfadeSource = null;
@@ -4474,7 +4552,7 @@ class PlayerService {
       _loadedTrackKey = null;
       isLoading = false;
       _autoNextEp = null;
-      await _loadInternal(gen, autoplay: _shouldPlayAfterLoad);
+      if (!checkAbort()) await _loadInternal(gen, autoplay: true);
       return;
     }
     // 主轨已真正换装成功：现在才允许沿用这条通道起播。
@@ -4488,10 +4566,11 @@ class PlayerService {
     try {
       await _setVolumeSafe(effectiveVolume);
     } catch (_) {}
+    if (checkAbort()) return;
     // 焦点先申请、再出声：并发地 unawaited 申请会让第一声抢在焦点之前，
     // 别的 App 正在播时就会出现「两边同时响」。
     final focusReady = await _preparePlayback();
-    if (!_isCurrentLoad(gen)) return;
+    if (checkAbort()) return;
     if (focusReady) {
       // 关键：just_audio 的 play() 会一直阻塞到暂停/播完，绝不能 await。
       unawaited(_player.play().catchError((Object _) {}));

@@ -25,7 +25,7 @@ class NeteaseAccountActions {
 
   static const String _ua =
       'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/[IP] Mobile Safari/537.36';
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
   /// 收藏 / 取消收藏一张专辑。
   Future<String> albumFavorite({

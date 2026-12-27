@@ -10,8 +10,12 @@ import 'package:synchronized/synchronized.dart';
 
 export 'package:audio_service/audio_service.dart' show MediaItem;
 
+/// 标记「这条 AudioPlayer 是双轨交叉淡化的辅助播放器」的 Zone 键。
+const Object _kAuxiliaryPlayerZoneKey = Object();
+
 late SwitchAudioHandler _audioHandler;
 late JustAudioPlatform _platform;
+bool _testMode = false;
 
 /// Provides the [init] method to initialise just_audio for background playback.
 class JustAudioBackground {
@@ -109,6 +113,42 @@ class JustAudioBackground {
   /// 催一次播放状态广播，用于按钮图标要跟着状态变的场合（如「已收藏」实心化）。
   static void refreshControls() => _playerAudioHandler.refreshControls();
 
+  /// 在辅助 Zone 内执行 [action]。
+  ///
+  /// 双轨交叉淡化需要第二条 AudioPlayer，但上游 [_JustAudioBackgroundPlugin.init]
+  /// 只允许一个主播放器。辅助 Zone 让辅助轨绕过单实例守卫与 MediaSession 接管，
+  /// 直接落到 [_platform] 上，不影响通知栏 / 主播放器的播放状态。
+  static Future<T> runWithAuxiliaryPlayer<T>(Future<T> Function() action) =>
+      runZoned(
+        action,
+        zoneValues: const <Object, Object>{_kAuxiliaryPlayerZoneKey: true},
+      );
+
+  /// 同步辅助 Zone：供 [AudioPlayer] 构造函数在辅助 Zone 内创建内部流订阅。
+  static T runWithAuxiliaryPlayerSync<T>(T Function() action) =>
+      runZoned(
+        action,
+        zoneValues: const <Object, Object>{_kAuxiliaryPlayerZoneKey: true},
+      );
+
+  /// 主播放器 `dispose()` 超时僵死时强制清理插件主槽位。
+  ///
+  /// 平台通道已失联时 [AudioPlayer.dispose] 可能永远不返回，导致
+  /// `_playerId` 一直占着，重建的新 `AudioPlayer()` 撞上单实例错误。
+  static Future<void> resetPrimaryPlayerForRebuild() async {
+    final instance = JustAudioPlatform.instance;
+    if (instance is! _JustAudioBackgroundPlugin) return;
+    instance.resetPrimarySlot();
+  }
+
+  /// 仅测试用：安装一个 [_JustAudioBackgroundPlugin]，底层委托给 [delegate]，
+  /// 不启动 AudioService / MediaSession。
+  static void installPluginForTest(JustAudioPlatform delegate) {
+    _platform = delegate;
+    _testMode = true;
+    JustAudioPlatform.instance = _JustAudioBackgroundPlugin();
+  }
+
   /// [GT Listen 本地补丁] 收到一条「暂停」命令，早于平台层真正停下。
   ///
   /// 通知卡片 / 线控 / 蓝牙键 / 车机按暂停，走的就是 [_PlayerAudioHandler.pause]；
@@ -194,11 +234,34 @@ class _JustAudioBackgroundPlugin extends JustAudioPlatform {
 
   _JustAudioPlayer? _player;
   String? _playerId;
+  final Set<String> _auxiliaryPlayerIds = <String>{};
 
   _JustAudioBackgroundPlugin();
 
+  /// 供重建自愈与测试使用：同步摘掉僵死的主槽位，并复位 handler 防死锁/二次 complete。
+  void resetPrimarySlot() {
+    _playerId = null;
+    final player = _player;
+    _player = null;
+    if (player != null) {
+      player.detach();
+      _playerAudioHandler.forceResetForRebuild();
+      // 僵死实例的 release 可能抛异常或挂起，这里只做后台兜底。
+      unawaited(player.release().catchError((Object _) {}));
+    }
+  }
+
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async {
+    if (Zone.current[_kAuxiliaryPlayerZoneKey] == true) {
+      _auxiliaryPlayerIds.add(request.id);
+      try {
+        return await _platform.init(request);
+      } catch (_) {
+        _auxiliaryPlayerIds.remove(request.id);
+        rethrow;
+      }
+    }
     if (_playerId != null) {
       throw PlatformException(
         code: "error",
@@ -206,6 +269,7 @@ class _JustAudioBackgroundPlugin extends JustAudioPlatform {
       );
     }
     _playerId = request.id;
+    if (_testMode) return _platform.init(request);
     _player ??= _JustAudioPlayer(initRequest: request);
     return _player!;
   }
@@ -213,6 +277,9 @@ class _JustAudioBackgroundPlugin extends JustAudioPlatform {
   @override
   Future<DisposePlayerResponse> disposePlayer(
       DisposePlayerRequest request) async {
+    if (_auxiliaryPlayerIds.remove(request.id)) {
+      return _platform.disposePlayer(request);
+    }
     if (request.id == _playerId) {
       _playerId = null;
       final player = _player;
@@ -225,9 +292,15 @@ class _JustAudioBackgroundPlugin extends JustAudioPlatform {
   @override
   Future<DisposeAllPlayersResponse> disposeAllPlayers(
       DisposeAllPlayersRequest request) async {
+    _auxiliaryPlayerIds.clear();
+    _playerId = null;
     final player = _player;
     _player = null;
-    await player?.release();
+    try {
+      await player?.release();
+    } finally {
+      await _platform.disposeAllPlayers(request);
+    }
     return DisposeAllPlayersResponse();
   }
 }
@@ -240,26 +313,40 @@ class _JustAudioPlayer extends AudioPlayerPlatform {
       StreamController<PlaybackEventMessage>.broadcast(sync: true);
   final playerDataController =
       StreamController<PlayerDataMessage>.broadcast(sync: true);
+  late final StreamSubscription<PlaybackEventMessage> _eventSub;
+  late final StreamSubscription<bool> _playingSub;
 
   _JustAudioPlayer({required this.initRequest}) : super(initRequest.id) {
     eventController.onCancel = _playerAudioHandler.cancelStreamSubscriptions;
     _playerAudioHandler._initPlayer(initRequest);
     _audioHandler.inner = _playerAudioHandler;
-    _audioHandler.customEvent
+    _eventSub = _audioHandler.customEvent
         .whereType<PlaybackEventMessage>()
-        .listen(eventController.add);
-    _audioHandler.customEvent
+        .listen((event) {
+      if (!eventController.isClosed) eventController.add(event);
+    });
+    _playingSub = _audioHandler.customEvent
         .whereType<_PlayingEvent>()
         .map((event) => event.playing)
         .distinct()
         .listen((playing) {
-      playerDataController.add(PlayerDataMessage(playing: playing));
+      if (!playerDataController.isClosed) {
+        playerDataController.add(PlayerDataMessage(playing: playing));
+      }
     });
   }
 
   PlaybackState get playbackState => _audioHandler.playbackState.nvalue!;
 
+  void detach() {
+    unawaited(_eventSub.cancel());
+    unawaited(_playingSub.cancel());
+    if (!eventController.isClosed) unawaited(eventController.close());
+    if (!playerDataController.isClosed) unawaited(playerDataController.close());
+  }
+
   Future<void> release() async {
+    detach();
     await _audioHandler.stop();
   }
 
@@ -454,6 +541,9 @@ class _PlayerAudioHandler extends BaseAudioHandler
   Future<void> _initPlayer(InitRequest initRequest) =>
       _lock.synchronized(() async {
         final player = await _platform.init(initRequest);
+        if (_playerCompleter.value != null) {
+          _playerCompleter = _ValueCompleter<AudioPlayerPlatform>();
+        }
         _playerCompleter.complete(player);
         final playbackEventMessageStream = player.playbackEventMessageStream;
         _trackInfoSubscription = playbackEventMessageStream
@@ -792,19 +882,37 @@ class _PlayerAudioHandler extends BaseAudioHandler
             min(ShuffleModeMessage.values.length - 1, shuffleMode.index)]));
   }
 
+  /// 僵死重建时同步清掉旧订阅并重置 completer，不等待可能卡住的 platform 通道。
+  void forceResetForRebuild() {
+    unawaited(cancelStreamSubscriptions().catchError((Object _) {}));
+    if (_playerCompleter.value != null) {
+      _playerCompleter = _ValueCompleter<AudioPlayerPlatform>();
+    }
+  }
+
   @override
-  Future<void> stop() => _lock.synchronized(() async {
-        final player = _playerCompleter.value;
-        if (player == null) return;
-        _updatePosition();
-        customEvent.add(_PlayingEvent(_playing = false));
-        _justAudioEvent = _justAudioEvent.copyWith(
-          processingState: ProcessingStateMessage.idle,
-        );
-        _broadcastState();
-        _playerCompleter = _ValueCompleter<AudioPlayerPlatform>();
-        await _platform.disposePlayer(DisposePlayerRequest(id: player.id));
-      });
+  Future<void> stop() async {
+    final AudioPlayerPlatform? player = await _lock.synchronized(() async {
+      final current = _playerCompleter.value;
+      if (current == null) return null;
+      await cancelStreamSubscriptions();
+      _updatePosition();
+      customEvent.add(_PlayingEvent(_playing = false));
+      _justAudioEvent = _justAudioEvent.copyWith(
+        processingState: ProcessingStateMessage.idle,
+      );
+      _broadcastState();
+      _playerCompleter = _ValueCompleter<AudioPlayerPlatform>();
+      return current;
+    });
+    if (player == null) return;
+    // 在 _lock 之外释放底层平台实例并设超时：僵死通道绝不永久锁死后续 _initPlayer。
+    try {
+      await _platform
+          .disposePlayer(DisposePlayerRequest(id: player.id))
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
 
   Duration get currentPosition {
     if (_playing &&

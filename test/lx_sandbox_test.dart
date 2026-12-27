@@ -637,4 +637,42 @@ lx.send('inited', { sources: {
     expect(seen.single.timeout, const Duration(seconds: 18));
     box.dispose();
   });
+
+  test('默认共享连接池超时会 abort 挂起请求，不占住连接槽', () async {
+    // TestWidgetsFlutterBinding 默认拦截真实 HttpClient；runZoned 里装回真实
+    // 实现，才能观察到共享连接池里的 socket 在超时后确实被 abort。
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final accepted = <HttpRequest>[];
+    server.listen((req) {
+      accepted.add(req);
+      // 故意不回包：模拟挂起的上游。
+    }, cancelOnError: false);
+    addTearDown(() async {
+      resetLxSharedHttpClient();
+      await server.close(force: true);
+    });
+
+    await HttpOverrides.runWithHttpOverrides(() async {
+      resetLxSharedHttpClient();
+      final fetch = createLxFetcher();
+      await expectLater(
+        fetch(LxHttpRequest(
+          url: 'http://127.0.0.1:${server.port}/hold',
+          timeout: const Duration(milliseconds: 150),
+        )),
+        throwsA(isA<TimeoutException>()),
+      );
+    }, _PassthroughHttpOverrides());
+
+    expect(accepted, hasLength(1));
+    // 若没 abort，服务端这条连接会一直挂着，不会收到 onDone。
+    final done = Completer<void>();
+    accepted.single.listen((_) {}, onDone: done.complete, cancelOnError: true);
+    await done.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => throw TestFailure('超时后请求未 abort，连接仍挂起'),
+    );
+  });
 }
+
+class _PassthroughHttpOverrides extends HttpOverrides {}

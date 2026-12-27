@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/hot_words.dart';
+import 'dart:io';
 
 void main() {
   group('HotWords.merge', () {
@@ -52,6 +53,33 @@ void main() {
         'bili': <String>['IG想赢GEN突破口在哪'],
       });
       expect(out, isEmpty);
+    });
+  });
+
+  group('酷我热词 URL 回归（#5）', () {
+    test('不含 [IP] 脱敏残留，且客户端版本参数合法', () {
+      final src = File('lib/hot_words.dart').readAsStringSync();
+      expect(src, isNot(contains('[IP]')));
+      expect(src, contains('prod=kwplayer_ar_10.7.6.1'));
+      expect(src, contains('vipver=10.7.6.1'));
+      expect(src, contains('source=kwplayer_ar_10.7.6.1_40.apk'));
+
+      final start = src.indexOf('http://hotword.kuwo.cn/hotword.s?');
+      expect(start, greaterThan(0));
+      // URL 由相邻字符串字面量拼接，取到 headers: 之前再拼起来。
+      final tail = src.substring(start);
+      final end = tail.indexOf('headers:');
+      expect(end, greaterThan(0));
+      final literal = "'${tail.substring(0, end)}";
+      final url = Uri.parse(
+        RegExp(r"'([^']*)'")
+            .allMatches(literal)
+            .map((m) => m.group(1)!)
+            .join(),
+      );
+      expect(url.queryParameters['prod'], 'kwplayer_ar_10.7.6.1');
+      expect(url.queryParameters['vipver'], '10.7.6.1');
+      expect(url.queryParameters['source'], 'kwplayer_ar_10.7.6.1_40.apk');
     });
   });
 }

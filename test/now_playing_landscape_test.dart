@@ -314,7 +314,7 @@ void main() {
     });
 
     testWidgets('进入横屏自动打开歌词分栏并启用沉浸', (tester) async {
-      await pumpAt(tester, const Size(844, 390));
+      await pumpAt(tester, const Size(844, 390), useDefaultToggle: true);
       expect(find.byType(LyricsPane), findsOneWidget);
       expect(PlayerOrientation.instance.immersive, isTrue);
       final art = tester.getRect(find.byType(CoverArt).first);
@@ -380,7 +380,7 @@ void main() {
     });
 
     testWidgets('卸载横屏 NowPlaying 后退出沉浸', (tester) async {
-      await pumpAt(tester, const Size(844, 390));
+      await pumpAt(tester, const Size(844, 390), useDefaultToggle: true);
       expect(PlayerOrientation.instance.immersive, isTrue);
       await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
       await tester.pump();
@@ -478,6 +478,65 @@ void main() {
       );
       final tileRect = tester.getRect(find.byKey(const ValueKey<String>('more-landscape')));
       expect(tileRect.width, greaterThanOrEqualTo(74.0));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('竖屏歌词态控制区显隐驱动横屏按钮透明度', (tester) async {
+      state.playing = true;
+      await pumpAt(tester, const Size(390, 844));
+      await tester.tap(find.byIcon(AppIcons.lyrics).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final stateEl = tester.state<NowPlayingState>(find.byType(NowPlaying));
+      expect(stateEl.debugPane, NowPlayingPane.lyrics);
+      expect(stateEl.debugControlsFade, closeTo(0.0, 0.001));
+      double buttonOpacity() {
+        final op = find.ancestor(
+          of: find.byKey(const Key('am-landscape-toggle')),
+          matching: find.byType(Opacity),
+        );
+        return tester.widgetList<Opacity>(op).last.opacity;
+      }
+      expect(buttonOpacity(), closeTo(1.0, 0.001));
+      // 播放中 5 秒后控制区自动隐藏，横屏按钮同步淡出。
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(stateEl.debugControlsFade, closeTo(1.0, 0.001));
+      expect(buttonOpacity(), closeTo(0.0, 0.001));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('横屏控制栏永不自动隐藏，退回竖屏按用户是否切过 pane 恢复', (tester) async {
+      state.playing = true;
+      await pumpAt(tester, const Size(844, 390));
+      var np = tester.state<NowPlayingState>(find.byType(NowPlaying));
+      expect(np.debugIsLandscape, isTrue);
+      expect(np.debugControlsFade, closeTo(0.0, 0.001));
+      await tester.pump(const Duration(seconds: 6));
+      expect(np.debugControlsFade, closeTo(0.0, 0.001));
+      expect(np.debugPane, NowPlayingPane.lyrics);
+      // 未手动切 pane：退回竖屏自动恢复 main 态。
+      await pumpAt(tester, const Size(390, 844));
+      np = tester.state<NowPlayingState>(find.byType(NowPlaying));
+      expect(np.debugIsLandscape, isFalse);
+      expect(np.debugPane, NowPlayingPane.main);
+      expect(np.debugControlsFade, closeTo(0.0, 0.001));
+
+      // 横屏中用户主动切到队列再切回歌词：退回竖屏保持歌词态且控制栏可见。
+      await pumpAt(tester, const Size(844, 390));
+      await tester.tap(find.byIcon(AppIcons.queue).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byIcon(AppIcons.lyrics).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      np = tester.state<NowPlayingState>(find.byType(NowPlaying));
+      expect(np.debugPane, NowPlayingPane.lyrics);
+      expect(np.debugControlsFade, closeTo(0.0, 0.001));
+      await pumpAt(tester, const Size(390, 844));
+      np = tester.state<NowPlayingState>(find.byType(NowPlaying));
+      expect(np.debugPane, NowPlayingPane.lyrics);
+      expect(np.debugControlsFade, closeTo(0.0, 0.001));
       expect(tester.takeException(), isNull);
     });
   });

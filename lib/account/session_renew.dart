@@ -19,10 +19,10 @@ import 'account_platform.dart';
 /// 默认 UA：和登录页保持一致（桌面 UA 给 QQ/酷狗，移动 UA 给网易云/喜马拉雅）。
 const String _kDesktopUa =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-    '(KHTML, like Gecko) Chrome/[IP] Safari/537.36';
+    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const String _kMobileUa =
     'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 '
-    '(KHTML, like Gecko) Chrome/[IP] Mobile Safari/537.36';
+    '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
 /// 只取「响应里的 Set-Cookie 列表」。抽成 typedef 是为了单测能钉死行为，
 /// 不必真的联网（一个平台一个假的返回就够了）。

@@ -2,7 +2,11 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio_background/just_audio_background.dart';
+// ignore: depend_on_referenced_packages
+import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:gt_listen/audio_crossfade.dart';
 import 'package:gt_listen/core/settings_backup.dart';
 import 'package:gt_listen/models.dart';
@@ -16,6 +20,8 @@ class FakeDeck implements CrossfadeDeck {
   final List<double> volumes = <double>[];
   int playCount = 0;
   int stopCount = 0;
+  int disposeCount = 0;
+  bool failPrepare = false;
   @override
   bool playing = false;
   String? preparedUrl;
@@ -27,6 +33,7 @@ class FakeDeck implements CrossfadeDeck {
 
   @override
   Future<void> prepare(String url, [Map<String, String>? headers]) async {
+    if (failPrepare) throw StateError('deck broke');
     preparedUrl = url;
     playing = false;
   }
@@ -50,7 +57,10 @@ class FakeDeck implements CrossfadeDeck {
   }
 
   @override
-  Future<void> dispose() async => playing = false;
+  Future<void> dispose() async {
+    disposeCount++;
+    playing = false;
+  }
 }
 
 void main() {
@@ -151,6 +161,76 @@ void main() {
       expect(controller.isPreparedFor('wy:2'), isFalse);
       expect(controller.promoteGapless(targetVolume: 0.8), isFalse);
       await controller.dispose();
+    });
+
+    test('prepare 失败时丢弃坏 deck，下次可以新建 deck 重试', () async {
+      final decks = <FakeDeck>[];
+      final controller = CrossfadeController(
+        deckFactory: () {
+          final d = FakeDeck()..failPrepare = decks.isEmpty;
+          decks.add(d);
+          return d;
+        },
+      );
+      await controller.prepareNext(
+        'wy:1',
+        const CrossfadeSource('https://x/1.mp3'),
+      );
+      expect(controller.isPreparedFor('wy:1'), isFalse);
+      expect(controller.canPromoteGapless, isFalse);
+      expect(decks.single.disposeCount, 1);
+
+      await controller.prepareNext(
+        'wy:2',
+        const CrossfadeSource('https://x/2.mp3'),
+      );
+      expect(decks.length, 2);
+      expect(controller.isPreparedFor('wy:2'), isTrue);
+      expect(controller.canPromoteGapless, isTrue);
+      await controller.dispose();
+    });
+  });
+
+  group('辅助播放器 Zone', () {
+    test('JustAudioBackground 辅助 Zone 与主播放器共存，释放辅助轨不影响主轨', () async {
+      final delegate = _CountingPlatform();
+      final previous = JustAudioPlatform.instance;
+      JustAudioBackground.installPluginForTest(delegate);
+      addTearDown(() => JustAudioPlatform.instance = previous);
+
+      // 模拟主播放器已占用插件主槽位。
+      final primary = await JustAudioPlatform.instance.init(
+        InitRequest(id: 'primary'),
+      );
+      expect(primary.id, 'primary');
+      expect(
+        () => JustAudioPlatform.instance.init(InitRequest(id: 'intruder')),
+        throwsA(isA<PlatformException>()),
+      );
+
+      // 辅助 Zone 内初始化第二个播放器：不抛单实例错误，也不碰 MediaSession。
+      final aux = await JustAudioBackground.runWithAuxiliaryPlayer(
+        () => JustAudioPlatform.instance.init(InitRequest(id: 'aux')),
+      );
+      expect(aux.id, 'aux');
+      expect(delegate.initIds, contains('aux'));
+
+      await JustAudioBackground.runWithAuxiliaryPlayer(
+        () => JustAudioPlatform.instance.disposePlayer(
+          DisposePlayerRequest(id: 'aux'),
+        ),
+      );
+      expect(delegate.disposedIds, contains('aux'));
+      // 主槽位仍在：主播放器不受辅助轨释放影响。
+      expect(
+        () => JustAudioPlatform.instance.init(InitRequest(id: 'intruder2')),
+        throwsA(isA<PlatformException>()),
+      );
+      await JustAudioBackground.resetPrimaryPlayerForRebuild();
+      expect(
+        await JustAudioPlatform.instance.init(InitRequest(id: 'rebuilt')),
+        isA<AudioPlayerPlatform>(),
+      );
     });
   });
 
@@ -267,4 +347,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(state.gaplessPlayback, isFalse);
   });
+}
+
+class _CountingPlatform extends JustAudioPlatform {
+  final List<String> initIds = <String>[];
+  final List<String> disposedIds = <String>[];
+
+  @override
+  Future<AudioPlayerPlatform> init(InitRequest request) async {
+    initIds.add(request.id);
+    return _StubPlayerPlatform(request.id);
+  }
+
+  @override
+  Future<DisposePlayerResponse> disposePlayer(
+    DisposePlayerRequest request,
+  ) async {
+    disposedIds.add(request.id);
+    return DisposePlayerResponse();
+  }
+
+  @override
+  Future<DisposeAllPlayersResponse> disposeAllPlayers(
+    DisposeAllPlayersRequest request,
+  ) async {
+    return DisposeAllPlayersResponse();
+  }
+}
+
+class _StubPlayerPlatform extends AudioPlayerPlatform {
+  _StubPlayerPlatform(super.id);
+
+  @override
+  Stream<PlaybackEventMessage> get playbackEventMessageStream =>
+      const Stream<PlaybackEventMessage>.empty();
+
+  @override
+  Stream<PlayerDataMessage> get playerDataMessageStream =>
+      const Stream<PlayerDataMessage>.empty();
 }

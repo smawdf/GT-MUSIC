@@ -8,6 +8,7 @@ import 'package:just_audio_background/just_audio_background.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:gt_listen/audio_cache.dart';
+import 'package:gt_listen/audio_crossfade.dart';
 import 'package:gt_listen/core/anim_scope.dart';
 import 'package:gt_listen/lx_sandbox.dart';
 import 'package:gt_listen/lx_script.dart';
@@ -22,7 +23,7 @@ import 'package:gt_listen/queue.dart';
 import 'package:gt_listen/source.dart';
 import 'package:gt_listen/state.dart';
 
-import 'player_service_test.dart' show FakeJustAudioPlatform;
+import 'player_service_test.dart' show FakeAudioPlayerPlatform, FakeJustAudioPlatform;
 import 'lx_fake_engine.dart';
 
 BookAudio track(int id, {int seconds = 240}) => BookAudio(
@@ -87,6 +88,7 @@ void main() {
     NetworkTypeBackend? networkBackend,
     LxSourceHub? lxHub,
     String Function(String rid)? fetchUrl,
+    CrossfadeDeck Function()? crossfadeDeckFactory,
   }) {
     final router = SourceRouter(
       byteProbe: (_) async => bytes,
@@ -116,6 +118,7 @@ void main() {
       audioCache: cache,
       networkBackend: networkBackend,
       lxHub: lxHub,
+      crossfadeDeckFactory: crossfadeDeckFactory,
     );
     service.isMusic = () => true;
     service.crossSourceEnabled = false;
@@ -817,6 +820,223 @@ void main() {
       contains('换源重载'),
     );
   });
+
+  test('回归：暂停淡出与外来起播期间，positionStream 不得把 state.playing 翻回 true 导致按钮闪烁', () async {
+    final state = stateWith([track(1)]);
+    state.crossFade = true;
+    final service = serviceFor(state);
+    await service.init();
+    await service.load();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(state.playing, isTrue);
+
+    final flips = <bool>[];
+    void recordPlaying() {
+      if (flips.isEmpty || flips.last != state.playing) {
+        flips.add(state.playing);
+      }
+    }
+    state.structuralChanges.addListener(recordPlaying);
+    addTearDown(() => state.structuralChanges.removeListener(recordPlaying));
+
+    // 启动带淡出的暂停，并在淡出中途持续喂位置进度，验证不把 playing 翻回 true。
+    final pausing = service.pause();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(state.playing, isFalse);
+    platform.lastPlayer!.emitPosition(const Duration(seconds: 5));
+    platform.lastPlayer!.emitPosition(const Duration(seconds: 6));
+    await pausing;
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    // 暂停后再来外来 playing=true 与位置脉冲，也不得把界面状态翻回 true。
+    platform.lastPlayer!.emitPlaying(true);
+    platform.lastPlayer!.emitPosition(const Duration(seconds: 7));
+    platform.lastPlayer!.emitPlaying(true);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+
+    expect(state.playing, isFalse);
+    expect(flips, equals(<bool>[false]));
+  });
+
+  test('回归：无淡出 pause() 在音量/savePlayback 期间被 play() 打断时不按停新播放', () async {
+    final state = stateWith([track(1)]);
+    state.crossFade = false;
+    final service = serviceFor(state);
+    await service.init();
+    await service.load();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(state.playing, isTrue);
+
+    // 拖慢 pause() 的底层调用，让「用户又点播放」恰好落在两个 await 之间。
+    final inner = platform.lastPlayer!;
+    final delayedPause = _DelayPausePlayer(inner);
+    final host = platform;
+    JustAudioPlatform.instance = _DelegatePlatform(host, delayedPause);
+    addTearDown(() => JustAudioPlatform.instance = host);
+
+    final pausing = service.pause(fadeOut: false);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    // 用户紧接着点播放：旧 pause() 必须放弃按停。
+    await service.play();
+    await pausing;
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+
+    expect(delayedPause.pauseCalls, 0);
+    expect(state.playing, isTrue);
+    expect(inner.playing, isTrue);
+  });
+
+  test('回归：_finishCrossfadeHandoff 期间暂停不会诈尸续播', () async {
+    final state = stateWith([track(1), track(2)]);
+    state.crossFade = false;
+    state.gaplessPlayback = true;
+    state.crossFadeSeconds = 0;
+    final deck = _SlowDeck();
+    final service = serviceFor(state, crossfadeDeckFactory: () => deck);
+    await service.init();
+    await service.load();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(state.playing, isTrue);
+
+    // 进入交接：先让 prepareNext 把副轨备好，再喂曲尾进度触发 _posSub。
+    await service.crossfade.prepareNext(
+      'wy:2:1',
+      const CrossfadeSource('https://mock.cdn/wy:2.mp3'),
+    );
+    expect(service.crossfade.isPreparedFor('wy:2:1'), isTrue);
+    const total = Duration(seconds: 1200);
+    platform.lastPlayer!.loadedDuration = total;
+    platform.lastPlayer!.emitPosition(total - const Duration(seconds: 2));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // 交接在 await CoverCache / _pauseStaleTrack 之前被用户暂停。
+    await service.pause(fadeOut: false);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+
+    expect(state.playing, isFalse);
+    expect(deck.playCount, 0);
+    expect(service.crossfade.isPrepared, isFalse);
+    expect(state.eventLog.join('|'), isNot(contains('双轨交叉淡化')));
+  });
+
+  test('回归：promoteGapless 失败时不提前污染 state 到下一首', () async {
+    final state = stateWith([track(1), track(2)]);
+    state.crossFade = false;
+    state.gaplessPlayback = true;
+    state.crossFadeSeconds = 0;
+    final deck = _FailPromoteDeck();
+    final service = serviceFor(state, crossfadeDeckFactory: () => deck);
+    await service.init();
+    await service.load();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+
+    await service.crossfade.prepareNext(
+      'wy:2:1',
+      const CrossfadeSource('https://mock.cdn/wy:2.mp3'),
+    );
+    // 让 promoteGapless 返回 false：必须在 state.applyQueueItem 之前就拒绝。
+    service.crossfade.failPromoteForTest = true;
+    final handedOff = await service.handoffToPreparedDeckForTest(
+      const QueueItem('wy:2', 1),
+    );
+    expect(handedOff, isFalse);
+    expect(state.bookId, 'wy:1');
+    expect(state.epIndex, 1);
+    expect(service.crossfade.isPrepared, isFalse);
+  });
+}
+
+class _SlowDeck implements CrossfadeDeck {
+  int playCount = 0;
+  bool failPrepare = false;
+
+  @override
+  Future<void> prepare(String url, [Map<String, String>? headers]) async {
+    if (failPrepare) throw StateError('broken deck');
+  }
+
+  @override
+  Future<void> setVolume(double v) async {}
+
+  @override
+  Future<void> play() async {
+    playCount++;
+  }
+
+  @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  Duration get position => Duration.zero;
+  @override
+  Duration? get duration => const Duration(seconds: 120);
+  @override
+  bool playing = false;
+}
+
+class _FailPromoteDeck extends _SlowDeck {}
+
+class _DelayPausePlayer extends AudioPlayerPlatform {
+  _DelayPausePlayer(this._inner) : super(_inner.id);
+
+  final FakeAudioPlayerPlatform _inner;
+  int pauseCalls = 0;
+
+  @override
+  Stream<PlaybackEventMessage> get playbackEventMessageStream =>
+      _inner.playbackEventMessageStream;
+
+  @override
+  Stream<PlayerDataMessage> get playerDataMessageStream =>
+      _inner.playerDataMessageStream;
+
+  @override
+  Future<PlayResponse> play(PlayRequest request) => _inner.play(request);
+
+  @override
+  Future<PauseResponse> pause(PauseRequest request) async {
+    pauseCalls++;
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    return _inner.pause(request);
+  }
+
+  @override
+  Future<SetVolumeResponse> setVolume(SetVolumeRequest request) =>
+      _inner.setVolume(request);
+
+  @override
+  Future<LoadResponse> load(LoadRequest request) => _inner.load(request);
+
+  @override
+  Future<SeekResponse> seek(SeekRequest request) => _inner.seek(request);
+}
+
+class _DelegatePlatform extends JustAudioPlatform {
+  _DelegatePlatform(this._base, this._delayed);
+  final FakeJustAudioPlatform _base;
+  final _DelayPausePlayer _delayed;
+
+  @override
+  Future<AudioPlayerPlatform> init(InitRequest request) async =>
+      _delayed;
+
+  @override
+  Future<DisposePlayerResponse> disposePlayer(
+    DisposePlayerRequest request,
+  ) =>
+      _base.disposePlayer(request);
+
+  @override
+  Future<DisposeAllPlayersResponse> disposeAllPlayers(
+    DisposeAllPlayersRequest request,
+  ) =>
+      _base.disposeAllPlayers(request);
 }
 
 final class _FakeNetwork implements NetworkTypeBackend {

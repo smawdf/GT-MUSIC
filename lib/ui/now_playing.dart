@@ -283,6 +283,7 @@ class NowPlaying extends StatefulWidget {
     this.volumeBridge,
     this.audioOutput,
     this.onToggleLandscape,
+    this.manageImmersive = true,
   });
 
   final AppState state;
@@ -352,6 +353,10 @@ class NowPlaying extends StatefulWidget {
   /// 横屏切换入口。为空时回退到 [PlayerOrientation.instance.toggleLandscape]。
   final VoidCallback? onToggleLandscape;
 
+  /// 是否由本页自行同步系统沉浸态。主壳托管时传 false，统一由主壳
+  /// `_syncPlayerOrientation()` 收口管理，避免退场/叠加层期间互相打架。
+  final bool manageImmersive;
+
   /// 封面按下暂停时的收缩比。Apple Music 用 0.88（AppleMusicArtworkMotion
   /// 那一档），与听书页的 0.75 不同 —— 那边是「整块舞台退后」，这边只是一张
   /// 方块轻轻一收。
@@ -419,6 +424,8 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   late final Listenable _mergeArtwork;
   late final Listenable _mergeVolume;
   late final Listenable _mergeQueueHeader;
+  late final Listenable _mergePortraitLandscapeBtn;
+  late final Listenable _mergeLandscapeRight;
 
   /// 正在切换的目标档；非 null 时胶囊显示加载态并挡掉重复点击。
   MusicQuality? _switchingQuality;
@@ -430,6 +437,15 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   /// 进度条那一格自己的 `ValueListenableBuilder<Duration>` 接。
   @visibleForTesting
   static int debugBuildCount = 0;
+
+  @visibleForTesting
+  double get debugControlsFade => _controlsFade.value;
+
+  @visibleForTesting
+  NowPlayingPane get debugPane => _pane;
+
+  @visibleForTesting
+  bool get debugIsLandscape => _isLandscape;
 
   bool backToSong() {
     if (_pane == NowPlayingPane.main) return false;
@@ -444,6 +460,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   bool _wasPlaying = false;
   bool _isLandscape = false;
   bool _autoOpenedLyricsInLandscape = false;
+  bool _userChangedPaneInLandscape = false;
 
   void _handleToggleLandscape() {
     final callback = widget.onToggleLandscape;
@@ -461,19 +478,33 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       setState(() => _isLandscape = isLandscape);
-      unawaited(PlayerOrientation.instance.setImmersive(isLandscape));
+      // 主壳托管时沉浸态由 main.dart 的 _syncPlayerOrientation() 统一收口，
+      // 独立挂载（manageImmersive == true）才由本页自行切换。
+      if (widget.manageImmersive) {
+        unawaited(PlayerOrientation.instance.setImmersive(isLandscape));
+      }
       if (isLandscape) {
         _controlsHideTimer?.cancel();
+        _lyricsControlsVisible = true;
         _controlsHidden = false;
-        if (_controlsFade.value < 0.999) {
-          _controlsFade.animateTo(1.0, curve: Curves.easeOutCubic);
+        if (_controlsFade.value > 0.001) {
+          _controlsFade.animateTo(0.0, curve: Curves.easeOutCubic);
         }
         if (_pane == NowPlayingPane.main && !_autoOpenedLyricsInLandscape) {
           _autoOpenedLyricsInLandscape = true;
           _toPane(NowPlayingPane.lyrics);
+          _userChangedPaneInLandscape = false;
         }
       } else {
+        if (_autoOpenedLyricsInLandscape && !_userChangedPaneInLandscape &&
+            _pane == NowPlayingPane.lyrics) {
+          _toPane(NowPlayingPane.main);
+        }
         _autoOpenedLyricsInLandscape = false;
+        _userChangedPaneInLandscape = false;
+        if (_pane == NowPlayingPane.lyrics) {
+          _armControlsHide();
+        }
       }
     });
   }
@@ -490,6 +521,8 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       : NowPlaying.artworkScalePaused;
 
   void _armControlsHide() {
+    // 横屏永不自动隐藏控制栏，绝不把 _controlsFade 推向 1.0。
+    if (_isLandscape) return;
     _controlsHideTimer?.cancel();
     _wasPlaying = _s.playing;
     if (_pane != NowPlayingPane.lyrics ||
@@ -880,6 +913,11 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       _volumePulse,
     ]);
     _mergeQueueHeader = Listenable.merge(<Listenable>[_lyric, _queueHeader]);
+    _mergePortraitLandscapeBtn = Listenable.merge(<Listenable>[
+      _lyric,
+      _controlsFade,
+    ]);
+    _mergeLandscapeRight = Listenable.merge(<Listenable>[_lyric, _queue]);
     // 播放页三态都直接读 AppState 与队列，所以两个源都要盯住：外层 main.dart 的
     // ListenableBuilder 只盯 _state，队列（PlayQueue 是独立 ChangeNotifier）改了
     // 它不会重建 —— 「待播清单里拖一下顺序」就会看起来没反应。
@@ -904,7 +942,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
 
   @override
   void dispose() {
-    if (_isLandscape) {
+    if (_isLandscape && widget.manageImmersive) {
       unawaited(PlayerOrientation.instance.setImmersive(false));
     }
     _controlsHideTimer?.cancel();
@@ -1003,6 +1041,10 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   /// 的值决定。这也是为什么抓手能「先回封面、再关整页」——回封面是 p 归零，
   /// 关页才是路由层的事，两件事不互相干扰。
   void _toPane(NowPlayingPane pane) {
+    // 非自动路径在横屏主动切 pane，退出横屏时不再把自动打开的歌词 pane 复位。
+    if (_isLandscape && _autoOpenedLyricsInLandscape) {
+      _userChangedPaneInLandscape = true;
+    }
     if (pane == NowPlayingPane.lyrics) {
       // 与队列键同一套语义：已经在歌词态时再点一次回封面。
       // 早先这里直接 return，第三颗按钮变成单向门 —— 进得去出不来，只能
@@ -1236,11 +1278,12 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   Widget _buildPortraitLandscapeButton(double sheetProgress) {
     final color = (_dark ? Colors.white : Colors.black).withValues(alpha: 0.48);
     return AnimatedBuilder(
-      animation: Listenable.merge([_lyric, _controlsFade]),
+      animation: _mergePortraitLandscapeBtn,
       builder: (context, _) {
+        final controlsVisible = 1.0 - _controlsFade.value.clamp(0.0, 1.0);
         final detailFade = lerpDouble(
           1.0,
-          _controlsFade.value.clamp(0.0, 1.0),
+          controlsVisible,
           _lyric.value.clamp(0.0, 1.0),
         )!;
         final alpha =
@@ -1308,7 +1351,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
         Positioned.fromRect(
           rect: plan.rightPaneRect,
           child: AnimatedBuilder(
-            animation: Listenable.merge([_lyric, _queue]),
+            animation: _mergeLandscapeRight,
             builder: (context, _) {
               final p = _lyric.value.clamp(0.0, 1.0);
               final q = _queue.value.clamp(0.0, 1.0);
@@ -1410,7 +1453,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                 child: _artworkImage(rect.width),
                 builder: (context, coverChild) => TweenAnimationBuilder<double>(
                   tween: Tween<double>(
-                    begin: _s.playing ? 0.94 : 1.0,
+                    begin: _s.playing ? 1.0 : 0.94,
                     end: _s.playing ? 1.0 : 0.94,
                   ),
                   duration: NowPlaying.artworkScaleDuration,

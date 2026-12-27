@@ -250,11 +250,15 @@ class DownloadManager extends ChangeNotifier {
         canceled,
         onProgress,
       );
-    } on Object catch (e) {
-      if (e is SocketException || e is TlsException || e is HttpException) {
-        manager._resetHttpClient(e);
-      }
-      rethrow;
+    } on SocketException catch (e) {
+      manager._resetHttpClient(e);
+      return 0;
+    } on TlsException catch (e) {
+      manager._resetHttpClient(e);
+      return 0;
+    } on HttpException catch (e) {
+      manager._resetHttpClient(e);
+      return 0;
     }
   }
 
@@ -778,7 +782,6 @@ class DownloadManager extends ChangeNotifier {
     for (var resumed = false;;) {
       IOSink? sink;
       var bytes = 0;
-      var fresh = false;
       HttpClientRequest? request;
       HttpClientResponse? response;
       try {
@@ -790,11 +793,11 @@ class DownloadManager extends ChangeNotifier {
           request.headers.set(
             HttpHeaders.userAgentHeader,
             'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
-            'Chrome/[IP] Mobile Safari/537.36',
+            'Chrome/131.0.0.0 Mobile Safari/537.36',
           );
         }
         request.headers.set(HttpHeaders.acceptHeader, '*/*');
-        final resumeAt = !fresh && existingBytes > 0 ? existingBytes : 0;
+        final resumeAt = existingBytes > 0 ? existingBytes : 0;
         if (resumeAt > 0) {
           request.headers.set(HttpHeaders.rangeHeader, 'bytes=$resumeAt-');
         }
@@ -817,8 +820,10 @@ class DownloadManager extends ChangeNotifier {
         }
         final partial =
             response.statusCode == HttpStatus.partialContent && resumeAt > 0;
+        // 服务端忽略 Range 时直接回 200 OK，contentLength 就是完整长度，
+        // 不能再加上 resumeAt（否则进度分母翻倍）。
         final total = response.contentLength > 0
-            ? resumeAt + response.contentLength
+            ? (partial ? resumeAt + response.contentLength : response.contentLength)
             : null;
         onProgress?.call(partial ? resumeAt : 0, total);
         sink = part.openWrite(mode: partial ? FileMode.append : FileMode.write);
@@ -830,8 +835,14 @@ class DownloadManager extends ChangeNotifier {
           onProgress?.call(bytes, total);
         }
         return canceled() ? 0 : bytes;
+      } on SocketException {
+        rethrow;
+      } on TlsException {
+        rethrow;
+      } on HttpException {
+        rethrow;
       } catch (_) {
-        // 网络层的任何异常都当「这一集没下成」，交给连续失败计数去判断整本。
+        // 其他异常都当「这一集没下成」，交给连续失败计数去判断整本。
         return 0;
       } finally {
         try {

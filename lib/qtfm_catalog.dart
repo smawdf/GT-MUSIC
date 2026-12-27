@@ -44,7 +44,7 @@ class QtfmCatalog {
 
   static const _ua =
       'Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/[IP] Mobile Safari/537.36';
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
   static bool accepts(String rid) => rid.startsWith(ridTag);
 

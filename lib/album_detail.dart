@@ -86,7 +86,7 @@ class AlbumDetailService {
 
   static const String _ua =
       'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/[IP] Mobile Safari/537.36';
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
   Future<AlbumDetail> load(MusicPlaylist playlist, {bool force = false}) async {
     List<MusicSong> songs;
