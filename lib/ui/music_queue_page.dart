@@ -1,6 +1,9 @@
 // Apple Music / MeiloX 风格的待播队列页组件。
 
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import 'ios/app_icons.dart';
@@ -166,6 +169,11 @@ class _MusicQueuePageState extends State<MusicQueuePage>
 
   /// 模式控制排是否已滚出视口顶部 —— 决定吸顶条是否出现。
   bool _showStickyControls = false;
+
+  /// 模式控制排 + 「即将播放」标题行 + 底缝的实测高度。
+  /// 未量出前按常规单行（36 + 12 + 44 + 12 = 104）兜底，由 MeasureSize
+  /// 在原位与吸顶两态持续同步，保证交接零跳动且遮罩严丝合缝。
+  double _controlsBlockHeight = 104.0;
 
   /// 吸顶栏里的「待播 / 历史」切换。默认待播，既有界面逐像素不变。
   bool _showHistory = false;
@@ -387,14 +395,23 @@ class _MusicQueuePageState extends State<MusicQueuePage>
   /// 控制排（含「即将播放」标题行）滚到视口顶部时切到吸顶态。
   ///
   /// 吸顶玻璃从视口顶端开始绘制，所以要等当前曲头部完整滚出：
-  /// 「历史区高度 + 68dp 当前曲槽 + 16dp 间隔」。
+  /// 「顶部内边距 + 历史区高度 + 68dp 当前曲槽 + 16dp 间隔」。
   void _syncStickyControls() {
     if (!_scrollController.hasClients) return;
+    final topPad = widget.padding?.top ?? 0.0;
     const currentHeaderEnd = AmLayout.lyricHeaderSize + 16;
-    final threshold = _historyHeight + currentHeaderEnd;
+    final threshold = topPad + _historyHeight + currentHeaderEnd;
     final shouldShow = _scrollController.offset >= threshold;
     if (_showStickyControls != shouldShow && mounted) {
       setState(() => _showStickyControls = shouldShow);
+    }
+  }
+
+  void _onControlsBlockMeasured(Size size) {
+    if ((_controlsBlockHeight - size.height).abs() < 0.5) return;
+    _controlsBlockHeight = size.height;
+    if (_showStickyControls && mounted) {
+      setState(() {});
     }
   }
 
@@ -432,6 +449,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
       // 大段，下一帧又弹回 0（首帧猛拽一下再弹回）。修法是这段时间只报 0.0。
       _initialRevealDone = true;
       _publishHeaderOffset();
+      _syncStickyControls();
     });
   }
 
@@ -478,9 +496,10 @@ class _MusicQueuePageState extends State<MusicQueuePage>
     // 判吸附，有历史时一滚就被拉回 0 —— 共享封面会从历史区中间窜出来，视觉
     // 上像「滚到一半自己弹回去」。
     const headerSlot = AmLayout.lyricHeaderSize + 16;
+    final topPad = widget.padding?.top ?? 0.0;
     final current = position.pixels;
-    final headerTop = _historyHeight;
-    final headerEnd = _historyHeight + headerSlot;
+    final headerTop = topPad + _historyHeight;
+    final headerEnd = headerTop + headerSlot;
     if (current <= headerTop || current >= headerEnd) return;
     final collapsePoint = headerTop + headerSlot * 0.5;
     final travel = current - _gestureStartOffset;
@@ -649,108 +668,120 @@ class _MusicQueuePageState extends State<MusicQueuePage>
 
     return Stack(
       children: [
-        NotificationListener<ScrollNotification>(
-      onNotification: (notification) {
-        if (notification.depth == 0) {
-          if (notification is ScrollStartNotification &&
-              notification.dragDetails != null) {
-            _userSettlePending = true;
-            _gestureStartOffset = notification.metrics.pixels;
-          } else if (notification is ScrollEndNotification &&
-              _userSettlePending) {
-            _userSettlePending = false;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) _settleHeader();
-            });
-          }
-        }
-        return false;
-      },
-      child: ReorderableListView.builder(
-        scrollController: _scrollController,
-        buildDefaultDragHandles: false,
-        padding: contentPadding,
-        proxyDecorator: (child, index, animation) =>
-            _buildProxyDecorator(child, animation),
-        onReorderStart: (_) => _isReordering = true,
-        onReorderEnd: (_) {
-          _isReordering = false;
-          _settleHeader();
-        },
-        // 已播放区在「当前曲 header」之前，与上游 MeiloX 一致：
-        // `PlayerQueuePage.kt:705-720` 把 history 行排在 current header 之前
-        // （`currentHeaderIndex = historyEntries.size + ...`），整条队列是一条
-        // 从上到下「听过 → 在听 → 待播」的时间轴。此前我们把历史挂在 footer，
-        // 读起来是「待播之后又冒出一段已播放」，方向是反的。
-        header: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (historyItems.isNotEmpty)
-              MeasureSize(
-                onChange: (size) {
-                  if ((_historyHeight - size.height).abs() < 0.5) return;
-                  _historyHeight = size.height;
-                  _publishHeaderOffset();
-                  _syncStickyControls();
-                  _revealCurrentIfNeeded();
-                },
-                child: _buildHistorySection(
-                  context: context,
-                  historyItems: historyItems,
-                  accent: accent,
-                  identityIndex: identityIndex,
-                ),
+        _TopEdgeFadeMask(
+          maskHeight: _showStickyControls ? _controlsBlockHeight : 0.0,
+          fadeSpan: 12.0,
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (notification) {
+              if (notification.depth == 0) {
+                if (notification is ScrollStartNotification &&
+                    notification.dragDetails != null) {
+                  _userSettlePending = true;
+                  _gestureStartOffset = notification.metrics.pixels;
+                } else if (notification is ScrollEndNotification &&
+                    _userSettlePending) {
+                  _userSettlePending = false;
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _settleHeader();
+                  });
+                }
+              }
+              return false;
+            },
+            child: ReorderableListView.builder(
+              scrollController: _scrollController,
+              buildDefaultDragHandles: false,
+              padding: contentPadding,
+              proxyDecorator: (child, index, animation) =>
+                  _buildProxyDecorator(child, animation),
+              onReorderStart: (_) => _isReordering = true,
+              onReorderEnd: (_) {
+                _isReordering = false;
+                _settleHeader();
+              },
+              // 已播放区在「当前曲 header」之前，与上游 MeiloX 一致：
+              // `PlayerQueuePage.kt:705-720` 把 history 行排在 current header 之前
+              // （`currentHeaderIndex = historyEntries.size + ...`），整条队列是一条
+              // 从上到下「听过 → 在听 → 待播」的时间轴。此前我们把历史挂在 footer，
+              // 读起来是「待播之后又冒出一段已播放」，方向是反的。
+              header: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (historyItems.isNotEmpty)
+                    MeasureSize(
+                      onChange: (size) {
+                        if ((_historyHeight - size.height).abs() < 0.5) return;
+                        _historyHeight = size.height;
+                        _publishHeaderOffset();
+                        _syncStickyControls();
+                        _revealCurrentIfNeeded();
+                      },
+                      child: _buildHistorySection(
+                        context: context,
+                        historyItems: historyItems,
+                        accent: accent,
+                        identityIndex: identityIndex,
+                      ),
+                    ),
+                  _buildHeader(
+                    context: context,
+                    currentItem: currentItem,
+                    upcomingCount: upcomingItems.length,
+                    accent: accent,
+                    isEmpty: items.isEmpty,
+                  ),
+                ],
               ),
-            _buildHeader(
-              context: context,
-              currentItem: currentItem,
-              upcomingCount: upcomingItems.length,
-              accent: accent,
-              isEmpty: items.isEmpty,
+              itemCount: upcomingItems.length,
+              onReorderItem: (from, to) {
+                if (_q.shuffle) return; // 随机播放顺序由 shuffle 自身维护，禁止手动重排
+                final startIndex = hasValidCurrent ? currentIndex + 1 : 0;
+                final actualFrom = startIndex + from;
+                final actualTo = startIndex + to;
+                _q.move(actualFrom, actualTo);
+                HapticFeedback.mediumImpact();
+              },
+              itemBuilder: (context, index) {
+                final item = upcomingItems[index];
+                final actualIndex = !_q.shuffle
+                    ? (hasValidCurrent ? currentIndex + 1 : 0) + index
+                    : _rawIndexOf(item, identityIndex: identityIndex);
+                return _buildSongRow(
+                  context: context,
+                  key: ValueKey(
+                    'queue_${item.bookId}#${item.epIndex}#$actualIndex',
+                  ),
+                  item: item,
+                  index: index,
+                  actualIndex: actualIndex,
+                  isCurrent: false,
+                  accent: accent,
+                  canReorder: !_q.shuffle,
+                  identityIndex: identityIndex,
+                );
+              },
+              // 无限播放开启时，在待播列表尾部给一行柔和提示 + 相似歌曲预览。
+              footer: _q.autoPlay && _currentIsMusicSingle
+                  ? _buildAutoPlayFooter(accent)
+                  : null,
             ),
-          ],
-        ),
-        itemCount: upcomingItems.length,
-        onReorderItem: (from, to) {
-          if (_q.shuffle) return; // 随机播放顺序由 shuffle 自身维护，禁止手动重排
-          final startIndex = hasValidCurrent ? currentIndex + 1 : 0;
-          final actualFrom = startIndex + from;
-          final actualTo = startIndex + to;
-          _q.move(actualFrom, actualTo);
-          HapticFeedback.mediumImpact();
-        },
-        itemBuilder: (context, index) {
-          final item = upcomingItems[index];
-          final actualIndex = !_q.shuffle
-              ? (hasValidCurrent ? currentIndex + 1 : 0) + index
-              : _rawIndexOf(item, identityIndex: identityIndex);
-          return _buildSongRow(
-            context: context,
-            key: ValueKey('queue_${item.bookId}#${item.epIndex}#$actualIndex'),
-            item: item,
-            index: index,
-            actualIndex: actualIndex,
-            isCurrent: false,
-            accent: accent,
-            canReorder: !_q.shuffle,
-            identityIndex: identityIndex,
-          );
-        },
-        // 无限播放开启时，在待播列表尾部给一行柔和提示 + 相似歌曲预览。
-        footer: _q.autoPlay && _currentIsMusicSingle
-            ? _buildAutoPlayFooter(accent)
-            : null,
-      ),
+          ),
         ),
         // 吸顶控制条：原地控制排滚出视口后叠加在顶部，保证切随机/循环/无限
-        // 播放的手永远够得着。它盖住下方滚过的内容，不与曲目文字混在一起。
+        // 播放的手永远够得着；列表顶部由 [_TopEdgeFadeMask] 淡出隐藏，彻底避免
+        // 滚动中的曲目文字与吸顶标题互相穿插。
         if (_showStickyControls)
           Positioned(
             top: 0,
             left: 0,
             right: 0,
-            child: _buildStickyControls(context, accent, upcomingItems.length),
+            child: _buildStickyControls(
+              context,
+              accent,
+              upcomingItems.length,
+              items.isEmpty,
+            ),
           ),
       ],
     );
@@ -962,25 +993,22 @@ class _MusicQueuePageState extends State<MusicQueuePage>
         _buildCurrentHeaderSlot(context, currentItem),
         const SizedBox(height: 16),
 
-        // 2. 模式控制排（随机播放 / 循环模式切换）
-        Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AmLayout.lyricHeaderInset,
+        // 2. 模式控制排 + 即将播放标题行：
+        //    吸顶后由顶层 [_buildStickyControls] 唯一渲染，原地只保留等高占位盒，
+        //    避免滚动经过吸顶区时出现两份「即将播放 / 清空待播 / 历史」重影。
+        if (_showStickyControls)
+          SizedBox(height: _controlsBlockHeight)
+        else
+          MeasureSize(
+            onChange: _onControlsBlockMeasured,
+            child: _buildPinnedControlsContent(
+              context,
+              upcomingCount: upcomingCount,
+              isEmpty: isEmpty,
+            ),
           ),
-          child: _buildModeControls(context),
-        ),
-        const SizedBox(height: 18),
 
-        // 3. 即将播放区段标题与清空待播按钮
-        Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AmLayout.lyricHeaderInset,
-          ),
-          child: _buildUpcomingTitleRow(context, upcomingCount, isEmpty),
-        ),
-        const SizedBox(height: 8),
-
-        // 4. 若队列为空或无待播时的说明
+        // 3. 若队列为空或无待播时的说明
         if (isEmpty)
           _buildEmptyQueueState()
         else if (upcomingCount == 0)
@@ -1128,14 +1156,45 @@ class _MusicQueuePageState extends State<MusicQueuePage>
     );
   }
 
+  /// 模式控制排 + 「即将播放」标题行：原位与吸顶共用同一布局与间距，
+  /// 保证越过吸顶阈值时 0dp 跳动、高度严格一致。
+  Widget _buildPinnedControlsContent(
+    BuildContext context, {
+    required int upcomingCount,
+    required bool isEmpty,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AmLayout.lyricHeaderInset,
+        0,
+        AmLayout.lyricHeaderInset,
+        12,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildModeControls(context),
+          const SizedBox(height: 12),
+          _buildUpcomingTitleRow(context, upcomingCount, isEmpty),
+        ],
+      ),
+    );
+  }
+
   /// 吸顶控制条（Sticky Controls）：模式三胶囊 + 「即将播放」标题行。
   ///
-  /// 采用 iOS 26 柔边渐隐遮罩（无底部硬发丝边线），滚到下面的曲目行柔和虚化淡出。
+  /// 滚动列表本身由 [_TopEdgeFadeMask] 在吸顶栏底缘之前淡出到透明，彻底杜绝
+  /// 曲目文字穿透叠加到吸顶标题上；底层柔边模糊不再额外叠黑/白底色（maxTint 0），
+  /// 避免在播放页抓手下沿切出一条硬水平色带接缝。
   Widget _buildStickyControls(
     BuildContext context,
     Color accent,
     int upcomingCount,
+    bool isEmpty,
   ) {
+    final padLeft = widget.padding?.left ?? 0.0;
+    final padRight = widget.padding?.right ?? 0.0;
     return Stack(
       key: const ValueKey<String>('queue-sticky-controls'),
       clipBehavior: Clip.none,
@@ -1144,7 +1203,7 @@ class _MusicQueuePageState extends State<MusicQueuePage>
           top: 0,
           left: 0,
           right: 0,
-          bottom: -14,
+          bottom: -10,
           child: IgnorePointer(
             child: IosScrollEdgeBackdrop(
               surfaceKey: const ValueKey<String>('queue-sticky-glass'),
@@ -1152,31 +1211,26 @@ class _MusicQueuePageState extends State<MusicQueuePage>
               progress: 1.0,
               color: widget.dark ? Colors.black : Colors.white,
               dark: widget.dark,
-              maxTint: widget.dark ? 0.34 : 0.72,
+              maxTint: 0.0,
               featherStart: 0.68,
               featherMid: 0.88,
             ),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AmLayout.lyricHeaderInset,
-            8,
-            AmLayout.lyricHeaderInset,
-            8,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildModeControls(context),
-              const SizedBox(height: 8),
-              _buildUpcomingTitleRow(
+        // 拦截吸顶栏区域内的指针命中，避免点击标题/空白处误触背后已隐藏的曲目行；
+        // 左右外距与列表 contentPadding 对齐，确保横屏带内边距时零横向跳动。
+        Listener(
+          behavior: HitTestBehavior.opaque,
+          child: Padding(
+            padding: EdgeInsets.only(left: padLeft, right: padRight),
+            child: MeasureSize(
+              onChange: _onControlsBlockMeasured,
+              child: _buildPinnedControlsContent(
                 context,
-                upcomingCount,
-                _q.isEmpty || upcomingCount == 0,
+                upcomingCount: upcomingCount,
+                isEmpty: isEmpty,
               ),
-            ],
+            ),
           ),
         ),
       ],
@@ -1185,6 +1239,8 @@ class _MusicQueuePageState extends State<MusicQueuePage>
 
   /// 历史视图下的柔边顶栏：只有「播放历史」标题与一键切回待播的胶囊。
   Widget _buildBrowseControls(BuildContext context, Color accent) {
+    final padLeft = widget.padding?.left ?? 0.0;
+    final padRight = widget.padding?.right ?? 0.0;
     return Stack(
       key: const ValueKey<String>('queue-sticky-controls'),
       clipBehavior: Clip.none,
@@ -1199,17 +1255,17 @@ class _MusicQueuePageState extends State<MusicQueuePage>
               progress: 1.0,
               color: widget.dark ? Colors.black : Colors.white,
               dark: widget.dark,
-              maxTint: widget.dark ? 0.34 : 0.72,
+              maxTint: 0.0,
               featherStart: 0.68,
               featherMid: 0.88,
             ),
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AmLayout.lyricHeaderInset,
+          padding: EdgeInsets.fromLTRB(
+            padLeft + AmLayout.lyricHeaderInset,
             10,
-            AmLayout.lyricHeaderInset,
+            padRight + AmLayout.lyricHeaderInset,
             10,
           ),
           child: Row(
@@ -1301,7 +1357,12 @@ class _MusicQueuePageState extends State<MusicQueuePage>
   ///    post-frame 再按真实滚动量报一次，把封面放回原位。
   void _toggleHistory() {
     final next = !_showHistory;
-    setState(() => _showHistory = next);
+    setState(() {
+      _showHistory = next;
+      // 切换历史/待播视图时先清掉旧的吸顶标志；返回待播后在 post-frame 按
+      // 真实滚动偏移重新同步，避免回到顶部后吸顶栏错误压在当前曲头部上。
+      _showStickyControls = false;
+    });
     if (next) {
       _animateHeaderTo(_hiddenHeaderOffset);
       return;
@@ -1311,9 +1372,22 @@ class _MusicQueuePageState extends State<MusicQueuePage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (!_scrollController.hasClients) {
+        _syncStickyControls();
         _animateHeaderTo(0);
         return;
       }
+      if (widget.revealCurrentOnOpen &&
+          _historyHeight > 0 &&
+          _scrollController.offset < 0.5) {
+        final target = _historyHeight.clamp(
+          0.0,
+          _scrollController.position.maxScrollExtent,
+        );
+        if (target > 0.5) {
+          _scrollController.jumpTo(target);
+        }
+      }
+      _syncStickyControls();
       _animateHeaderTo(_historyHeight - _scrollController.offset);
     });
   }
@@ -1922,5 +1996,124 @@ class _QueueModeButton extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// 列表顶缘条件柔化遮罩：仅在 [maskHeight] > 0（吸顶栏激活）时启用
+/// [ShaderMaskLayer]，未吸顶时直通绘制（零离屏开销、且不改变子树身份，
+/// 滚动手势跨吸顶边界绝不断裂）。
+class _TopEdgeFadeMask extends SingleChildRenderObjectWidget {
+  const _TopEdgeFadeMask({
+    required this.maskHeight,
+    required this.fadeSpan,
+    super.child,
+  });
+
+  final double maskHeight;
+  final double fadeSpan;
+
+  @override
+  _RenderTopEdgeFadeMask createRenderObject(BuildContext context) =>
+      _RenderTopEdgeFadeMask(maskHeight, fadeSpan);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderTopEdgeFadeMask renderObject,
+  ) {
+    renderObject
+      ..maskHeight = maskHeight
+      ..fadeSpan = fadeSpan;
+  }
+}
+
+class _RenderTopEdgeFadeMask extends RenderProxyBox {
+  _RenderTopEdgeFadeMask(this._maskHeight, this._fadeSpan);
+
+  double _maskHeight;
+  double get maskHeight => _maskHeight;
+  set maskHeight(double value) {
+    if (_maskHeight == value) return;
+    final wasActive = _maskHeight > 0;
+    _maskHeight = value;
+    if (wasActive != (_maskHeight > 0)) {
+      markNeedsCompositingBitsUpdate();
+    }
+    markNeedsPaint();
+  }
+
+  double _fadeSpan;
+  double get fadeSpan => _fadeSpan;
+  set fadeSpan(double value) {
+    if (_fadeSpan == value) return;
+    _fadeSpan = value;
+    markNeedsPaint();
+  }
+
+  ui.Shader? _cachedShader;
+  Size? _cachedSize;
+  double? _cachedMaskHeight;
+  double? _cachedFadeSpan;
+
+  @override
+  bool get alwaysNeedsCompositing => child != null && _maskHeight > 0;
+
+  @override
+  void dispose() {
+    _cachedShader = null;
+    super.dispose();
+  }
+
+  ui.Shader _resolveShader() {
+    if (_cachedShader != null &&
+        _cachedSize == size &&
+        _cachedMaskHeight == _maskHeight &&
+        _cachedFadeSpan == _fadeSpan) {
+      return _cachedShader!;
+    }
+    final h = size.height;
+    final end = _maskHeight.clamp(0.0, h);
+    final start = (end - _fadeSpan).clamp(0.0, end);
+    final s0 = (start / h).clamp(0.0, 1.0);
+    final s1 = (end / h).clamp(s0, 1.0);
+    final shader = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: const <Color>[
+        Colors.transparent,
+        Colors.transparent,
+        Colors.white,
+        Colors.white,
+      ],
+      stops: <double>[0.0, s0, s1, 1.0],
+    ).createShader(Offset.zero & size);
+    _cachedShader = shader;
+    _cachedSize = size;
+    _cachedMaskHeight = _maskHeight;
+    _cachedFadeSpan = _fadeSpan;
+    return shader;
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child == null) {
+      layer = null;
+      return;
+    }
+    if (_maskHeight <= 0 || size.isEmpty) {
+      layer = null;
+      context.paintChild(child!, offset);
+      return;
+    }
+    assert(needsCompositing);
+    final ShaderMaskLayer maskLayer = layer is ShaderMaskLayer
+        ? layer! as ShaderMaskLayer
+        : ShaderMaskLayer();
+    maskLayer
+      ..shader = _resolveShader()
+      ..maskRect = offset & size
+      ..blendMode = BlendMode.dstIn;
+    layer = maskLayer;
+    context.pushLayer(maskLayer, super.paint, offset);
   }
 }

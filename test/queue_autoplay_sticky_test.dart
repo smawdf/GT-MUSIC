@@ -385,6 +385,156 @@ void main() {
     controller.dispose();
   });
 
+  testWidgets('吸顶后绝不重复渲染控制排/标题行，交接零跳动且首条待播不与吸顶重叠', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final state = AppState();
+    for (var i = 1; i <= 20; i++) {
+      state.db['s$i'] = song('s$i', '歌曲$i', '歌手$i');
+    }
+    state.queue.setList([
+      for (var i = 1; i <= 20; i++) QueueItem('s$i', 1),
+    ], startAt: 0);
+
+    final controller = ScrollController();
+    QueueItem? tappedItem;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(brightness: Brightness.dark),
+        home: Scaffold(
+          body: SizedBox(
+            width: 390,
+            height: 500,
+            child: MusicQueuePage(
+              state: state,
+              scrollController: controller,
+              onPlayItem: (item) => tappedItem = item,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    const headerEnd = AmLayout.lyricHeaderSize + 16;
+    controller.jumpTo(headerEnd - 1);
+    await tester.pumpAndSettle();
+    final beforePillTop = tester
+        .getTopLeft(find.byKey(const ValueKey<String>('queue-autoplay-btn')))
+        .dy;
+    final beforeTitleTop = tester.getTopLeft(find.text('即将播放 · 19 首')).dy;
+
+    // 跨越吸顶边界：唯一一份控制排与标题行，纵向位置 0 跳动。
+    controller.jumpTo(headerEnd);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('queue-autoplay-btn')),
+      findsOneWidget,
+    );
+    expect(find.text('即将播放 · 19 首'), findsOneWidget);
+    expect(find.text('清空待播'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('queue-history-toggle')),
+      findsOneWidget,
+    );
+
+    final stickyRect = tester.getRect(
+      find.byKey(const ValueKey<String>('queue-sticky-controls')),
+    );
+    final afterPillTop = tester
+        .getTopLeft(find.byKey(const ValueKey<String>('queue-autoplay-btn')))
+        .dy;
+    final afterTitleTop = tester.getTopLeft(find.text('即将播放 · 19 首')).dy;
+    expect((afterPillTop - beforePillTop).abs(), lessThanOrEqualTo(1.5));
+    expect((afterTitleTop - beforeTitleTop).abs(), lessThanOrEqualTo(1.5));
+
+    // 首条待播曲目紧贴吸顶条下方，绝不压在「即将播放」文字上。
+    final firstSongTop = tester.getTopLeft(find.text('歌曲2')).dy;
+    expect(firstSongTop, greaterThanOrEqualTo(stickyRect.bottom - 0.5));
+
+    // 继续上滚 52dp 让「歌曲2」滑入吸顶条背后：仍然只有唯一一份标题行，
+    // 且点在吸顶「即将播放」文案上不会穿透误触背后的「歌曲2」。
+    controller.jumpTo(headerEnd + 52);
+    await tester.pumpAndSettle();
+    expect(find.text('即将播放 · 19 首'), findsOneWidget);
+    expect(find.text('清空待播'), findsOneWidget);
+    await tester.tap(find.text('即将播放 · 19 首'));
+    await tester.pumpAndSettle();
+    expect(tappedItem, isNull, reason: '点吸顶标题不能穿透触发背后曲目切歌');
+
+    // 从吸顶态切到「历史」再切回「待播」：吸顶态随偏移归零同步收起，不再错位压顶。
+    await tester.tap(find.byKey(const ValueKey<String>('queue-history-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.text('播放历史'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('queue-history-toggle')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('queue-sticky-controls')),
+      findsNothing,
+    );
+    expect(find.text('即将播放 · 19 首'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
+  testWidgets('带水平与顶部内边距（横屏队列）跨吸顶阈值时横向与纵向均零跳动', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final state = AppState();
+    for (var i = 1; i <= 20; i++) {
+      state.db['s$i'] = song('s$i', '歌曲$i', '歌手$i');
+    }
+    state.queue.setList([
+      for (var i = 1; i <= 20; i++) QueueItem('s$i', 1),
+    ], startAt: 0);
+
+    final controller = ScrollController();
+    const pad = EdgeInsets.fromLTRB(4, 8, 8, 24);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(brightness: Brightness.dark),
+        home: Scaffold(
+          body: SizedBox(
+            width: 390,
+            height: 500,
+            child: MusicQueuePage(
+              state: state,
+              scrollController: controller,
+              padding: pad,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final threshold = pad.top + AmLayout.lyricHeaderSize + 16;
+    controller.jumpTo(threshold - 1);
+    await tester.pumpAndSettle();
+    final beforeRect = tester.getRect(
+      find.byKey(const ValueKey<String>('queue-autoplay-btn')),
+    );
+
+    controller.jumpTo(threshold);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('queue-sticky-controls')),
+      findsOneWidget,
+    );
+    final afterRect = tester.getRect(
+      find.byKey(const ValueKey<String>('queue-autoplay-btn')),
+    );
+    expect((afterRect.left - beforeRect.left).abs(), lessThanOrEqualTo(0.5));
+    expect((afterRect.right - beforeRect.right).abs(), lessThanOrEqualTo(0.5));
+    expect((afterRect.top - beforeRect.top).abs(), lessThanOrEqualTo(1.5));
+
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
   // 仅用于让 AmLayout 的 import 被分析器认为已使用（阈值断言需要它）。
   test('control row threshold uses AmLayout', () {
     expect(AmLayout.lyricHeaderSize, 68);
