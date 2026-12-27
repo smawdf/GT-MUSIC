@@ -21,6 +21,7 @@ import '../core/meilo_accent.dart';
 import '../core/meilo_skin.dart';
 import '../core/meilo_type.dart';
 import '../core/motion.dart';
+import '../core/player_orientation.dart';
 import '../core/skin_controller.dart';
 import '../core/theme_preset.dart';
 import '../local_music.dart';
@@ -281,6 +282,7 @@ class NowPlaying extends StatefulWidget {
     this.onSheetDragCancel,
     this.volumeBridge,
     this.audioOutput,
+    this.onToggleLandscape,
   });
 
   final AppState state;
@@ -346,6 +348,9 @@ class NowPlaying extends StatefulWidget {
   /// 留这个口子是为了单测：注入一只 fake controller，就能断言外接蓝牙设备时
   /// 底部按钮高亮 / 显示设备名 / 点击弹出面板，不必 mock 平台通道。
   final AudioOutputController? audioOutput;
+
+  /// 横屏切换入口。为空时回退到 [PlayerOrientation.instance.toggleLandscape]。
+  final VoidCallback? onToggleLandscape;
 
   /// 封面按下暂停时的收缩比。Apple Music 用 0.88（AppleMusicArtworkMotion
   /// 那一档），与听书页的 0.75 不同 —— 那边是「整块舞台退后」，这边只是一张
@@ -437,6 +442,41 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   bool _controlsHidden = false;
   Timer? _controlsHideTimer;
   bool _wasPlaying = false;
+  bool _isLandscape = false;
+  bool _autoOpenedLyricsInLandscape = false;
+
+  void _handleToggleLandscape() {
+    final callback = widget.onToggleLandscape;
+    if (callback != null) {
+      callback();
+    } else {
+      unawaited(PlayerOrientation.instance.toggleLandscape(
+        currentlyLandscape: _isLandscape,
+      ));
+    }
+  }
+
+  void _syncLandscapeState(bool isLandscape) {
+    if (isLandscape == _isLandscape) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      setState(() => _isLandscape = isLandscape);
+      unawaited(PlayerOrientation.instance.setImmersive(isLandscape));
+      if (isLandscape) {
+        _controlsHideTimer?.cancel();
+        _controlsHidden = false;
+        if (_controlsFade.value < 0.999) {
+          _controlsFade.animateTo(1.0, curve: Curves.easeOutCubic);
+        }
+        if (_pane == NowPlayingPane.main && !_autoOpenedLyricsInLandscape) {
+          _autoOpenedLyricsInLandscape = true;
+          _toPane(NowPlayingPane.lyrics);
+        }
+      } else {
+        _autoOpenedLyricsInLandscape = false;
+      }
+    });
+  }
 
   /// 歌词层已装载的歌词与当前行：由 [LyricsPane.onLinesLoaded] 回报，
   /// 打开「制作歌词分享卡」时直接复用，不重新联网取词。
@@ -864,6 +904,9 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    if (_isLandscape) {
+      unawaited(PlayerOrientation.instance.setImmersive(false));
+    }
     _controlsHideTimer?.cancel();
     _pendingSeekTimer?.cancel();
     _scrubPress.dispose();
@@ -1129,25 +1172,34 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
             if (fullBleed)
               LayoutBuilder(
                 builder: (context, outerBox) {
+                  final outerIsLandscape = AmLayout.isLandscapePlay(
+                    Size(outerBox.maxWidth, outerBox.maxHeight),
+                  );
                   final topInset = MediaQuery.paddingOf(context).top;
                   final plan = AmLayout.playPlan(Size(
                     outerBox.maxWidth,
                     outerBox.maxHeight - topInset,
                   ));
-                  final layer = Align(
-                    alignment: Alignment.topLeft,
-                    widthFactor: 1,
-                    heightFactor: 1,
-                    child: SizedBox(
-                      width: outerBox.maxWidth,
-                      height: fullBleedArtworkHeight(outerBox.maxWidth, plan),
-                      child: _fullBleedLayer(
-                        outerBox.maxWidth,
-                        plan,
-                        topInset,
-                      ),
-                    ),
-                  );
+                  final Widget layer = outerIsLandscape
+                      ? _landscapeAmbientCoverLayer(
+                          outerBox.maxWidth,
+                          outerBox.maxHeight,
+                        )
+                      : Align(
+                          alignment: Alignment.topLeft,
+                          widthFactor: 1,
+                          heightFactor: 1,
+                          child: SizedBox(
+                            width: outerBox.maxWidth,
+                            height: fullBleedArtworkHeight(
+                                outerBox.maxWidth, plan),
+                            child: _fullBleedLayer(
+                              outerBox.maxWidth,
+                              plan,
+                              topInset,
+                            ),
+                          ),
+                        );
                   final sheetAnim = widget.sheetProgress;
                   // 展开/收起时整张全出血封面跟着 sheetProgress 淡入淡出，
                   // 不再在某一帧硬弹出。child 是同一个实例，每帧只重建一层 Opacity。
@@ -1169,6 +1221,448 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
               child: LayoutBuilder(
                 builder: (context, box) => _buildStage(box, tracking),
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── 横屏播放舞台（iOS 27：左封面+控制 / 右同步歌词）─────────────────────
+
+  bool get _queueMounted => _queuePrepared;
+
+  /// 竖屏右上角的小横屏入口；36×36 命中区，颜色克制，不碰 AppIcons.*。
+  Widget _buildPortraitLandscapeButton(double sheetProgress) {
+    final color = (_dark ? Colors.white : Colors.black).withValues(alpha: 0.48);
+    return AnimatedBuilder(
+      animation: Listenable.merge([_lyric, _controlsFade]),
+      builder: (context, _) {
+        final detailFade = lerpDouble(
+          1.0,
+          _controlsFade.value.clamp(0.0, 1.0),
+          _lyric.value.clamp(0.0, 1.0),
+        )!;
+        final alpha =
+            playerContentAlpha(sheetProgress.clamp(0.0, 1.0)) * detailFade;
+        return Opacity(
+          opacity: alpha,
+          child: IgnorePointer(
+            ignoring: sheetProgress < 0.99 || detailFade < 0.1,
+            child: SizedBox(
+              width: 36,
+              height: 36,
+              child: IconButton(
+                key: const Key('am-landscape-toggle'),
+                tooltip: '横屏播放',
+                splashRadius: 18,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+                icon: Icon(
+                  Icons.stay_current_landscape_rounded,
+                  size: 18,
+                  color: color,
+                ),
+                onPressed: _handleToggleLandscape,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// 横屏舞台：同一条纵向拖拽手势 + 四层几何（右栏 / 变形控制区 / 封面 / 工具胶囊）。
+  Widget _buildLandscapeStage(BoxConstraints box, double tracking) {
+    final w = box.maxWidth;
+    final h = box.maxHeight;
+    final plan = AmLayout.landscapePlayPlan(Size(w, h));
+    final canStageDrag =
+        _pane == NowPlayingPane.main && widget.onSheetDragUpdate != null;
+    final canLeftDrag =
+        _pane != NowPlayingPane.main && widget.onSheetDragUpdate != null;
+
+    Widget stage = Stack(
+      fit: StackFit.expand,
+      children: [
+        // 左栏拖拽退出手势：歌词/队列态下仍可从左侧或封面下滑收起，不干扰右栏滚动。
+        if (canLeftDrag)
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: plan.rightPaneRect.left,
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onVerticalDragStart:
+                  canLeftDrag ? widget.onSheetDragStart : null,
+              onVerticalDragUpdate:
+                  canLeftDrag ? widget.onSheetDragUpdate : null,
+              onVerticalDragEnd: canLeftDrag ? widget.onSheetDragEnd : null,
+              onVerticalDragCancel:
+                  canLeftDrag ? widget.onSheetDragCancel : null,
+              child: const SizedBox.expand(),
+            ),
+          ),
+        // 1. 右栏：歌词 ↔ 队列错峰交接，整体随 _lyric 从聚焦态滑入。
+        Positioned.fromRect(
+          rect: plan.rightPaneRect,
+          child: AnimatedBuilder(
+            animation: Listenable.merge([_lyric, _queue]),
+            builder: (context, _) {
+              final p = _lyric.value.clamp(0.0, 1.0);
+              final q = _queue.value.clamp(0.0, 1.0);
+              return Transform.translate(
+                offset: Offset((1 - p) * 28.0, 0),
+                child: Transform.scale(
+                  scale: lerpDouble(0.97, 1.0, p)!,
+                  alignment: Alignment.centerLeft,
+                  child: Opacity(
+                    opacity: p,
+                    child: IgnorePointer(
+                      ignoring: p < 0.08,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Opacity(
+                            opacity: queueLyricLayerAlpha(q),
+                            child: Transform.scale(
+                              scale: queueLyricLayerScale(q),
+                              child: IgnorePointer(
+                                ignoring: q > 0.2,
+                                child: _buildLandscapeLyrics(tracking),
+                              ),
+                            ),
+                          ),
+                          if (_queueMounted)
+                            Opacity(
+                              opacity: q,
+                              child: IgnorePointer(
+                                ignoring: q < 0.2,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(top: 48),
+                                  child: MusicQueuePage(
+                                    state: _s,
+                                    player: widget.player,
+                                    revealCurrentOnOpen: true,
+                                    revealSignal: _queueReveal,
+                                    onOpenEpisodes: _hasEpisodes
+                                        ? widget.onOpenEpisodes
+                                        : null,
+                                    dark: _dark,
+                                    tracking: tracking,
+                                    accent: MeiloAccent.resolve(
+                                      widget.palette.accent,
+                                      isDark: _dark,
+                                    ),
+                                    padding: const EdgeInsets.fromLTRB(4, 8, 8, 24),
+                                    currentHeader: const SizedBox.shrink(),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        // 2. 变形控制区：聚焦态在右半、分栏态落到左列封面下方。
+        AnimatedBuilder(
+          animation: _lyric,
+          builder: (context, _) {
+            final p = _lyric.value.clamp(0.0, 1.0);
+            final rect = plan.controlsRectAt(p);
+            final scale = lerpDouble(plan.focusScale, plan.splitScale, p)!;
+            final baseH = lerpDouble(
+              plan.focusControlsBaseHeight,
+              plan.splitControlsBaseHeight,
+              p,
+            )!;
+            return Positioned.fromRect(
+              rect: rect,
+              child: _buildLandscapeControls(
+                tracking,
+                plan: plan,
+                p: p,
+                width: rect.width,
+                height: rect.height,
+                scale: scale,
+                baseHeight: baseH,
+              ),
+            );
+          },
+        ),
+        // 3. 封面：同点插值位置上叠播放/暂停的轻微缩放。
+        AnimatedBuilder(
+          animation: _lyric,
+          builder: (context, _) {
+            final p = _lyric.value.clamp(0.0, 1.0);
+            final rect = plan.artRectAt(p);
+            final radius = plan.artCornerRadiusAt(p);
+            return Positioned.fromRect(
+              rect: rect,
+              child: AnimatedBuilder(
+                animation: _mergeArtwork,
+                child: _artworkImage(rect.width),
+                builder: (context, coverChild) => TweenAnimationBuilder<double>(
+                  tween: Tween<double>(
+                    begin: _s.playing ? 0.94 : 1.0,
+                    end: _s.playing ? 1.0 : 0.94,
+                  ),
+                  duration: NowPlaying.artworkScaleDuration,
+                  curve: Curves.easeOutCubic,
+                  builder: (context, playScale, _) => Transform.scale(
+                    scale: playScale,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: widget.player.toggle,
+                      onVerticalDragStart:
+                          canLeftDrag ? widget.onSheetDragStart : null,
+                      onVerticalDragUpdate:
+                          canLeftDrag ? widget.onSheetDragUpdate : null,
+                      onVerticalDragEnd: canLeftDrag ? widget.onSheetDragEnd : null,
+                      onVerticalDragCancel:
+                          canLeftDrag ? widget.onSheetDragCancel : null,
+                      child: _artworkShell(
+                        cornerRadius: radius,
+                        shadowStrength: lerpDouble(1.0, 0.72, p)!,
+                        child: coverChild!,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+        // 4. 右上角毛玻璃工具胶囊：竖屏切换 + 收起。
+        _buildLandscapeTopActions(),
+        // 5. 错误横幅（仅播放失败时浮出）。
+        if (_showErrorBanner) _errorBanner(),
+      ],
+    );
+
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      dragStartBehavior: DragStartBehavior.down,
+      onVerticalDragStart: canStageDrag ? widget.onSheetDragStart : null,
+      onVerticalDragUpdate: canStageDrag ? widget.onSheetDragUpdate : null,
+      onVerticalDragEnd: canStageDrag ? widget.onSheetDragEnd : null,
+      onVerticalDragCancel: canStageDrag ? widget.onSheetDragCancel : null,
+      child: stage,
+    );
+  }
+
+  /// 横屏右栏歌词：与 [_buildLyrics] 同参数/同 Key，只把控制区从栏内移走。
+  Widget _buildLandscapeLyrics(double tracking) {
+    final rid = _ep?.rid ?? '';
+    final total = _s.totalOf(_s.bookId);
+    final epName = _ep?.name.trim() ?? '';
+    final lyricTitle = total > 1 && epName.isNotEmpty ? epName : _title;
+    final isMusicLyrics = MusicPlatform.fromRid(rid) != null ||
+        rid.startsWith('bili:') ||
+        LocalTrack.isLocalRid(rid) ||
+        rid.trim().isEmpty;
+    return LyricsPane(
+      rid: rid,
+      music: isMusicLyrics,
+      controller: _s.activeLyrics,
+      simplified: _s.lyricSimplified,
+      visible: _lyricOpen && !_queueOpen,
+      handle: _lyricsHandle,
+      controlsVisible: false,
+      position: _position,
+      positionListenable: _s.positionListenable,
+      playing: _pane == NowPlayingPane.lyrics &&
+          _s.playing &&
+          amQueueDetailAlpha(_queue.value) < 0.99,
+      speed: _s.speed,
+      tracking: tracking,
+      onTap: () {},
+      onSeek: (at) => widget.player.seek(at),
+      onLine: _s.markLyricCursor,
+      onActiveIndexChanged: (index) {
+        _loadedLyricIndex = index;
+      },
+      onLinesLoaded: (lines, index) {
+        _loadedLyricLines = lines;
+        _loadedLyricIndex = index;
+      },
+      title: lyricTitle,
+      artist: _artist,
+      album: '',
+      duration: _total > Duration.zero
+          ? _total
+          : (_ep != null && _ep!.duration > 0
+              ? Duration(seconds: _ep!.duration)
+              : null),
+      dark: widget.dark,
+      lyricScale: _s.lyricScale,
+      lyricAlign: _s.lyricAlign,
+      lyricFont: _s.lyricFont,
+      lyricGlowSpeed: _s.lyricGlowSpeed,
+      showTranslation: _s.showLyricTranslation,
+      showRomaji: _s.showLyricRomaji,
+      onToggleTranslation: () =>
+          _s.markShowLyricTranslation(!_s.showLyricTranslation),
+      onToggleRomaji: () => _s.markShowLyricRomaji(!_s.showLyricRomaji),
+      lyricOffsetMs: _s.effectiveLyricOffsetMs(_ep?.rid ?? ''),
+      topFade: 52,
+      bottomFade: 56,
+      controlsTop: null,
+    );
+  }
+
+  /// 横屏变形控制区：所有间距之和在任意 p∈[0,1] 恒等于 [baseHeight]，零 RenderFlex 溢出。
+  Widget _buildLandscapeControls(
+    double tracking, {
+    required LandscapePlayPlan plan,
+    required double p,
+    required double width,
+    required double height,
+    required double scale,
+    required double baseHeight,
+  }) {
+    final contentW = (width / scale).clamp(180.0, 600.0);
+    // 音量段（含前后间距）从聚焦态 46 平滑过渡到分栏态 40 或 0。
+    final volH = lerpDouble(
+      46.0,
+      plan.splitShowVolume ? 40.0 : 0.0,
+      p,
+    )!;
+    final volUnit = volH / 46.0;
+    return ClipRect(
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: OverflowBox(
+          minWidth: contentW,
+          maxWidth: contentW,
+          minHeight: baseHeight,
+          maxHeight: baseHeight,
+          alignment: Alignment.topCenter,
+          child: Transform.scale(
+            scale: scale,
+            alignment: Alignment.topCenter,
+            child: MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 1.15,
+              child: Column(
+                mainAxisSize: MainAxisSize.max,
+                children: [
+                  SizedBox(
+                    height: 52.0,
+                    child: OverflowBox(
+                      minWidth: contentW,
+                      maxWidth: contentW,
+                      minHeight: 0,
+                      maxHeight: 64.0,
+                      alignment: Alignment.centerLeft,
+                      child: _buildTitleRow(tracking, p: 0),
+                    ),
+                  ),
+                  SizedBox(height: lerpDouble(8.0, 6.0, p)!),
+                  _buildScrubber(tracking),
+                  SizedBox(height: lerpDouble(12.0, 8.0, p)!),
+                  SizedBox(
+                    height: lerpDouble(68.0, 62.0, p)!,
+                    child: _buildTransport(),
+                  ),
+                  if (plan.splitShowVolume || p < 0.999) ...[
+                    SizedBox(height: 8.0 * volUnit),
+                    SizedBox(
+                      height: 28.0 * volUnit,
+                      child: OverflowBox(
+                        minWidth: contentW,
+                        maxWidth: contentW,
+                        minHeight: AmLayout.volumeRowHeight,
+                        maxHeight: AmLayout.volumeRowHeight,
+                        alignment: Alignment.topCenter,
+                        child: Transform.scale(
+                          scale: volUnit,
+                          alignment: Alignment.topCenter,
+                          child: SizedBox(
+                            width: contentW,
+                            height: AmLayout.volumeRowHeight,
+                            child: _buildVolumeBar(),
+                          ),
+                        ),
+                      ),
+                    ),
+                    SizedBox(height: 10.0 * volUnit),
+                  ],
+                  SizedBox(height: lerpDouble(0.0, 4.0, p)!),
+                  SizedBox(height: AmLayout.actionHit, child: _buildBottomRow()),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 右上角悬浮毛玻璃胶囊：竖屏播放 + 收起播放页。
+  Widget _buildLandscapeTopActions() {
+    final ink = (_dark ? Colors.white : Colors.black).withValues(alpha: 0.82);
+    Widget button({
+      required Key key,
+      required IconData icon,
+      required String tooltip,
+      required VoidCallback onTap,
+    }) =>
+        SizedBox(
+          width: 36,
+          height: 36,
+          child: IconButton(
+            key: key,
+            tooltip: tooltip,
+            splashRadius: 18,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+            icon: Icon(icon, size: 18, color: ink),
+            onPressed: onTap,
+          ),
+        );
+    return Positioned(
+      top: 8,
+      right: 12,
+      child: Container(
+        key: const Key('am-landscape-top-actions'),
+        decoration: BoxDecoration(
+          color: (_dark ? Colors.black : Colors.white).withValues(alpha: 0.28),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: ink.withValues(alpha: 0.14),
+            width: 0.5,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            button(
+              key: const Key('am-landscape-toggle'),
+              icon: Icons.stay_current_portrait_rounded,
+              tooltip: '竖屏播放',
+              onTap: _handleToggleLandscape,
+            ),
+            SizedBox(
+              width: 1,
+              height: 18,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: ink.withValues(alpha: 0.22),
+                ),
+              ),
+            ),
+            button(
+              key: const Key('am-landscape-close'),
+              icon: Icons.keyboard_arrow_down_rounded,
+              tooltip: '收起播放页',
+              onTap: widget.onClose,
             ),
           ],
         ),
@@ -1248,6 +1742,72 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     );
   }
 
+  /// 横屏环境封面：左 ~58% 宽贴顶满高的封面，向右用 dstIn 水平渐变融进
+  /// [MeshFlowBackdrop] 流体底，保留同一条 Ken Burns 呼吸时钟。
+  Widget _landscapeAmbientCoverLayer(double width, double height) {
+    final coverW = width * 0.58;
+    return AnimatedBuilder(
+      animation: _mergeFullBleed,
+      builder: (context, child) {
+        final breath = (SkinScope.maybeOf(context)?.animatedArt ?? true)
+            ? _fullBleedBreath.value
+            : 0.0;
+        final eased = Curves.easeInOut.transform(breath);
+        final scale = 1 + (NowPlaying.fullBleedBreathScale - 1) * eased;
+        final drift = Offset(
+          NowPlaying.fullBleedBreathDrift.dx * coverW * eased,
+          NowPlaying.fullBleedBreathDrift.dy * height * eased,
+        );
+        return IgnorePointer(
+          child: Transform.scale(
+            scale: scale,
+            alignment: Alignment.topLeft,
+            child: Transform.translate(
+              offset: drift,
+              child: child,
+            ),
+          ),
+        );
+      },
+      child: RepaintBoundary(
+        child: ShaderMask(
+          key: const ValueKey<String>('am-landscape-ambient-cover'),
+          blendMode: BlendMode.dstIn,
+          shaderCallback: (bounds) => LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: const [
+              Color(0x6BFFFFFF),
+              Color(0x42FFFFFF),
+              Color(0x14FFFFFF),
+              Color(0x00FFFFFF),
+            ],
+            stops: const [0.0, 0.36, 0.74, 1.0],
+          ).createShader(bounds),
+          child: SizedBox(
+            width: coverW,
+            height: height,
+            child: TrackArtworkSwitcher(
+              trackKey: _trackKey,
+              reduced: Motion.reduced(context),
+              child: CoverArt(
+                url: _cover,
+                size: coverW,
+                radius: 0,
+                expand: true,
+                onImageReady: () => _onCoverRendered(_cover),
+                placeholderColor: playerBackdropBaseColor(
+                  widget.palette,
+                  dark: widget.dark,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   /// 一整页就是一个 Stack —— 封面自己飞，别的层只跟着淡。
   ///
   /// 这里**不是**三张页面交叉淡入。MeiloX 的做法是：同一个封面节点，位置 /
@@ -1259,6 +1819,16 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   /// 歌词 → 队列 → 控制区 → 歌名行 → 小标题行 → 抓手 → 封面（最上）。
   /// 封面放最上不会盖住文字：歌词视口从它下沿才开始画，小标题文字在它右边。
   Widget _buildStage(BoxConstraints box, double tracking) {
+    final isLandscape = AmLayout.isLandscapePlay(
+      Size(box.maxWidth, box.maxHeight),
+    );
+    _syncLandscapeState(isLandscape);
+    if (isLandscape) {
+      return KeyedSubtree(
+        key: const ValueKey<String>('am-landscape-stage'),
+        child: _buildLandscapeStage(box, tracking),
+      );
+    }
     final fullBleed =
         widget.fullBleedCover ?? SkinScope.maybeOf(context)?.fullBleedCover ?? false;
     // Capture before SafeArea removes padding from descendant contexts.
@@ -1587,6 +2157,15 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                         },
                       ),
                     ),
+                  ),
+                ),
+                // 竖屏态右上角的横屏入口：与抓手同受 sheetProgress 门控，
+                // 用 Material 图标而非 AppIcons.*，避免撞既有图标计数契约。
+                Positioned(
+                  top: 6,
+                  right: 16,
+                  child: _buildPortraitLandscapeButton(
+                    sheetAnim?.value ?? 1.0,
                   ),
                 ),
               ],
@@ -2386,6 +2965,8 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       onSort: (o) => s.markMoreSort(o.id),
       onCustomOrder: (list) => s.markMoreOrder([for (final a in list) a.id]),
       onPick: _onMoreAction,
+      onToggleLandscape: _handleToggleLandscape,
+      isLandscape: _isLandscape,
     );
   }
 

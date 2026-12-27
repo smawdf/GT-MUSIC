@@ -144,6 +144,9 @@ Future<void> showMoreActionsSheet({
   // 非空才摆「歌词自动转简体」开关（播放条与播放页共用同一份持久化状态）。
   bool lyricSimplified = true,
   ValueChanged<bool>? onToggleLyricSimplified,
+  // ── 横屏播放快捷入口（可选；不传时表一行不多）──
+  VoidCallback? onToggleLandscape,
+  bool isLandscape = false,
 }) {
   return showIosModalSheet<void>(
     context: context,
@@ -187,6 +190,8 @@ Future<void> showMoreActionsSheet({
               onOpenArtist: onOpenArtist,
               lyricSimplified: lyricSimplified,
               onToggleLyricSimplified: onToggleLyricSimplified,
+              onToggleLandscape: onToggleLandscape,
+              isLandscape: isLandscape,
             ),
           ),
         ),
@@ -226,6 +231,8 @@ class MoreActionsSheet extends StatefulWidget {
     this.onOpenArtist,
     this.lyricSimplified = true,
     this.onToggleLyricSimplified,
+    this.onToggleLandscape,
+    this.isLandscape = false,
   });
 
   final bool dark;
@@ -281,6 +288,10 @@ class MoreActionsSheet extends StatefulWidget {
   /// 非空才摆这个开关：调用方没接线时整行不挂，旧调用方的表一行不多。
   final ValueChanged<bool>? onToggleLyricSimplified;
 
+  /// 非空时在顶部快捷条摆「横屏播放 / 竖屏播放」胶囊。
+  final VoidCallback? onToggleLandscape;
+  final bool isLandscape;
+
   /// 曲目标题非空时才渲染顶部曲目卡（也是「Apple Music 版菜单」的开关）。
   bool get _hasTrackHeader => (trackTitle?.trim().isNotEmpty ?? false);
 
@@ -292,6 +303,7 @@ class MoreActionsSheet extends StatefulWidget {
       onPickSpeed != null ||
       onDownload != null ||
       bookIntro != null ||
+      onToggleLandscape != null ||
       (isSpokenContent == true &&
           (onToggleSkipIntro != null || onToggleSkipOutro != null));
 
@@ -607,6 +619,19 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
                 widget.onOpenArtist!.call();
               },
       ),
+      if (widget.onToggleLandscape != null)
+        _QuickTile(
+          key: const ValueKey<String>('more-landscape'),
+          icon: widget.isLandscape
+              ? Icons.stay_current_portrait_rounded
+              : Icons.stay_current_landscape_rounded,
+          label: widget.isLandscape ? '竖屏播放' : '横屏播放',
+          dark: _dark,
+          onTap: () {
+            Navigator.of(context).pop();
+            widget.onToggleLandscape!.call();
+          },
+        ),
       // 有声内容的简介在「有声控制」分组里，这里只给音乐/曲目补一格。
       if (widget.isSpokenContent != true && widget.bookIntro != null)
         _QuickTile(
@@ -617,14 +642,29 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
           onTap: _openIntro,
         ),
     ];
-    return Padding(
+    if (tiles.length <= 4) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+        child: Row(
+          key: const ValueKey<String>('more-quick-tile-strip'),
+          children: [
+            for (var i = 0; i < tiles.length; i++) ...[
+              if (i > 0) const SizedBox(width: 8),
+              Expanded(child: tiles[i]),
+            ],
+          ],
+        ),
+      );
+    }
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
       child: Row(
         key: const ValueKey<String>('more-quick-tile-strip'),
         children: [
           for (var i = 0; i < tiles.length; i++) ...[
             if (i > 0) const SizedBox(width: 8),
-            Expanded(child: tiles[i]),
+            SizedBox(width: 76, child: tiles[i]),
           ],
         ],
       ),
@@ -790,6 +830,19 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
           label: '简介',
           dark: _dark,
           onTap: _openIntro,
+        ),
+      if (widget.onToggleLandscape != null)
+        _QuickPill(
+          key: const ValueKey<String>('more-landscape'),
+          icon: widget.isLandscape
+              ? Icons.stay_current_portrait_rounded
+              : Icons.stay_current_landscape_rounded,
+          label: widget.isLandscape ? '竖屏播放' : '横屏播放',
+          dark: _dark,
+          onTap: () {
+            Navigator.of(context).pop();
+            widget.onToggleLandscape!.call();
+          },
         ),
     ];
     return Padding(

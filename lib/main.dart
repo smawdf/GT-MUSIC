@@ -18,6 +18,7 @@ import 'audio_cache.dart';
 import 'cover_cache.dart';
 import 'queue.dart';
 import 'core/anim_scope.dart';
+import 'core/am_layout.dart';
 import 'core/incoming_import_bridge.dart';
 import 'core/dock_compact.dart';
 import 'core/liquid_reveal_path.dart';
@@ -27,6 +28,7 @@ import 'core/meilo_skin.dart';
 import 'core/meilo_type.dart';
 import 'core/net_image.dart';
 import 'core/motion.dart';
+import 'core/player_orientation.dart';
 import 'core/skin_controller.dart';
 import 'core/skia_glass.dart';
 import 'core/text_scale.dart';
@@ -802,9 +804,10 @@ class _ShellState extends State<Shell>
     }
     if (_navHide.value == (hide ? 1.0 : 0.0)) return;
 
-    // 搜索退出时仍在栈中，底栏和搜索页使用相同的时长和曲线。
-    final searchSync = _layerStack.any((e) => e.layer == _Layer.search);
-    final duration = searchSync
+    // 任意非播放覆盖层（搜索 / 歌单 / 专辑 / 歌手 / 全部书目等）进退场都走
+    // 统一的整页时钟，底栏与它们同频，避免非搜索页退场时底栏提前 100ms 弹出。
+    final layerSync = _layerStack.any((e) => e.layer != _Layer.nowPlaying);
+    final duration = layerSync
         ? (hide ? kLayerEnterDuration : kLayerExitDuration)
         : const Duration(milliseconds: 220);
     _navHide.duration = duration;
@@ -812,7 +815,7 @@ class _ShellState extends State<Shell>
     if (hide) {
       _navHide.animateTo(
         1,
-        curve: searchSync ? kLayerEnterCurve : Curves.easeOutCubic,
+        curve: layerSync ? kLayerEnterCurve : Curves.easeOutCubic,
       );
     } else {
       _navHide.animateBack(0, curve: Curves.easeOutCubic);
@@ -994,6 +997,12 @@ class _ShellState extends State<Shell>
   /// 进度 > 0 时非空，松手归零后清空。
   int? _edgeSwipeEntryId;
 
+  /// 底栏显隐的合并时钟：同时监听播放页弹簧与上层边缘右滑手势，避免返回到
+  /// 播放页的退场或拖拽期间底栏闪现。
+  late final Listenable _bottomBarVisibilityAnim = Listenable.merge(
+    <Listenable>[_playEnter, _edgeSwipeProgress],
+  );
+
   /// 展开的起点：迷你条胶囊在**覆盖层坐标系**里的矩形。
   ///
   /// 打开播放页那一瞬间量一次：胶囊随后会被盖住（`showBottomBars` 在层栈非空时
@@ -1091,6 +1100,8 @@ class _ShellState extends State<Shell>
   SkinController _skinOf(BuildContext context) =>
       SkinScope.maybeOf(context) ?? _fallbackSkin;
 
+  ModeController? _modeControllerListened;
+
   /// 合并监听在 State 初始化时建一次；过去放在 build 里，每帧重绘都会 new 一个
   /// [Listenable.merge]，反复注册/注销监听器。下面这些组合都是固定控制器，安全提升。
   late final Listenable _tabUnderlayEntries = Listenable.merge(<Listenable>[
@@ -1106,6 +1117,7 @@ class _ShellState extends State<Shell>
   late final Listenable _downloadBadgeTaskEntries = Listenable.merge(<Listenable>[
     _downloads,
     _state.structuralChanges,
+    _edgeSwipeProgress,
   ]);
   late final Listenable _layerParallaxEntries = Listenable.merge(<Listenable>[
     _layerEnter,
@@ -1245,6 +1257,7 @@ class _ShellState extends State<Shell>
   /// 展开/收起落到两端时重建一次：build 里的 hideUnder 要跟着翻。
   void _onPlayEnterStatus(AnimationStatus status) {
     _syncSheetAnimating();
+    _syncPlayerOrientation();
     if (status != AnimationStatus.completed &&
         status != AnimationStatus.dismissed) {
       return;
@@ -1264,6 +1277,12 @@ class _ShellState extends State<Shell>
     // 而不是让播放器自己去读 ModeScope。
     final mode = ModeScope.maybeOf(context);
     _player.isMusic = () => mode?.isMusic ?? true;
+    // 从音乐模式切走（例如恢复备份把模式改回听书）时，播放页自动旋转也必须收口。
+    if (!identical(mode, _modeControllerListened)) {
+      _modeControllerListened?.removeListener(_onModeChanged);
+      _modeControllerListened = mode;
+      mode?.addListener(_onModeChanged);
+    }
     // 「低调 / 鲜艳」和「主题来源」都是 SkinController 的字段，改它们不一定伴随
     // 换书 —— 但种子是按发起时的档位取的，不重取就会一直沿用旧档的颜色，
     // 表现是「切了风格要等下一首歌才变」。所以在这里挂一条监听。
@@ -1273,6 +1292,10 @@ class _ShellState extends State<Shell>
       _skinListened = skin;
       skin.addListener(_onSkinChanged);
     }
+  }
+
+  void _onModeChanged() {
+    _syncPlayerOrientation();
   }
 
   /// 外部应用分享 / 打开方式送进来的音源文件。
@@ -2030,6 +2053,57 @@ class _ShellState extends State<Shell>
   _Layer? get _topLayer => _layerStack.isEmpty ? null : _layerStack.last.layer;
   _LayerEntry? get _topEntry => _layerStack.isEmpty ? null : _layerStack.last;
 
+  /// 排除正在退场的层后，真正即将露在最上面的那一层。
+  ///
+  /// 例如 `[nowPlaying, search]` 且 `search` 正在右滑退场时，`_topLayer`
+  /// 仍是 `search`，但 `_effectiveTopLayer` 已经是 `nowPlaying`。
+  _LayerEntry? get _effectiveTopEntry {
+    for (var i = _layerStack.length - 1; i >= 0; i--) {
+      final e = _layerStack[i];
+      if (!_closingEntryIds.contains(e.id)) return e;
+    }
+    return null;
+  }
+
+  _Layer? get _effectiveTopLayer => _effectiveTopEntry?.layer;
+
+  /// 当前是否正处于播放页（或正在通过退场动画 / 边缘右滑回到下层播放页）。
+  ///
+  /// 用于在从播放页进入搜索等次级页再返回时，第一帧就藏起底部 Dock /
+  /// 迷你播放条，避免退场那 320ms 里底栏闪在播放页上。
+  bool get _returningToNowPlaying {
+    if (_effectiveTopLayer == _Layer.nowPlaying) return true;
+    if (_edgeSwipeEntryId != null && _edgeSwipeProgress.value > 0) {
+      final idx = _layerStack.indexWhere((e) => e.id == _edgeSwipeEntryId);
+      if (idx > 0 && _layerStack[idx - 1].layer == _Layer.nowPlaying) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// 唯一的方向/沉浸状态收口：只在音乐 NowPlaying 真正位于栈顶（或即将随
+  /// 上层退场露出）且未关闭时允许自动旋转；其余任何层（搜索、详情等）或模式
+  /// 切换都立刻回竖屏并退出沉浸。
+  /// 用控制器而非 [ModeScope.of(context)] 读取模式，避免 dispose 期间访问 context。
+  void _syncPlayerOrientation() {
+    final bool nowPlayingOnTop = _effectiveTopLayer == _Layer.nowPlaying &&
+        !_closingPlay &&
+        _modeControllerListened?.mode == AppMode.music;
+    if (nowPlayingOnTop) {
+      // 不覆盖用户已显式点按钮锁定的横屏 (landscapeForced)。
+      if (PlayerOrientation.instance.mode ==
+          PlayerOrientationMode.portraitLocked) {
+        PlayerOrientation.instance.enableNowPlayingAutoRotate();
+      }
+      if (mounted && AmLayout.isLandscapePlay(MediaQuery.sizeOf(context))) {
+        PlayerOrientation.instance.setImmersive(true);
+      }
+    } else {
+      PlayerOrientation.instance.lockPortrait(exitImmersive: true);
+    }
+  }
+
   /// 清理所有正在退场的旧覆盖层：推入新层时先调用，防止旧退场层在动画被取消后
   /// 残留在栈底形成僵尸层。
   void _purgeClosingEntries({required _Layer incomingLayer}) {
@@ -2169,6 +2243,7 @@ class _ShellState extends State<Shell>
             });
       });
     }
+    _syncPlayerOrientation();
     return entry;
   }
 
@@ -2306,11 +2381,27 @@ class _ShellState extends State<Shell>
     if (!_layerStack.any((e) => e.id == entry.id)) return;
     if (entry.layer == _Layer.nowPlaying && _closingPlay) return;
     if (animate && _closingEntryIds.contains(entry.id)) return;
+    // 播放器一关就立刻恢复竖屏锁定与 edge-to-edge；不能等退场动画结束。
+    final bool closingFromLandscape = entry.layer == _Layer.nowPlaying &&
+        (AmLayout.isLandscapePlay(MediaQuery.sizeOf(context)) ||
+            PlayerOrientation.instance.immersive);
+    if (entry.layer == _Layer.nowPlaying) {
+      PlayerOrientation.instance.lockPortrait(exitImmersive: true);
+    } else if (_topEntry?.id == entry.id || entry.layer == _Layer.search) {
+      // 关闭栈顶或搜索等带输入框的覆盖层时立即收起软键盘，避免键盘晚于退场动画
+      // 收完导致 keyboardOpen 延迟翻转、底栏突兀跳出；不误关上层活跃搜索框的键盘。
+      FocusManager.instance.primaryFocus?.unfocus();
+      SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+    }
     if (!animate) {
       _layerAnimGen++;
       _closingEntryIds.remove(entry.id);
       _edgeSwipeEntryId = null;
       _edgeSwipeProgress.value = 0;
+      if (closingFromLandscape) {
+        _sheetFrom = null;
+        _sheetArtworkFrom = null;
+      }
       _dropEntry(entry);
       return;
     }
@@ -2332,6 +2423,11 @@ class _ShellState extends State<Shell>
       // 「点关闭没反应」；现在把量测提前到手势回调里，动画第一帧就走。
       if (_dockMorph.isAnimating) _dockMorph.value = _dockCompact ? 1 : 0;
       _captureSheetOrigin();
+      // 从横屏退回时胶囊坐标与竖屏布局不匹配，改走干净的滑出/淡出。
+      if (closingFromLandscape) {
+        _sheetFrom = null;
+        _sheetArtworkFrom = null;
+      }
       _animatePlaySheetTo(
         target: 0,
         velocity: _playEnter.velocity.clamp(-6.0, 0.0),
@@ -2356,6 +2452,9 @@ class _ShellState extends State<Shell>
         _syncNavVisibility();
         _animEntryId = entry.id;
       });
+      // 上层（例如从播放页点进的搜索页）开始退场即同步方向与沉浸态，
+      // 避免系统底部导航栏在 320ms 退场动画期间留在播放页上。
+      _syncPlayerOrientation();
       // 控制器存的是实际位移，返回从当前值开始，按剩余行程缩短时长。
       _layerEnter.duration = kLayerExitDuration;
       _layerEnter
@@ -2367,6 +2466,10 @@ class _ShellState extends State<Shell>
             }
           });
       return;
+    }
+    if (closingFromLandscape) {
+      _sheetFrom = null;
+      _sheetArtworkFrom = null;
     }
     _dropEntry(entry);
   }
@@ -2488,6 +2591,12 @@ class _ShellState extends State<Shell>
       _playEnter.value = 0;
       _closingPlay = false;
       _playSettleInteractive = false;
+      if (AmLayout.isLandscapePlay(MediaQuery.sizeOf(context)) ||
+          PlayerOrientation.instance.immersive) {
+        _sheetFrom = null;
+        _sheetArtworkFrom = null;
+      }
+      PlayerOrientation.instance.lockPortrait(exitImmersive: true);
       _dropTopOf(_Layer.nowPlaying);
       return;
     }
@@ -2495,6 +2604,14 @@ class _ShellState extends State<Shell>
     // 松手后的弹簧全程沿用跟手轨迹：松手那一帧容器与封面零像素跳变。
     _playSettleInteractive = true;
     setState(() {});
+    if (!shouldOpen) {
+      if (AmLayout.isLandscapePlay(MediaQuery.sizeOf(context)) ||
+          PlayerOrientation.instance.immersive) {
+        _sheetFrom = null;
+        _sheetArtworkFrom = null;
+      }
+      PlayerOrientation.instance.lockPortrait(exitImmersive: true);
+    }
     _animatePlaySheetTo(target: shouldOpen ? 1 : 0, velocity: vNorm, gen: gen);
   }
 
@@ -2509,6 +2626,12 @@ class _ShellState extends State<Shell>
       _playEnter.value = 0;
       _closingPlay = false;
       _playSettleInteractive = false;
+      if (AmLayout.isLandscapePlay(MediaQuery.sizeOf(context)) ||
+          PlayerOrientation.instance.immersive) {
+        _sheetFrom = null;
+        _sheetArtworkFrom = null;
+      }
+      _syncPlayerOrientation();
       _dropTopOf(_Layer.nowPlaying);
       return;
     }
@@ -2519,6 +2642,7 @@ class _ShellState extends State<Shell>
       velocity: 0,
       gen: gen,
     );
+    _syncPlayerOrientation();
   }
 
   /// 真正把一条记录从栈里摘掉的那一步。数据跟着记录走（payload），
@@ -2541,6 +2665,7 @@ class _ShellState extends State<Shell>
       }
       if (_edgeSwipeEntryId == entry.id) _edgeSwipeEntryId = null;
     });
+    _syncPlayerOrientation();
   }
 
   /// 按层关掉最上面那一条（给动画回调等「只记得层、不记得 id」的地方用）。
@@ -3250,11 +3375,15 @@ class _ShellState extends State<Shell>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    // dispose 期间无条件回到竖屏并退出沉浸，不读 context/state。
+    PlayerOrientation.instance.lockPortrait(exitImmersive: true);
     IncomingImportBridge.setHandler(null);
     _state.structuralChanges.removeListener(_onState);
     kCoverSeedChanges.removeListener(_onCoverSeedChange);
     _skinListened?.removeListener(_onSkinChanged);
     _skinListened = null;
+    _modeControllerListened?.removeListener(_onModeChanged);
+    _modeControllerListened = null;
     _playEnter.removeListener(_syncSheetAnimating);
     _playEnter.removeStatusListener(_onPlayEnterStatus);
     playerSheetAnimating.value = false;
@@ -3317,10 +3446,9 @@ class _ShellState extends State<Shell>
     // MediaQueryData 的依赖上，键盘每一次像素级动画都重跑整棵 build。
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 50;
     final isCovered = _layerStack.isNotEmpty;
-    // 常驻底栏（问题 #7）：只有播放页盖在最上面时才藏起交互，浏览/详情层
-    // 一律渲染在底栏 + 迷你条之下。搜索页键盘弹起时同样只断交互，键盘收起
-    // 后底栏立刻恢复可见 —— 不再用层栈非空一刀切。
-    final showBottomBars = _topLayer != _Layer.nowPlaying && !keyboardOpen;
+    // 常驻底栏（问题 #7）：播放页盖在最上面，或上层浏览页正在退场回到播放页时
+    // 立刻藏起交互与画面，浏览/详情层仍渲染在底栏 + 迷你条之下。
+    final showBottomBars = !_returningToNowPlaying && !keyboardOpen;
     // 收起/拖拽/入场期间底栏虽被盖住，玻璃采样器仍须继续抓背景：否则落位
     // 那一刻纹理是旧的，液态玻璃会闪一下。
     final sampleBottomGlass = showBottomBars ||
@@ -3570,9 +3698,9 @@ class _ShellState extends State<Shell>
           // 各的。三者互不重叠（普通态上下两行、紧凑态左右同排），满足
           // 「玻璃看不见玻璃」的前提。Skia（模拟器）下该组是空操作。
           child: AnimatedBuilder(
-            // 底栏的显隐/回弹跟着播放页弹簧逐帧算：主 build 不随 `_playEnter`
-            // 重建，写死在外层会一直拿到旧值。
-            animation: _playEnter,
+            // 底栏的显隐/回弹跟着播放页弹簧与上层边缘右滑逐帧算：主 build
+            // 不随 `_playEnter` / `_edgeSwipeProgress` 重建，写死在外层会拿到旧值。
+            animation: _bottomBarVisibilityAnim,
             child: TickerMode(
               // 被播放页 / 键盘挡住时连 Ticker 一起停：跑马灯、均衡器、
               // 玻璃形变都不该在看不见的地方继续烧帧。
@@ -3641,24 +3769,36 @@ class _ShellState extends State<Shell>
             ),
             builder: (context, child) {
               final p = _playEnter.value.clamp(0.0, 1.0);
-              // 完全被播放页盖住（已落位、无拖拽、无动画）时才停止绘制：
-              // State、实测高度、玻璃配方全部保留，不被卸载。
-              final settled =
+              // 完全被播放页盖住（已落位、无拖拽、无动画）时才停止绘制；
+              // 上层浏览页（如搜索页）正在退场或边缘右滑回到已落位播放页时，
+              // 第一帧也立刻隐藏底栏，避免底栏在播放页上闪几帧。
+              final bool npSettled =
                   _topLayer == _Layer.nowPlaying &&
                   !_closingPlay &&
                   !_draggingPlay &&
                   !_playEnter.isAnimating &&
                   _edgeSwipeProgress.value <= 0 &&
                   p >= 1.0;
+              final bool returningToSettledNp =
+                  _topLayer != _Layer.nowPlaying &&
+                  _returningToNowPlaying &&
+                  !_closingPlay &&
+                  !_draggingPlay &&
+                  p >= 0.95;
+              final settled = npSettled || returningToSettledNp;
               // 收尾只用 Opacity 在 0.0 / 1.0 两端切换，RenderOpacity 在
               // 两端都短路（零 saveLayer、settled 时跳过绘制），既不会像
               // 半透明 Opacity（0 < alpha < 1）那样压出离屏 OpacityLayer
               // 让 BackdropFilter/GlassContainer 采不到背景，也不会像
               // Offstage 那样把 RenderBox 尺寸压成 0 —— 那会把 _capsuleKey
               // / _miniArtworkKey 挪到屏幕外，破坏下滑/关闭时的起点测量。
-              return Opacity(
-                opacity: (settled || keyboardOpen) ? 0.0 : 1.0,
-                child: child!,
+              final bool hideDock = settled || keyboardOpen;
+              return IgnorePointer(
+                ignoring: hideDock,
+                child: Opacity(
+                  opacity: hideDock ? 0.0 : 1.0,
+                  child: child!,
+                ),
               );
               },
             ),
@@ -3690,7 +3830,9 @@ class _ShellState extends State<Shell>
         ListenableBuilder(
           listenable: _downloadBadgeTaskEntries,
           builder: (context, _) {
-            if (!showBottomBars) return const SizedBox.shrink();
+            if (!showBottomBars || _returningToNowPlaying) {
+              return const SizedBox.shrink();
+            }
             final running = _downloads.tasks
                 .where((task) => task.running)
                 .toList(growable: false);
@@ -4135,14 +4277,28 @@ class _ShellState extends State<Shell>
         : IosEdgeSwipeBack(
             enabled: isTopNow && !isClosing && layer != _Layer.nowPlaying,
             onProgressChanged: (p) {
+              if (!mounted) return;
               _edgeSwipeEntryId = p > 0 ? entry.id : null;
               _edgeSwipeProgress.value = p;
+              // 拖动的是最底层浏览页（下方直接是根 Tab，而非播放页或另一层浏览页）
+              // 时，让底栏随左边缘手势进度同步露出，松手后不再滞后起跑。
+              final bool revealsRootTab =
+                  idx == 0 && !(_tabIndex == 3 && _settingsDeep);
+              if (revealsRootTab && !reducedMotion) {
+                if (_navHide.isAnimating) _navHide.stop();
+                _navHide.value = (1.0 - p).clamp(0.0, 1.0);
+              }
             },
             onDismiss: () {
+              final bool revealsRootTab =
+                  idx == 0 && !(_tabIndex == 3 && _settingsDeep);
               _edgeSwipeEntryId = null;
               _edgeSwipeProgress.value = 0;
               // 不做二次退场动画：拖动跟手已经滑到边缘外，直接摘层。
               _closeEntry(entry, animate: false);
+              if (revealsRootTab && !_dockCompact && _bottomClusterPx > 0) {
+                _state.markBottomClusterHeight(_bottomClusterPx);
+              }
             },
             child: child,
           );

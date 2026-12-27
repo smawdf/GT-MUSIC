@@ -191,6 +191,117 @@ class AmLayout {
     );
   }
 
+  /// 是否按 iOS 27 风格横屏播放页排版。
+  ///
+  /// 真机横屏（640×360、800×360、844×390、915×412）与宽屏平板
+  /// （1024×768、1280×800）都进横屏；Flutter 默认 800×600 测试表面
+  /// （宽高比 1.33、宽 < 900）仍留在竖屏，避免既有测试受影响。
+  static bool isLandscapePlay(Size size) {
+    final w = size.width;
+    final h = size.height;
+    return w > h && w >= 560 && (w / h >= 1.45 || w >= 900);
+  }
+
+  /// 横屏控制区基准高度（不含音量条）：
+  /// 52 标题 + 6 + 52 进度 + 8 + 62 传输 + 4 + 48 底行。
+  static const double splitControlsHeightCompact = 232.0;
+
+  /// 横屏控制区基准高度（含音量条）：compact + 6 + 28 音量 + 6。
+  static const double splitControlsHeightWithVolume = 272.0;
+
+  /// 封面聚焦态控制区基准高度（含音量条）：
+  /// 52 标题 + 8 + 52 进度 + 12 + 68 传输 + 8 + 28 音量 + 10 + 48 底行。
+  static const double focusControlsBaseHeight = 286.0;
+
+  /// 横屏播放页的一次性几何：分栏（p=1）与封面聚焦（p=0）两态互不重叠。
+  static LandscapePlayPlan landscapePlayPlan(Size size) {
+    final w = size.width;
+    final h = size.height;
+    final hMargin = (w * 0.032).clamp(14.0, 36.0).toDouble();
+    final vMargin = (h * 0.04).clamp(10.0, 28.0).toDouble();
+    final gutter = (w * 0.03).clamp(16.0, 36.0).toDouble();
+    final usableW = w - hMargin * 2;
+    final usableH = h - vMargin * 2;
+    // 分栏态采用 Apple Music iOS 27 黄金比例：左列 ~44% 放封面与控制，右列 ~56% 放歌词/队列。
+    final splitLeftW = ((usableW - gutter) * 0.44).clamp(
+      220.0,
+      math.min(410.0, (usableW - gutter) * 0.50),
+    ).toDouble();
+    final splitRightX = hMargin + splitLeftW + gutter;
+    final splitRightWidth = (w - splitRightX - hMargin).clamp(200.0, usableW).toDouble();
+
+    final splitShowVolume = usableH >= 410.0;
+    final splitBase = splitShowVolume
+        ? splitControlsHeightWithVolume
+        : splitControlsHeightCompact;
+    final splitScale = (usableH * 0.52 / splitBase).clamp(0.62, 1.04).toDouble();
+    final splitControlsHeight = splitBase * splitScale;
+    final artGap = (12.0 * splitScale).clamp(8.0, 18.0).toDouble();
+    final splitArtSide = math.min(
+      math.min(splitLeftW * 0.84, 280.0),
+      math.max(88.0, usableH - splitControlsHeight - artGap),
+    );
+    final splitTotalH = splitArtSide + artGap + splitControlsHeight;
+    final splitTopY = vMargin + math.max(0.0, (usableH - splitTotalH) / 2);
+    final splitArtLeft = hMargin + (splitLeftW - splitArtSide) / 2;
+    final splitArtRect = Rect.fromLTWH(
+      splitArtLeft,
+      splitTopY,
+      splitArtSide,
+      splitArtSide,
+    );
+    final splitControlsRect = Rect.fromLTWH(
+      hMargin,
+      splitTopY + splitArtSide + artGap,
+      splitLeftW,
+      splitControlsHeight,
+    );
+    final rightPaneRect = Rect.fromLTWH(splitRightX, 0, splitRightWidth, h);
+
+    // 封面聚焦态（p=0）：左半大封面居中、右半整套控制居中（始终含音量条）。
+    final focusLeftW = math.min((usableW - gutter) * 0.46, splitLeftW);
+    final focusRightX = hMargin + focusLeftW + gutter;
+    final focusRightAvailW = (w - focusRightX - hMargin).clamp(240.0, usableW).toDouble();
+    final focusArtSide = math.min(
+      focusLeftW * 0.88,
+      usableH * 0.84,
+    ).clamp(140.0, 380.0).toDouble();
+    final focusArtRect = Rect.fromLTWH(
+      hMargin + (focusLeftW - focusArtSide) / 2,
+      vMargin + (usableH - focusArtSide) / 2,
+      focusArtSide,
+      focusArtSide,
+    );
+    final focusControlsW = math.min(focusRightAvailW, 400.0);
+    final focusScale = (math.min(
+      usableH / focusControlsBaseHeight,
+      focusControlsW / 310.0,
+    )).clamp(0.65, 1.08).toDouble();
+    final focusControlsH = focusControlsBaseHeight * focusScale;
+    final focusControlsRect = Rect.fromLTWH(
+      focusRightX + (focusRightAvailW - focusControlsW) / 2,
+      vMargin + (usableH - focusControlsH) / 2,
+      focusControlsW,
+      focusControlsH,
+    );
+
+    return LandscapePlayPlan(
+      hMargin: hMargin,
+      vMargin: vMargin,
+      gutter: gutter,
+      splitArtRect: splitArtRect,
+      splitControlsRect: splitControlsRect,
+      splitScale: splitScale,
+      splitShowVolume: splitShowVolume,
+      splitControlsBaseHeight: splitBase,
+      rightPaneRect: rightPaneRect,
+      focusArtRect: focusArtRect,
+      focusControlsRect: focusControlsRect,
+      focusScale: focusScale,
+      focusControlsBaseHeight: focusControlsBaseHeight,
+    );
+  }
+
   /// 歌名行（标题 + 2dp + 歌手）的高度，给「同点插值」当起点用。
   ///
   /// 46 = 标题行高 24 + 2 + 歌手行高 19 + tracking 的余量。源码这一行是
@@ -781,4 +892,75 @@ class PlayPlan {
   double get progressTop =>
       controlsTop +
       (AmLayout.titleBlockHeight + AmLayout.infoToProgress) * controlsScale;
+}
+
+/// [AmLayout.landscapePlayPlan] 的结果：横屏两态的精确、互不重叠的几何。
+///
+/// `p = 1` 为分栏（Split View），`p = 0` 为封面聚焦（Cover-Focus）；
+/// [artRectAt] / [controlsRectAt] 在两态之间做同点插值。
+class LandscapePlayPlan {
+  const LandscapePlayPlan({
+    required this.hMargin,
+    required this.vMargin,
+    required this.gutter,
+    required this.splitArtRect,
+    required this.splitControlsRect,
+    required this.splitScale,
+    required this.splitShowVolume,
+    required this.splitControlsBaseHeight,
+    required this.rightPaneRect,
+    required this.focusArtRect,
+    required this.focusControlsRect,
+    required this.focusScale,
+    required this.focusControlsBaseHeight,
+  });
+
+  final double hMargin;
+  final double vMargin;
+  final double gutter;
+
+  /// 分栏态封面（正方形，在左列水平居中）。
+  final Rect splitArtRect;
+
+  /// 分栏态控制区（紧接封面下方）。
+  final Rect splitControlsRect;
+
+  /// 分栏态左列控制区统一缩放。
+  final double splitScale;
+
+  /// 可用高度足够时显示音量条。
+  final bool splitShowVolume;
+
+  /// 分栏态控制区未缩放基准高度（222 / 262）。
+  final double splitControlsBaseHeight;
+
+  /// 右栏（歌词 / 队列）全高矩形。
+  final Rect rightPaneRect;
+
+  /// 封面聚焦态左半大封面。
+  final Rect focusArtRect;
+
+  /// 封面聚焦态右半完整控制区（含音量条）。
+  final Rect focusControlsRect;
+
+  /// 聚焦态控制区统一缩放。
+  final double focusScale;
+
+  /// 聚焦态控制区未缩放基准高度（276）。
+  final double focusControlsBaseHeight;
+
+  /// 按过渡进度 `p`（0 = 聚焦，1 = 分栏）插值封面矩形。
+  Rect artRectAt(double p) =>
+      Rect.lerp(focusArtRect, splitArtRect, p.clamp(0.0, 1.0))!;
+
+  /// 按过渡进度 `p`（0 = 聚焦，1 = 分栏）插值控制区矩形。
+  Rect controlsRectAt(double p) =>
+      Rect.lerp(focusControlsRect, splitControlsRect, p.clamp(0.0, 1.0))!;
+
+  /// 封面圆角：16..12 随封面边长柔和缩放。
+  double artCornerRadiusAt(double p) {
+    final side = artRectAt(p).width;
+    final soft = (side / 300.0).clamp(0.75, 1.15);
+    return (12.0 + 4.0 * (1.0 - p.clamp(0.0, 1.0))) * soft;
+  }
 }
