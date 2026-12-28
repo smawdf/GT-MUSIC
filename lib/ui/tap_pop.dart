@@ -52,6 +52,16 @@ class _TapPopState extends State<TapPop> with SingleTickerProviderStateMixin {
   );
 
   @override
+  void didUpdateWidget(covariant TapPop oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 按压中途被禁用时立刻中止弹簧并回到 1.0，避免按钮永久卡在 0.92 缩放态。
+    if (!_enabled && (_c.isAnimating || (_c.value - 1.0).abs() > 0.0001)) {
+      _c.stop();
+      _c.value = 1.0;
+    }
+  }
+
+  @override
   void dispose() {
     _c.dispose();
     super.dispose();

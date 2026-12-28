@@ -5,7 +5,7 @@
 /// 360×640 这种矮屏也不会把 27 行撑出 RenderFlex overflow。
 library;
 
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' show ImageFilter, lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -85,10 +85,32 @@ class AlphabetIndexBar extends StatefulWidget {
   State<AlphabetIndexBar> createState() => _AlphabetIndexBarState();
 }
 
-class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
+class _AlphabetIndexBarState extends State<AlphabetIndexBar>
+    with SingleTickerProviderStateMixin {
   /// null = 不在拖擦，气泡隐藏。
   String? _active;
   String _shownLetter = '';
+
+  late final AnimationController _bubbleCtl = AnimationController(
+    vsync: this,
+    duration: Motion.fast,
+  )..addStatusListener(_onBubbleStatus);
+
+  void _onBubbleStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed &&
+        _active == null &&
+        _shownLetter.isNotEmpty &&
+        mounted) {
+      setState(() => _shownLetter = '');
+    }
+  }
+
+  @override
+  void dispose() {
+    _bubbleCtl.removeStatusListener(_onBubbleStatus);
+    _bubbleCtl.dispose();
+    super.dispose();
+  }
 
   /// 每个字母格的中心 Y（相对索引条自身），拖擦时按 Y 找最近的字母。
   double _slotHeight = 12;
@@ -113,13 +135,28 @@ class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
       _active = letter;
       _shownLetter = letter;
     });
+    if (Motion.reduced(context)) {
+      _bubbleCtl.value = 1.0;
+    } else {
+      _bubbleCtl.forward();
+    }
     HapticFeedback.selectionClick();
     widget.onSelectLetter(letter);
   }
 
   void _end() {
     if (_active == null) return;
+    if (Motion.reduced(context)) {
+      _bubbleCtl.stop();
+      _bubbleCtl.value = 0.0;
+      setState(() {
+        _active = null;
+        _shownLetter = '';
+      });
+      return;
+    }
     setState(() => _active = null);
+    _bubbleCtl.reverse();
   }
 
   @override
@@ -207,55 +244,72 @@ class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
                 bottom: 0,
                 child: IgnorePointer(
                   child: Center(
-                    child: AnimatedOpacity(
-                      opacity: _active != null ? 1.0 : 0.0,
-                      duration: Motion.of(context, Motion.fast),
-                      curve: Curves.easeOutCubic,
-                      child: AnimatedScale(
-                        scale: _active != null || Motion.reduced(context)
+                    child: AnimatedBuilder(
+                      animation: _bubbleCtl,
+                      builder: (context, _) {
+                        final raw = _bubbleCtl.value.clamp(0.0, 1.0);
+                        if (_shownLetter.isEmpty || raw <= 0.001) {
+                          return const SizedBox.shrink();
+                        }
+                        final reduced = Motion.reduced(context);
+                        final p = Curves.easeOutCubic.transform(raw);
+                        final scale = reduced
                             ? 1.0
-                            : 0.78,
-                        duration: Motion.of(context, Motion.fast),
-                        curve: _active != null
-                            ? Motion.springSettle
-                            : Curves.easeOutCubic,
-                        child: _shownLetter.isEmpty
-                            ? const SizedBox.shrink()
-                            : ClipRRect(
-                                borderRadius: BorderRadius.circular(24),
-                                child: BackdropFilter(
-                                  filter: ImageFilter.blur(
-                                    sigmaX: 16,
-                                    sigmaY: 16,
+                            : lerpDouble(
+                                0.78,
+                                1.0,
+                                (_active != null
+                                        ? Motion.springSettle
+                                        : Curves.easeOutCubic)
+                                    .transform(raw),
+                              )!;
+                        final radius = BorderRadius.circular(24);
+                        // 阴影挪到 ClipRRect 外层；BackdropFilter 不包在 Opacity 内，
+                        // 改为随进度递增/递减 sigma，且退场完成后清空 _shownLetter。
+                        return Transform.scale(
+                          scale: scale,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: radius,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(
+                                    alpha: 0.16 * p,
                                   ),
-                                  child: Container(
-                                    width: 48,
-                                    height: 48,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: (widget.dark
-                                              ? Colors.black
-                                              : Colors.white)
-                                          .withValues(
-                                            alpha: widget.dark ? 0.56 : 0.78,
-                                          ),
-                                      borderRadius: BorderRadius.circular(24),
-                                      border: Border.all(
-                                        color: Colors.white.withValues(
-                                          alpha: widget.dark ? 0.16 : 0.65,
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: ClipRRect(
+                              borderRadius: radius,
+                              child: BackdropFilter(
+                                filter: ImageFilter.blur(
+                                  sigmaX: 16 * p,
+                                  sigmaY: 16 * p,
+                                ),
+                                child: Container(
+                                  width: 48,
+                                  height: 48,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: (widget.dark
+                                            ? Colors.black
+                                            : Colors.white)
+                                        .withValues(
+                                          alpha:
+                                              (widget.dark ? 0.56 : 0.78) * p,
                                         ),
-                                        width: 0.5,
+                                    borderRadius: radius,
+                                    border: Border.all(
+                                      color: Colors.white.withValues(
+                                        alpha: (widget.dark ? 0.16 : 0.65) * p,
                                       ),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Colors.black.withValues(
-                                            alpha: 0.16,
-                                          ),
-                                          blurRadius: 12,
-                                          offset: const Offset(0, 4),
-                                        ),
-                                      ],
+                                      width: 0.5,
                                     ),
+                                  ),
+                                  child: Opacity(
+                                    opacity: p,
                                     child: Text(
                                       _shownLetter,
                                       style: TextStyle(
@@ -267,7 +321,10 @@ class _AlphabetIndexBarState extends State<AlphabetIndexBar> {
                                   ),
                                 ),
                               ),
-                      ),
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
                 ),

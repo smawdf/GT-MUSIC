@@ -246,7 +246,9 @@ class DetailScrollTopBar extends StatelessWidget {
             ),
           ),
         );
-        if (!mounted || baseTone == null) return foreground;
+        if (baseTone == null) return foreground;
+        // 始终保留外层 Stack，只在 progress <= 0.005 时由 IosScrollEdgeBackdrop
+        // 内部短路为零开销透明盒，避免越过 p=0.02 临界点时重挂载顶栏玻璃按钮。
         return Stack(
           clipBehavior: Clip.none,
           children: <Widget>[
@@ -257,7 +259,7 @@ class DetailScrollTopBar extends StatelessWidget {
               bottom: -16,
               child: IgnorePointer(
                 child: IosScrollEdgeBackdrop(
-                  progress: p,
+                  progress: mounted ? p : 0.0,
                   color: baseTone,
                   dark: true,
                   maxTint: 0.68,

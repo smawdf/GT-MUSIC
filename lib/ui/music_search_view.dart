@@ -1281,16 +1281,22 @@ class MusicSearchViewState extends State<MusicSearchView>
                     final strip = _typePillStrip(dark, tracking);
                     final showPicker = _surface == _Surface.music &&
                         _keyword.isNotEmpty;
-                    if (!showPicker) return strip;
+                    // 始终维持外层 ShaderMask 树结构，避免首次输入或清空关键词时
+                    // 卸载重建横向胶囊条导致滚动位置归零闪烁。
                     return ShaderMask(
-                      shaderCallback: (bounds) => const LinearGradient(
-                        colors: <Color>[
-                          Colors.white,
-                          Colors.white,
-                          Colors.transparent,
-                        ],
-                        stops: <double>[0.0, 0.85, 1.0],
-                      ).createShader(bounds),
+                      shaderCallback: (bounds) => (showPicker
+                              ? const LinearGradient(
+                                  colors: <Color>[
+                                    Colors.white,
+                                    Colors.white,
+                                    Colors.transparent,
+                                  ],
+                                  stops: <double>[0.0, 0.85, 1.0],
+                                )
+                              : const LinearGradient(
+                                  colors: <Color>[Colors.white, Colors.white],
+                                ))
+                          .createShader(bounds),
                       blendMode: BlendMode.dstIn,
                       child: strip,
                     );
@@ -1668,7 +1674,6 @@ class MusicSearchViewState extends State<MusicSearchView>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
-                style: labelStyle,
                 strutStyle: const StrutStyle(
                   fontSize: 13,
                   height: 1.2,

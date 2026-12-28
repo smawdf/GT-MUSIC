@@ -115,6 +115,7 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
 
   double _progress = 0;
   TickerMode? _page;
+  bool _pointerCancelled = false;
 
   // 每帧进度更新时复用手势识别器，仅重建平移内容和阴影。
   late final Widget _gestureZone = Positioned(
@@ -123,13 +124,18 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
     top: 0,
     bottom: 0,
     width: kEdgeSwipeZoneWidth,
-    child: GestureDetector(
-      key: const ValueKey<String>('ios-edge-swipe-zone'),
+    child: Listener(
       behavior: HitTestBehavior.translucent,
-      onHorizontalDragStart: _onDragStart,
-      onHorizontalDragUpdate: _onDragUpdate,
-      onHorizontalDragEnd: _onDragEnd,
-      onHorizontalDragCancel: _onDragCancel,
+      onPointerDown: (_) => _pointerCancelled = false,
+      onPointerCancel: (_) => _pointerCancelled = true,
+      child: GestureDetector(
+        key: const ValueKey<String>('ios-edge-swipe-zone'),
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: _onDragStart,
+        onHorizontalDragUpdate: _onDragUpdate,
+        onHorizontalDragEnd: _onDragEnd,
+        onHorizontalDragCancel: _onDragCancel,
+      ),
     ),
   );
 
@@ -150,6 +156,19 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
   }
 
   @override
+  void didUpdateWidget(covariant IosEdgeSwipeBack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.enabled && !widget.enabled) {
+      // 禁用瞬间立即中止在途回弹/滑出弹簧并清零进度，避免对下层页面误触发 onDismiss。
+      _stopSettle();
+      if (_progress != 0) {
+        _progress = 0;
+        _report(0);
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _controller.removeListener(_syncFromController);
     _controller.removeStatusListener(_onStatus);
@@ -162,7 +181,7 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
   }
 
   void _onStatus(AnimationStatus status) {
-    if (!mounted || !_settling) return;
+    if (!mounted || !_settling || !widget.enabled) return;
     if (status == AnimationStatus.forward ||
         status == AnimationStatus.reverse) {
       return;
@@ -215,12 +234,14 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
     }
   }
 
-  void _finish(double velocityPxPerSec) {
+  void _finish(double velocityPxPerSec, {bool allowCommit = true}) {
     final width = MediaQuery.sizeOf(context).width;
-    final commit = shouldCommitEdgeSwipeBack(
-      progress: _progress,
-      velocityPxPerSec: velocityPxPerSec,
-    );
+    final commit =
+        allowCommit &&
+        shouldCommitEdgeSwipeBack(
+          progress: _progress,
+          velocityPxPerSec: velocityPxPerSec,
+        );
     if (commit) HapticFeedback.lightImpact();
 
     final double target = commit ? 1.0 : 0.0;
@@ -258,11 +279,18 @@ class _IosEdgeSwipeBackState extends State<IosEdgeSwipeBack>
   }
 
   void _onDragEnd(DragEndDetails details) {
-    _finish(details.primaryVelocity ?? 0);
+    final cancelled = _pointerCancelled;
+    _pointerCancelled = false;
+    _finish(
+      cancelled ? 0 : (details.primaryVelocity ?? 0),
+      allowCommit: !cancelled,
+    );
   }
 
   void _onDragCancel() {
-    _finish(0);
+    _pointerCancelled = false;
+    // 系统或手势竞技场打断拖动时一律回弹归位，绝不误提交返回退出。
+    _finish(0, allowCommit: false);
   }
 
   @override

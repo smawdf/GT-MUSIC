@@ -93,22 +93,28 @@ Future<void> Function()? releaseResolveLockOverride;
 
 const _resolveLockChannel = MethodChannel('com.yg.gt_listen/network');
 
-/// 后台解析直链期间申请 CPU + Wi-Fi 保活锁（原生侧带硬性超时上限）。
+/// 进程内共享的原生保活锁引用计数（播放器解析与后台下载可并发持有，
+/// 避免一方释放把另一方正在使用的 WakeLock/WifiLock 提前撤掉）。
+int _nativeResolveLockRefs = 0;
+
+/// 后台解析直链 / 后台下载期间申请 CPU + Wi-Fi 保活锁（原生侧带硬性超时上限）。
 ///
-/// 非 Android / Web / 通道缺失一律静默 no-op：解析失败绝不该变成通道异常。
+/// 非 Android / Web / 通道缺失一律静默 no-op：保活失败绝不该变成通道异常。
 Future<void> acquireBackgroundResolveLock({
   Duration timeout = const Duration(seconds: 90),
 }) async {
   final override = acquireResolveLockOverride;
   if (override != null) return override(timeout);
   if (kIsWeb || !Platform.isAndroid) return;
+  _nativeResolveLockRefs++;
   try {
+    // 每次进入都刷新原生硬超时窗口，避免长队列后台下载超过 90s 后锁被自动回收。
     await _resolveLockChannel.invokeMethod<bool>(
       'acquireResolveLock',
       <String, Object>{'timeoutMs': timeout.inMilliseconds},
     );
   } catch (_) {
-    // 原生侧不可用：解析照常跑，不把保活失败当成加载失败。
+    // 原生侧不可用：解析/下载照常跑，不把保活失败当成业务失败。
   }
 }
 
@@ -117,6 +123,8 @@ Future<void> releaseBackgroundResolveLock() async {
   final override = releaseResolveLockOverride;
   if (override != null) return override();
   if (kIsWeb || !Platform.isAndroid) return;
+  if (_nativeResolveLockRefs > 0) _nativeResolveLockRefs--;
+  if (_nativeResolveLockRefs > 0) return;
   try {
     await _resolveLockChannel.invokeMethod<bool>('releaseResolveLock');
   } catch (_) {

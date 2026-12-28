@@ -78,7 +78,15 @@ void main() {
       expect(find.byType(BackdropFilter), findsOneWidget);
       final filter = tester.widget<BackdropFilter>(find.byType(BackdropFilter));
       expect(filter.filter, isNotNull);
-      expect(find.byType(ShaderMask), findsOneWidget);
+      // IosScrollEdgeBackdrop 现于 BackdropFilter 内用 CustomPaint dstIn 前景画笔羽化，
+      // 避免外包 ShaderMask 建离屏层导致模糊采不到背后滚动内容。
+      expect(
+        find.descendant(
+          of: find.byType(BackdropFilter),
+          matching: find.byType(CustomPaint),
+        ),
+        findsOneWidget,
+      );
       final box = tester.widget<DecoratedBox>(
         find.byKey(const ValueKey('topbar-backdrop')),
       );

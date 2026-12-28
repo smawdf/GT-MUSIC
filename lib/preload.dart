@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
-
 import 'audio_cache.dart';
 import 'models.dart';
 import 'source.dart';
@@ -227,7 +225,7 @@ class Preloader {
     _sharedHttpClient = null;
   }
 
-  @visibleForTesting
+  /// 网络切换或回前台自愈时主动清空预加载连接池，避免复用半开 socket。
   static void resetHttpClient() => _resetHttpClient();
 
   /// 默认下载器：裸 HTTP 拉整段。B 站这种绑身份的源要带的头从 [headers] 透传。

@@ -92,6 +92,7 @@ class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
   double _offset = 0;
   bool _crossedAction = false;
   bool _crossedDeep = false;
+  bool _pointerCancelled = false;
 
   VoidCallback? get _rightAction => widget.onPlayNext ?? widget.onPlayLast;
   VoidCallback? get _leftAction => widget.onRemove ?? widget.onToggleFavorite;
@@ -144,20 +145,34 @@ class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
     }
   }
 
-  void _settle() {
+  @override
+  void didUpdateWidget(covariant AppleSwipeTrackRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((!widget.enabled || !_gesturable) &&
+        (_offset != 0 || (_controller?.isAnimating ?? false))) {
+      _controller?.stop();
+      _offset = 0;
+      _crossedAction = false;
+      _crossedDeep = false;
+    }
+  }
+
+  void _settle({bool allowAction = true}) {
     _crossedAction = false;
     _crossedDeep = false;
     if (_offset == 0) return;
     final from = _offset;
     VoidCallback? action;
-    if (from > 0) {
-      if (widget.onPlayLast != null && from >= kSwipeDeepThreshold) {
-        action = widget.onPlayLast;
-      } else if (from >= kSwipeActionThreshold) {
-        action = widget.onPlayNext;
+    if (allowAction) {
+      if (from > 0) {
+        if (widget.onPlayLast != null && from >= kSwipeDeepThreshold) {
+          action = widget.onPlayLast;
+        } else if (from >= kSwipeActionThreshold) {
+          action = widget.onPlayNext;
+        }
+      } else if (from <= -kSwipeActionThreshold) {
+        action = _leftAction;
       }
-    } else if (from <= -kSwipeActionThreshold) {
-      action = _leftAction;
     }
 
     if (Motion.reduced(context)) {
@@ -197,16 +212,34 @@ class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
 
     // 手势套在整个组件外层：IosGroupedSliver 会为首尾行加 ClipRRect，
     // 命中层若塞进 Stack 内部会被那层裁掉，外置才能保证每行都能收到拖动。
-    GestureDetector wrap(Widget child) => GestureDetector(
+    // 外包 Listener 捕获 PointerCancelEvent：Flutter 的 DragGestureRecognizer
+    // 在拖动已开始后收到取消事件仍会回调 onHorizontalDragEnd，需据此禁止误执行动作。
+    Widget wrap(Widget child) => Listener(
       behavior: HitTestBehavior.translucent,
-      onHorizontalDragStart: _gesturable ? (_) {} : null,
-      onHorizontalDragUpdate: _gesturable
-          ? (d) => _setOffset(_offset + d.primaryDelta!)
-          : null,
-      onHorizontalDragEnd: _gesturable ? (_) => _settle() : null,
-      onHorizontalDragCancel: _gesturable ? _settle : null,
-      onLongPress: widget.onLongPress,
-      child: child,
+      onPointerDown: (_) => _pointerCancelled = false,
+      onPointerCancel: (_) => _pointerCancelled = true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: _gesturable ? (_) {} : null,
+        onHorizontalDragUpdate: _gesturable
+            ? (d) => _setOffset(_offset + d.primaryDelta!)
+            : null,
+        onHorizontalDragEnd: _gesturable
+            ? (_) {
+                final cancelled = _pointerCancelled;
+                _pointerCancelled = false;
+                _settle(allowAction: !cancelled);
+              }
+            : null,
+        onHorizontalDragCancel: _gesturable
+            ? () {
+                _pointerCancelled = false;
+                _settle(allowAction: false);
+              }
+            : null,
+        onLongPress: widget.onLongPress,
+        child: child,
+      ),
     );
 
     final Widget content = Transform.translate(
@@ -215,32 +248,33 @@ class _AppleSwipeTrackRowState extends State<AppleSwipeTrackRow>
       child: widget.child,
     );
 
-    // 静止态不创建任何额外图层：色板、剪裁与 Transform 都只在拖动 / 回弹时出现。
-    if (_offset == 0) {
-      return wrap(content);
-    }
-
+    // 始终保持 Stack 作为直接父节点（content 带稳定 ValueKey），避免起滑与
+    // 归位瞬间在单子与 Stack 之间切换导致整行曲目卸载重建；色板仅在非零位移时构建。
     final radius = Radius.circular(widget.borderRadius);
     final fromLeft = _offset > 0;
-    final panel = _buildActionPanel();
 
     return wrap(
       Stack(
         clipBehavior: Clip.none,
         children: <Widget>[
-          // 色板从手指划过的那一侧展开：右滑露左侧、左滑露右侧。
-          Positioned.fill(
-            child: Align(
-              alignment: fromLeft ? Alignment.centerLeft : Alignment.centerRight,
-              child: ClipRRect(
-                borderRadius: BorderRadius.horizontal(
-                  left: fromLeft ? radius : Radius.zero,
-                  right: fromLeft ? Radius.zero : radius,
+          if (_offset != 0)
+            // 色板从手指划过的那一侧展开：右滑露左侧、左滑露右侧。
+            Positioned.fill(
+              child: Align(
+                alignment:
+                    fromLeft ? Alignment.centerLeft : Alignment.centerRight,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.horizontal(
+                    left: fromLeft ? radius : Radius.zero,
+                    right: fromLeft ? Radius.zero : radius,
+                  ),
+                  child: SizedBox(
+                    width: _offset.abs(),
+                    child: _buildActionPanel(),
+                  ),
                 ),
-                child: SizedBox(width: _offset.abs(), child: panel),
               ),
             ),
-          ),
           content,
         ],
       ),

@@ -289,7 +289,7 @@ class _IosSubpageStackState extends State<IosSubpageStack>
       _finishPop();
       return;
     }
-    _phase = _Phase.popping;
+    setState(() => _phase = _Phase.popping);
     _controller.animateTo(
       0.0,
       // 按剩余距离缩短时长：从 80% 处退出去不该和从 100% 处一样慢。
@@ -329,7 +329,7 @@ class _IosSubpageStackState extends State<IosSubpageStack>
     // 报的也是 completed，不是 dismissed。收尾只看当前阶段，不看状态名 ——
     // 早先按 dismissed 判，程序化返回永远收不了尾，顶层页会一直挂在栈里。
     if (_phase == _Phase.pushing && status == AnimationStatus.completed) {
-      _phase = _Phase.idle;
+      setState(() => _phase = _Phase.idle);
       _controller.value = 1.0;
       _reconcile();
       return;
@@ -349,6 +349,7 @@ class _IosSubpageStackState extends State<IosSubpageStack>
   }
 
   void _onEdgeDismiss() {
+    if (_phase != _Phase.idle) return;
     widget.onPop();
   }
 
@@ -383,10 +384,14 @@ class _IosSubpageStackState extends State<IosSubpageStack>
       child: entry,
     );
 
-    // 每一页都挂着同一条返回手势链，只有顶层那页 enabled。
+    // 每一页都挂着同一条返回手势链，只有顶层且处于静止态（非推入/退出动画中）才启用。
     final Widget swipe = IosEdgeSwipeBack(
       key: const ValueKey<String>('ios-subpage-swipe'),
-      enabled: isTop && widget.edgeSwipeEnabled && _mounted.length > 1,
+      enabled:
+          isTop &&
+          widget.edgeSwipeEnabled &&
+          _mounted.length > 1 &&
+          _phase == _Phase.idle,
       applyTranslation: false,
       drawShadow: false,
       onProgressChanged: isTop ? _onEdgeProgress : null,

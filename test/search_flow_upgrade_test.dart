@@ -432,13 +432,15 @@ void main() {
     );
     await focus(tester);
 
-    final onlinePill = tester.widget<Text>(
-      find.descendant(
-        of: find.byKey(const ValueKey('search-scope-online')),
-        matching: find.text('全网'),
-      ),
+    final onlineTextFinder = find.descendant(
+      of: find.byKey(const ValueKey('search-scope-online')),
+      matching: find.text('全网'),
     );
-    final textColor = onlinePill.style?.color;
+    final onlinePill = tester.widget<Text>(onlineTextFinder);
+    final onlineStyle = onlinePill.style?.color != null
+        ? onlinePill.style
+        : DefaultTextStyle.of(tester.element(onlineTextFinder)).style;
+    final textColor = onlineStyle?.color;
     expect(textColor, isNotNull);
     // 深色模式玻璃拇指是 Color(0x2EFFFFFF) / 品牌白，选中文字走
     // MeiloAccent.content 反算（高对比度），绝不能也是白色。

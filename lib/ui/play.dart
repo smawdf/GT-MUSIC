@@ -414,6 +414,22 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
     );
   }
 
+  void _onPullCancel() {
+    if (_closing) return;
+    _pullBase = 0;
+    if (_pullCtl.value <= 0.0001) return;
+    final returnSpring = Motion.spring(response: 0.34, dampingRatio: 0.92);
+    _pullCtl.animateWith(
+      SpringSimulation(
+        returnSpring,
+        _pullCtl.value,
+        0.0,
+        0.0,
+        snapToEnd: true,
+      ),
+    );
+  }
+
   /// 进度条粗细（7 ↔ 12dp）。源码用 spring(dampingRatio 0.6, stiffness 200)
   /// 过渡（AppleMusicProgressSlider.kt:111-114），这里用同一组参数的
   /// SpringSimulation 驱动一个 unbounded controller —— 按下去是「弹」到 12，
@@ -1168,6 +1184,7 @@ class _PlayViewState extends State<PlayView> with TickerProviderStateMixin {
         onVerticalDragStart: outerDrag ? null : _onPullStart,
         onVerticalDragUpdate: outerDrag ? null : _onPullUpdate,
         onVerticalDragEnd: outerDrag ? null : _onPullEnd,
+        onVerticalDragCancel: outerDrag ? null : _onPullCancel,
         child: AnimatedBuilder(
           animation: _pullCtl,
           builder: (context, child) {

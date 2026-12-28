@@ -63,7 +63,7 @@ object MiuiIsland {
     /** 下载进度通知（应用外也能看到）。 */
     const val DOWNLOAD_CHANNEL_ID = "com.yg.gt_listen.channel.download"
     private const val DOWNLOAD_CHANNEL_NAME = "gt_music 下载"
-    private const val DOWNLOAD_NOTIFICATION_ID = 0x0D01
+    const val DOWNLOAD_NOTIFICATION_ID = 0x0D01
 
     fun ensureDownloadChannel(ctx: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -83,7 +83,13 @@ object MiuiIsland {
         nm.createNotificationChannel(ch)
     }
 
-    fun showDownload(ctx: Context, text: String, percent: Int, indeterminate: Boolean) {
+    /** 供前台服务与降级通知共用的进度通知构建（保持原有样式与渠道）。 */
+    fun buildDownloadNotification(
+        ctx: Context,
+        text: String,
+        percent: Int,
+        indeterminate: Boolean,
+    ): Notification {
         ensureDownloadChannel(ctx)
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(ctx, DOWNLOAD_CHANNEL_ID)
@@ -103,11 +109,16 @@ object MiuiIsland {
         } else {
             builder.setProgress(100, percent.coerceIn(0, 100), false)
         }
-        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(DOWNLOAD_NOTIFICATION_ID, builder.build())
+        return builder.build()
     }
 
-    fun showDownloadDone(ctx: Context, text: String) {
+    fun showDownload(ctx: Context, text: String, percent: Int, indeterminate: Boolean) {
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(DOWNLOAD_NOTIFICATION_ID, buildDownloadNotification(ctx, text, percent, indeterminate))
+    }
+
+    /** 完成通知构建（非 ongoing、可自动取消）。 */
+    fun buildDownloadDoneNotification(ctx: Context, text: String): Notification {
         ensureDownloadChannel(ctx)
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(ctx, DOWNLOAD_CHANNEL_ID)
@@ -123,8 +134,12 @@ object MiuiIsland {
             .setAutoCancel(true)
             .setOngoing(false)
             .setProgress(0, 0, false)
+        return builder.build()
+    }
+
+    fun showDownloadDone(ctx: Context, text: String) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(DOWNLOAD_NOTIFICATION_ID, builder.build())
+        nm.notify(DOWNLOAD_NOTIFICATION_ID, buildDownloadDoneNotification(ctx, text))
     }
 
     fun clearDownload(ctx: Context) {

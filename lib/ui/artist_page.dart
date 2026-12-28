@@ -351,7 +351,7 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
     }
   }
 
-  /// 动态封面总开关：关掉时停掉漂移/横移/呼吸循环，动画值归零。
+  /// 动态封面总开关：关掉时停掉漂移/横移/呼吸循环并归零；重新开启且详情就绪时恢复。
   void _syncArtMotion() {
     final animated = SkinScope.maybeOf(context)?.animatedArt ?? true;
     if (!animated || Motion.reduced(context)) {
@@ -359,6 +359,11 @@ class _ArtistPageState extends State<ArtistPage> with TickerProviderStateMixin {
         if (c.isAnimating) c.stop();
         if (c.value != 0) c.value = 0;
       }
+      return;
+    }
+    if (_detail != null) {
+      if (!_drift.isAnimating) _drift.repeat(reverse: true);
+      if (!_pan.isAnimating) _pan.repeat(reverse: true);
     }
   }
 

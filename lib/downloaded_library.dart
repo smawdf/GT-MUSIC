@@ -259,7 +259,7 @@ class DownloadedLibraryStore extends ChangeNotifier {
 
   Future<void> deleteEntry(DownloadedEntry entry) => _serialized(() async {
     try {
-      await AudioCache.drop(await AudioCache.fileFor(entry.bookId, entry.rid));
+      await AudioCache.dropEpisode(entry.bookId, entry.rid);
     } catch (_) {}
     // 冷启动直接删条目时内存索引还是空的；必须先读盘，否则会把已有索引清空。
     await _loadRaw();
@@ -272,19 +272,27 @@ class DownloadedLibraryStore extends ChangeNotifier {
 
   Future<CacheUsage> clearAll() => _serialized(() async {
     await AudioCache.clear();
-    final remaining = await AudioCache.usage(strict: true);
-    if (remaining.isEmpty) {
-      _index = <DownloadedEntry>[];
-    } else {
-      await _loadRaw();
-      final kept = <DownloadedEntry>[];
-      for (final entry in _index) {
-        if (await AudioCache.ready(entry.bookId, entry.rid) != null) {
-          kept.add(entry);
-        }
+    await AudioCache.clearOffline();
+    final tempUsage = await AudioCache.usage(strict: true);
+    final offlineUsage = await AudioCache.offlineUsage(strict: true);
+    var bytes = tempUsage.bytes + offlineUsage.bytes;
+    var count = tempUsage.count + offlineUsage.count;
+    await _loadRaw();
+    final kept = <DownloadedEntry>[];
+    for (final entry in _index) {
+      final path = await AudioCache.ready(entry.bookId, entry.rid);
+      if (path == null) continue;
+      kept.add(entry);
+      // 双路兼容：旧目录里因写入中保护而留下的完成文件也如实计入剩余。
+      if (count == 0) {
+        try {
+          bytes += await File(path).length();
+          count += 1;
+        } catch (_) {}
       }
-      _index = kept;
     }
+    _index = kept;
+    final remaining = CacheUsage(bytes, count);
     await _persist();
     notifyListeners();
     return remaining;

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
 
 /// 音频边缘缓存：播过一集就留一份文件，回听 / 切回 / 断网都能直接放。
 ///
@@ -28,6 +29,89 @@ class AudioCache {
   static const int minBytes = 64 << 10;
 
   static Directory? _dir;
+
+  /// 持久化离线下载目录（`getApplicationSupportDirectory()/gt_downloads`）。
+  ///
+  /// 用户主动发起的离线下载写这里，系统清临时缓存不会把它带走；边播边缓存、
+  /// 预加载仍留在 [_directory] 的临时目录。惰性解析一次并缓存，拿不到插件
+  /// （单测 / 桌面 / MissingPluginException）时回退到缓存目录。
+  static Directory? _offlineDir;
+  static Directory? _offlineDirOverride;
+  static Future<Directory>? _offlineDirFuture;
+
+  /// 测试专用：指定持久化离线目录，传 null 复位。
+  ///
+  /// 与 [useDirectory] 分开：useDirectory 仍只管临时缓存目录，使已有测试
+  /// 的隔离契约保持不变；需要验证离线目录时单独调用本方法。
+  @visibleForTesting
+  static void useOfflineDirectory(Directory? dir) {
+    _offlineDirOverride = dir;
+    _offlineDir = null;
+    _offlineDirFuture = null;
+  }
+
+  /// 用户主动离线下载应写入的持久化目录。
+  ///
+  /// `_dirOverride` 存在时（测试隔离）直接复用它，避免把测试流量写到真实
+  /// 的 support 目录；否则尝试 path_provider，失败则安全回退到临时缓存目录。
+  static Future<Directory> offlineDirectory() async {
+    final known = _offlineDir;
+    if (known != null) return known;
+    return _offlineDirFuture ??= _resolveOfflineDirectory();
+  }
+
+  static Future<Directory> _resolveOfflineDirectory() async {
+    Directory dir;
+    final override = _offlineDirOverride;
+    if (override != null) {
+      dir = override;
+    } else if (_dirOverride != null) {
+      // 测试用 useDirectory 隔离了临时缓存：离线目录也收进同一测试根，
+      // 否则离线下载会漏到真实应用支持目录。
+      dir = Directory('${_dirOverride!.path}/gt_downloads');
+    } else {
+      try {
+        final support = await getApplicationSupportDirectory();
+        dir = Directory('${support.path}/gt_downloads');
+      } catch (_) {
+        // MissingPluginException / 无插件环境：退回临时缓存目录。
+        dir = await _directory();
+      }
+    }
+    try {
+      if (!await dir.exists()) await dir.create(recursive: true);
+    } catch (_) {
+      dir = await _directory();
+    }
+    _offlineDir = dir;
+    return dir;
+  }
+
+  /// 离线下载文件路径（持久化目录）。
+  static Future<File> offlineFileFor(String bookId, String rid) async {
+    final dir = await offlineDirectory();
+    return File('${dir.path}/${fileNameFor(bookId, rid)}');
+  }
+
+  /// 读取入口：优先持久化离线目录，未命中再回落临时缓存目录（存量兼容）。
+  ///
+  /// 两处都按同一口径校验：`.done` 标记存在 + 文件存在 + 体积达标。
+  static Future<File?> _readyFile(String bookId, String rid) async {
+    final name = fileNameFor(bookId, rid);
+    final dirs = <Directory>[await offlineDirectory(), await _directory()];
+    for (final dir in dirs) {
+      final file = File('${dir.path}/$name');
+      try {
+        if (!await (await _markerFor(file)).exists()) continue;
+        if (!await file.exists()) continue;
+        if (await file.length() < minBytes) continue;
+        return file;
+      } catch (_) {
+        continue;
+      }
+    }
+    return null;
+  }
 
   /// trim() 的最近一次全量扫描结果与预算快照。写入口都同步维护，
   /// 明显没超预算时就不必每集都全目录 list + stat。
@@ -59,6 +143,8 @@ class AudioCache {
   static void useDirectory(Directory? dir) {
     _dirOverride = dir;
     _dir = null;
+    _offlineDir = null;
+    _offlineDirFuture = null;
     _invalidateTrimScan();
   }
 
@@ -90,12 +176,8 @@ class AudioCache {
 
   /// 已完整缓存的路径；没有就返回 null。
   static Future<String?> ready(String bookId, String rid) async {
-    final file = await fileFor(bookId, rid);
-    final marker = await _markerFor(file);
-    if (!await marker.exists()) return null;
-    if (!await file.exists()) return null;
-    if (await file.length() < minBytes) return null;
-    return file.path;
+    final file = await _readyFile(bookId, rid);
+    return file?.path;
   }
 
   /// 一次扫出这本书里哪些回目已经完整缓存。
@@ -109,39 +191,39 @@ class AudioCache {
   ) async {
     final list = rids.toList(growable: false);
     if (list.isEmpty) return <String>{};
-    final dir = await _directory();
     final done = <String>{};
-    try {
-      await for (final entity in dir.list(followLinks: false)) {
-        if (entity is! File) continue;
-        const suffix = '.audio.done';
-        if (!entity.path.endsWith(suffix)) continue;
-        // 收的是「文件名」而不是绝对路径：下面拿 fileNameFor(bookId, rid)
-        // 的裸文件名来比。早先这里留下整条路径，结果一次扫描永远返回空集。
-        final slash = entity.path.lastIndexOf('/');
-        final bslash = entity.path.lastIndexOf(r'\');
-        final cut = slash > bslash ? slash : bslash;
-        final name = cut >= 0 ? entity.path.substring(cut + 1) : entity.path;
-        done.add(name.substring(0, name.length - '.done'.length));
-      }
-    } catch (_) {
-      return <String>{};
-    }
-    if (done.isEmpty) return <String>{};
-    final found = <String>{};
+    final dirs = <Directory>[await offlineDirectory(), await _directory()];
+    final byRid = <String, String>{};
     for (final rid in list) {
-      final name = fileNameFor(bookId, rid);
-      if (!done.contains(name)) continue;
-      final file = File('${dir.path}/$name');
-      try {
-        if (!await file.exists()) continue;
-        if (await file.length() < minBytes) continue;
-      } catch (_) {
-        continue;
-      }
-      found.add(rid);
+      byRid[fileNameFor(bookId, rid)] = rid;
     }
-    return found;
+    for (final dir in dirs) {
+      try {
+        await for (final entity in dir.list(followLinks: false)) {
+          if (entity is! File) continue;
+          const suffix = '.audio.done';
+          if (!entity.path.endsWith(suffix)) continue;
+          final slash = entity.path.lastIndexOf('/');
+          final bslash = entity.path.lastIndexOf(r'\');
+          final cut = slash > bslash ? slash : bslash;
+          final name = cut >= 0 ? entity.path.substring(cut + 1) : entity.path;
+          final audioName = name.substring(0, name.length - '.done'.length);
+          final rid = byRid[audioName];
+          if (rid == null || done.contains(rid)) continue;
+          final file = File('${dir.path}/$audioName');
+          try {
+            if (!await file.exists()) continue;
+            if (await file.length() < minBytes) continue;
+          } catch (_) {
+            continue;
+          }
+          done.add(rid);
+        }
+      } catch (_) {
+        // 单个目录不存在 / 扫不动，继续看下一个。
+      }
+    }
+    return done;
   }
 
   /// 下载进度到 1.0 时补写完成标记。
@@ -183,6 +265,18 @@ class AudioCache {
     }
   }
 
+  /// 按 bookId + rid 同时清理持久化离线目录与临时缓存目录里的这一集。
+  ///
+  /// 存量离线下载可能躺在旧临时目录里，只删一个目录会留下「已下载」幽灵文件。
+  static Future<void> dropEpisode(String bookId, String rid,
+      {bool forcePart = false}) async {
+    final name = fileNameFor(bookId, rid);
+    final dirs = <Directory>[await offlineDirectory(), await _directory()];
+    for (final dir in dirs) {
+      await drop(File('${dir.path}/$name'), forcePart: forcePart);
+    }
+  }
+
   /// 当前缓存占用：多少集、多少字节。
   ///
   /// 判定口径与 [ready] 完全一致（有完成章 + 体积达标），所以数出来的每一集
@@ -193,6 +287,27 @@ class AudioCache {
     var count = 0;
     try {
       final dir = await _directory();
+      await for (final entity in dir.list()) {
+        if (entity is! File || !entity.path.endsWith('.audio')) continue;
+        if (!await (await _markerFor(entity)).exists()) continue;
+        final length = await entity.length();
+        if (length < minBytes) continue;
+        bytes += length;
+        count += 1;
+      }
+    } catch (_) {
+      if (strict) rethrow;
+      return const CacheUsage(0, 0);
+    }
+    return CacheUsage(bytes, count);
+  }
+
+  /// 持久化离线下载占用（与 [usage] 口径一致，仅统计离线目录）。
+  static Future<CacheUsage> offlineUsage({bool strict = false}) async {
+    var bytes = 0;
+    var count = 0;
+    try {
+      final dir = await offlineDirectory();
       await for (final entity in dir.list()) {
         if (entity is! File || !entity.path.endsWith('.audio')) continue;
         if (!await (await _markerFor(entity)).exists()) continue;
@@ -251,6 +366,41 @@ class AudioCache {
       _invalidateTrimScan();
     } catch (_) {
       // 清不掉就留着，下次超预算还会自动淘汰。
+    }
+  }
+
+  /// 清空持久化离线下载目录（仅在用户明确确认「连同离线下载一起清空」时调用）。
+  ///
+  /// 与 [clear] 分开：清临时缓存绝不误删离线下载；清离线库时两处都要清。
+  static Future<void> clearOffline() async {
+    try {
+      final dir = await offlineDirectory();
+      final files = <File>[];
+      await for (final entity in dir.list()) {
+        if (entity is File) files.add(entity);
+      }
+      for (final file in files) {
+        if (file.path.endsWith('.audio') && !isWritingPath(file.path)) {
+          await drop(file);
+        }
+      }
+      for (final file in files) {
+        final isDone = file.path.endsWith('.done');
+        final isMime = file.path.endsWith('.mime');
+        if (!isDone && !isMime) continue;
+        final base = file.path.substring(0, file.path.length - 5);
+        if (isWritingPath(base)) continue;
+        if (await File(base).exists()) continue;
+        try {
+          await file.delete();
+        } on PathNotFoundException {
+          // 已由上面的 drop 删掉。
+        }
+      }
+      await _sweepStaleParts(files);
+      _invalidateTrimScan();
+    } catch (_) {
+      // 清不掉就留着，下次核验仍以磁盘为准。
     }
   }
 
@@ -384,11 +534,16 @@ class AudioCache {
   static Future<bool> isBusy(String bookId, String rid) async {
     if (isWriting(bookId, rid)) return true;
     try {
-      final file = await fileFor(bookId, rid);
-      final part = File('${file.path}.part');
-      if (!await part.exists()) return false;
-      final stat = await part.stat();
-      return DateTime.now().difference(stat.modified) < stalePartAfter;
+      final name = fileNameFor(bookId, rid);
+      for (final dir in <Directory>[await offlineDirectory(), await _directory()]) {
+        final part = File('${dir.path}/$name.part');
+        if (!await part.exists()) continue;
+        final stat = await part.stat();
+        if (DateTime.now().difference(stat.modified) < stalePartAfter) {
+          return true;
+        }
+      }
+      return false;
     } catch (_) {
       return false;
     }

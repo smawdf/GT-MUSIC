@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import 'core/anim_scope.dart';
 import 'lyric_fallback.dart';
 import 'lyric_script.dart';
 import 'music_kugou.dart';
@@ -179,6 +180,7 @@ class ActiveLyricController extends ChangeNotifier {
        _offsetMs = offsetMs,
        _speed = speed <= 0 ? 1.0 : speed {
     _upgradeSub = lyricCacheUpgrades.listen(_onCacheUpgrade);
+    appInForeground.addListener(_onForegroundChanged);
   }
 
   /// 注入点：兜底链。null 走 [defaultLyricChain]。
@@ -234,6 +236,7 @@ class ActiveLyricController extends ChangeNotifier {
   bool _playing = false;
   bool _buffering = false;
   bool _fetchedWithoutDuration = false;
+  bool _deferredFetch = false;
   double _speed;
   int _offsetMs;
   bool _simplified;
@@ -376,6 +379,7 @@ class ActiveLyricController extends ChangeNotifier {
     final prev = _position;
     final before = _activeIndex;
     _position = position;
+    if (!appInForeground.value) return;
     _activeIndex = _lrc.isEmpty ? -1 : _lrc.indexAt(position);
     final jumped =
         _lrc.isNotEmpty &&
@@ -466,9 +470,20 @@ class ActiveLyricController extends ChangeNotifier {
     // 内存里已经有这首词：同步落定，一帧「正在取歌词…」都不摆。
     final cached = peekCachedLyrics(q);
     if (cached != null) {
+      _deferredFetch = false;
       _applyFound(cached, q);
       return;
     }
+
+    // 退后台连播切歌时不做无界面消费的多平台网络拉词，回前台立刻补拉。
+    if (!appInForeground.value) {
+      _deferredFetch = true;
+      _loading = false;
+      _failed = false;
+      _publish();
+      return;
+    }
+    _deferredFetch = false;
 
     final token = ++_token;
     _loading = true;
@@ -709,12 +724,31 @@ class ActiveLyricController extends ChangeNotifier {
     return i < _lrc.lines.length ? _lrc.lines[i].at : null;
   }
 
-  /// 排下一枚切行定时器。只在 `playing && !buffering && 有词` 时排。
+  void _onForegroundChanged() {
+    if (_disposed) return;
+    if (!appInForeground.value) {
+      _boundary?.cancel();
+      _boundary = null;
+      return;
+    }
+    if (_deferredFetch) {
+      _deferredFetch = false;
+      unawaited(_fetch());
+      return;
+    }
+    final before = _activeIndex;
+    _activeIndex = _lrc.isEmpty ? -1 : _lrc.indexAt(_position);
+    _syncSeq++;
+    _reschedule();
+    if (before != _activeIndex || _lrc.isNotEmpty) _publish();
+  }
+
+  /// 排下一枚切行定时器。只在 `前台 && playing && !buffering && 有词` 时排。
   void _reschedule() {
     _boundary?.cancel();
     _boundary = null;
     if (_disposed) return;
-    if (!_effectivePlaying || _lrc.isEmpty) return;
+    if (!appInForeground.value || !_effectivePlaying || _lrc.isEmpty) return;
     final next = _nextBoundary;
     if (next == null) return;
     final delta = next - _position;
@@ -769,6 +803,7 @@ class ActiveLyricController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    appInForeground.removeListener(_onForegroundChanged);
     _upgradeSub?.cancel();
     _upgradeSub = null;
     _boundary?.cancel();

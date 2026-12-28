@@ -177,10 +177,23 @@ class CoverCache {
   }
 
   /// 共享 HTTP 客户端：封面缓存一生都在下同一个图床的图，靠 keep-alive
-  /// 复用连接，省掉每次请求重来的 DNS/TLS 握手。进程级，不主动关。
-  static final HttpClient _client = HttpClient()
+  /// 复用连接，省掉每次请求重来的 DNS/TLS 握手。支持切网/回前台时主动换池。
+  static HttpClient? _client;
+
+  static HttpClient _httpClient() => _client ??= HttpClient()
     ..connectionTimeout = const Duration(seconds: 2)
+    ..idleTimeout = const Duration(seconds: 20)
     ..maxConnectionsPerHost = 6;
+
+  /// 网络切换或回前台时丢弃旧连接池，避免复用半开 socket。
+  static void resetHttpClient() {
+    final old = _client;
+    _client = null;
+    if (old == null) return;
+    try {
+      old.close(force: true);
+    } catch (_) {}
+  }
 
   /// 同一张封面可能被两处同时要（播放器起播拼通知大图、取色/色浆又各来一遍）：
   /// 去重到同一个 Future，避免两个 sink 往同一个 .part 里写、把文件写坏。
@@ -216,25 +229,39 @@ class CoverCache {
     }
 
     final tmp = File('${file.path}.part');
+    HttpClientRequest? request;
+    IOSink? sink;
     try {
-      final request = await _client.getUrl(uri);
+      request = await _httpClient()
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 6));
       request.headers.set(HttpHeaders.userAgentHeader, _userAgent);
-      final response = await request.close();
-      if (response.statusCode != HttpStatus.ok) return null;
+      final response = await request
+          .close()
+          .timeout(const Duration(seconds: 6));
+      if (response.statusCode != HttpStatus.ok) {
+        try {
+          await response.drain<void>().timeout(const Duration(seconds: 2));
+        } catch (_) {}
+        return null;
+      }
 
-      final sink = tmp.openWrite();
+      final opened = tmp.openWrite();
+      sink = opened;
       var bytes = 0;
-      await for (final chunk in response) {
+      await for (final chunk in response.timeout(const Duration(seconds: 6))) {
         bytes += chunk.length;
         // 8MB 封顶：封面不该这么大，超了当病态数据丢弃。
         if (bytes > 8 << 20) {
-          await sink.close();
+          await opened.close();
+          sink = null;
           if (await tmp.exists()) await tmp.delete();
           return null;
         }
-        sink.add(chunk);
+        opened.add(chunk);
       }
-      await sink.close();
+      await opened.close();
+      sink = null;
 
       if (bytes <= 1024) {
         if (await tmp.exists()) await tmp.delete();
@@ -243,7 +270,17 @@ class CoverCache {
       await tmp.rename(file.path);
       return await _squareify(file);
     } catch (_) {
-      if (await tmp.exists()) await tmp.delete();
+      try {
+        request?.abort();
+      } catch (_) {}
+      try {
+        await sink?.close();
+      } catch (_) {}
+      if (await tmp.exists()) {
+        try {
+          await tmp.delete();
+        } catch (_) {}
+      }
       return null;
     }
   }

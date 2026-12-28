@@ -196,7 +196,8 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
     _syncArtMotion();
   }
 
-  /// 动态封面总开关：关掉时停掉呼吸/横移循环，并把动画值归零（静止基准态）。
+  /// 动态封面总开关：关掉时停掉横移循环并归零；重新开启且详情已就绪时恢复横移。
+  /// `_breathe` 与歌手页一致不再 repeat，避免全屏底色每帧重绘拖累底栏玻璃重采样。
   void _syncArtMotion() {
     final animated = SkinScope.maybeOf(context)?.animatedArt ?? true;
     if (!animated || Motion.reduced(context)) {
@@ -204,6 +205,10 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
         if (c.isAnimating) c.stop();
         if (c.value != 0) c.value = 0;
       }
+      return;
+    }
+    if (_detail != null && !_pan.isAnimating) {
+      _pan.repeat(reverse: true);
     }
   }
 
@@ -252,7 +257,8 @@ class _AlbumPageState extends State<AlbumPage> with TickerProviderStateMixin {
       if (!Motion.reduced(context) &&
           (SkinScope.maybeOf(context)?.animatedArt ?? true)) {
         _pan.repeat(reverse: true);
-        _breathe.repeat(reverse: true);
+        // `_breathe` 不再 repeat（与 ArtistPage 一致）：背景呼吸会每帧改全屏底色、
+        // 迫使底栏液态玻璃逐帧重采样。
       }
       // 详情封面与列表项不是同一张时补采一次，头图换图底色也跟着换。
       if (detail.profile.cover.isNotEmpty &&

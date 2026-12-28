@@ -317,8 +317,13 @@ class _AppearancePageState extends State<AppearancePage> {
 
     // 画布与全站同源：纯色风格是一层实色，渐变 / 封面取色风格是一整块渐变。
     // 用 AnimatedContainer 做 600ms 丝滑过渡，切档或后台换歌时整页柔和染色。
+    final revealAnimating =
+        LiquidThemeRevealScope.maybeOf(context)?.isAnimating ?? false;
+    final morphDuration = (revealAnimating || Motion.reduced(context))
+        ? Duration.zero
+        : MeiloSkin.accentMorph;
     return AnimatedContainer(
-      duration: MeiloSkin.accentMorph,
+      duration: morphDuration,
       curve: Curves.easeInOut,
       decoration: MeiloSkin.pageDecoration(dark),
       child: Scaffold(

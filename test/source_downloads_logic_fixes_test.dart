@@ -258,7 +258,7 @@ void main() {
       await manager.startSingle(bookId: 'b1', rid: 'b1-r1', title: '第一回');
       expect(fetches, hasLength(1));
 
-      await AudioCache.drop(await AudioCache.fileFor('b1', 'b1-r1'));
+      await AudioCache.dropEpisode('b1', 'b1-r1');
       await manager.startSingle(bookId: 'b1', rid: 'b1-r1', title: '第一回');
       expect(fetches, <String>['b1-r1', 'b1-r1']);
       expect(await AudioCache.ready('b1', 'b1-r1'), isNotNull);

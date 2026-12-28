@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gt_listen/lyric_fallback.dart';
 import 'package:gt_listen/music_lyrics.dart';
@@ -47,17 +46,22 @@ void main() {
     ),
   );
 
-  /// 这一行「是不是当前行」：读整行继承下来的颜色透明度。
+  /// 这一行「是不是当前行」：读外层 [AnimatedDefaultTextStyle] 的目标透明度。
   ///
-  /// 字号已经统一（28sp，换行不重排），所以不能再靠字号判当前行 ——
-  /// 当前行 α=1.0、非当前行按距离压到 0.44 / 0.34…。这里读的是
-  /// `RenderParagraph` 根 span 上的整行颜色（逐字 span 的颜色是扫光中间态，
-  /// 不能拿来判「是不是当前行」）。
+  /// 当前行改为持续挂载 `_LyricBlurLayer` 做平滑色/模糊渐变后，切行首帧渲染值
+  /// 仍在从 0.44 起步过渡，因此断言时钟切换瞬间要读 [AnimatedDefaultTextStyle]
+  /// 的目标样式（α=1.0 当前行、0.44 邻行），避免把平滑过渡误判成时钟没走。
   double? sizeOf(WidgetTester tester, String text) => tester
-      .renderObject<RenderParagraph>(find.text(text))
-      .text
+      .widget<AnimatedDefaultTextStyle>(
+        find
+            .ancestor(
+              of: find.text(text),
+              matching: find.byType(AnimatedDefaultTextStyle),
+            )
+            .first,
+      )
       .style
-      ?.color
+      .color
       ?.a;
 
   /// 时钟在转，pumpAndSettle 永远等不到静止：一律按帧推进。

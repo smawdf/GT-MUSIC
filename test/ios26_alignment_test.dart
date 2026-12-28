@@ -8,7 +8,7 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 void main() {
   group('Phase 1 · iOS 26 柔边滚动顶栏', () {
-    testWidgets('静止态零模糊零遮罩；滚动态启用羽化 ShaderMask 且无底边发丝线', (tester) async {
+    testWidgets('静止态零模糊零遮罩；滚动态启用内层羽化 BackdropFilter 且无外层 ShaderMask 与发丝线', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
@@ -28,7 +28,15 @@ void main() {
         ),
       );
       expect(find.byType(BackdropFilter), findsOneWidget);
-      expect(find.byType(ShaderMask), findsOneWidget);
+      // 不应把 BackdropFilter 包进 ShaderMask（那会建空白 saveLayer 破坏模糊采样）。
+      expect(find.byType(ShaderMask), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(BackdropFilter),
+          matching: find.byType(CustomPaint),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('首页'), findsOneWidget);
 
       // 不再存在旧版 0.5dp 硬底边发丝线。

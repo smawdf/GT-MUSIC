@@ -73,13 +73,31 @@ class _ToastLayerState extends State<ToastLayer>
   /// 保留最后一条非空文案：清空通知只驱动淡出，胶囊不会在淡出途中变成空壳。
   String _shown = '';
 
-  /// 回弹控制器：只在可见且未要求减弱动画时跑 1.0 → 1.035 → 1.0。
+  /// 回弹控制器：只在可见且未要求减弱动画时通过序列补间完成 1.0 → 1.035 → 1.0 完整脉冲。
   late final AnimationController _pulse = AnimationController(
     vsync: this,
-    duration: Motion.fast,
-    upperBound: 1.035,
+    duration: const Duration(milliseconds: 220),
     value: 1.0,
   );
+
+  late final Animation<double> _pulseScale = TweenSequence<double>(
+    <TweenSequenceItem<double>>[
+      TweenSequenceItem<double>(
+        tween: Tween<double>(
+          begin: 1.0,
+          end: 1.035,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)),
+        weight: 40,
+      ),
+      TweenSequenceItem<double>(
+        tween: Tween<double>(
+          begin: 1.035,
+          end: 1.0,
+        ).chain(CurveTween(curve: Curves.easeInOutCubic)),
+        weight: 60,
+      ),
+    ],
+  ).animate(_pulse);
 
   void _onToast() {
     // 文案清空不在这里动 _shown（让淡出保留最后一帧内容）。
@@ -92,8 +110,8 @@ class _ToastLayerState extends State<ToastLayer>
 
   void _onNonce() {
     if (toastMsg.value.isEmpty || Motion.reduced(context)) return;
-    // 从 1.0 起跑，连续触发时重新计时，不会把上一次的过冲叠加起来。
-    _pulse.forward(from: 1.0);
+    // 从 0.0 起跑一段完整的 1.0 → 1.035 → 1.0 回弹，不换 key 破坏内部 AnimatedSwitcher。
+    _pulse.forward(from: 0.0);
   }
 
   @override
@@ -130,12 +148,8 @@ class _ToastLayerState extends State<ToastLayer>
           context,
           visible ? Motion.base : Motion.fast,
         );
-        // nonce 作为 ValueKey：同文案重触发时也会重建内层回弹，
-        // 从 1.0 重新起跑一次轻回弹；静置时始终停在 1.0。
-        // 外层 AnimatedScale 保持原有 1.0/0.92 语义，不动既有断言。
-        final pulseKey = visible && !reduced
-            ? ValueKey<int>(toastNonce.value)
-            : const ValueKey<int>(-1);
+        // 保持 ScaleTransition 与内层 _AmHudPill 稳定挂载（不随 nonce 换 key），
+        // 连续提示才能触发内部 AnimatedSwitcher 的交叉淡入淡出，同文案重触发由 _pulseScale 脉冲反馈。
         return IgnorePointer(
           child: AnimatedOpacity(
             duration: Motion.fast,
@@ -150,8 +164,9 @@ class _ToastLayerState extends State<ToastLayer>
                 scale: scale,
                 curve: curve,
                 child: ScaleTransition(
-                  key: pulseKey,
-                  scale: _pulse,
+                  scale: reduced
+                      ? const AlwaysStoppedAnimation<double>(1.0)
+                      : _pulseScale,
                   child: Align(
                     alignment: Alignment.topCenter,
                     child: SafeArea(

@@ -623,8 +623,8 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
         _QuickTile(
           key: const ValueKey<String>('more-landscape'),
           icon: widget.isLandscape
-              ? Icons.stay_current_portrait_rounded
-              : Icons.stay_current_landscape_rounded,
+              ? AppIcons.orientationPortrait
+              : AppIcons.orientationLandscape,
           label: widget.isLandscape ? '竖屏播放' : '横屏播放',
           dark: _dark,
           onTap: () {
@@ -835,8 +835,8 @@ class MoreActionsSheetState extends State<MoreActionsSheet> {
         _QuickPill(
           key: const ValueKey<String>('more-landscape'),
           icon: widget.isLandscape
-              ? Icons.stay_current_portrait_rounded
-              : Icons.stay_current_landscape_rounded,
+              ? AppIcons.orientationPortrait
+              : AppIcons.orientationLandscape,
           label: widget.isLandscape ? '竖屏播放' : '横屏播放',
           dark: _dark,
           onTap: () {

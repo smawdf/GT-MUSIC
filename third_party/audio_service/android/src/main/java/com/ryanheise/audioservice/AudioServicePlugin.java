@@ -34,6 +34,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import io.flutter.embedding.android.FlutterActivity;
@@ -520,6 +521,9 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
         public MethodChannel channel;
         private AudioTrack silenceAudioTrack;
         private final Handler handler = new Handler(Looper.getMainLooper());
+        // [GT Listen] 复用单串行线程池：防止每次 setMediaItem/setQueue 泄漏原生线程，
+        // 同时保证连续切歌时的元数据与封面按严格 FIFO 顺序落到通知栏，避免旧曲后到覆盖新曲。
+        private final ExecutorService metadataExecutor = Executors.newSingleThreadExecutor();
         private List<MethodInvocation> methodInvocationQueue = new LinkedList<MethodInvocation>();
 
         public AudioHandlerInterface(BinaryMessenger messenger) {
@@ -835,11 +839,16 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
                 Map<?, ?> args = (Map<?, ?>)call.arguments;
                 switch (call.method) {
                 case "setMediaItem": {
-                    Executors.newSingleThreadExecutor().execute(() -> {
+                    metadataExecutor.execute(() -> {
                         try {
+                            AudioService service = AudioService.instance;
+                            if (service == null) {
+                                handler.post(() -> result.success(null));
+                                return;
+                            }
                             Map<?, ?> rawMediaItem = (Map<?, ?>)args.get("mediaItem");
                             MediaMetadataCompat mediaMetadata = createMediaMetadata(rawMediaItem);
-                            AudioService.instance.setMetadata(mediaMetadata);
+                            service.setMetadata(mediaMetadata);
                             handler.post(() -> result.success(null));
                         } catch (Exception e) {
                             handler.post(() -> {
@@ -850,11 +859,16 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
                     break;
                 }
                 case "setQueue": {
-                    Executors.newSingleThreadExecutor().execute(() -> {
+                    metadataExecutor.execute(() -> {
                         try {
+                            AudioService service = AudioService.instance;
+                            if (service == null) {
+                                handler.post(() -> result.success(null));
+                                return;
+                            }
                             @SuppressWarnings("unchecked") List<Map<?, ?>> rawQueue = (List<Map<?, ?>>) args.get("queue");
                             List<MediaSessionCompat.QueueItem> queue = raw2queue(rawQueue);
-                            AudioService.instance.setQueue(queue);
+                            service.setQueue(queue);
                             handler.post(() -> result.success(null));
                         } catch (Exception e) {
                             handler.post(() -> {
@@ -1016,6 +1030,7 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
         }
 
         private void destroy() {
+            metadataExecutor.shutdownNow();
             if (silenceAudioTrack != null)
                 silenceAudioTrack.release();
         }

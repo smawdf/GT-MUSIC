@@ -2596,13 +2596,14 @@ class _GroupHeaderContent extends StatelessWidget {
         ],
       ),
     );
-    if (!frosted) return header;
+    // 始终保持 Stack 结构，避免滚动越过 frosted 阈值时重挂载返回按钮；
+    // progress == 0 时 IosScrollEdgeBackdrop 内部自动短路零模糊开销。
     return Stack(
       children: [
         Positioned.fill(
           child: IgnorePointer(
             child: IosScrollEdgeBackdrop(
-              progress: progress,
+              progress: frosted ? progress : 0.0,
               color: MeiloSkin.pageTop(dark),
               dark: dark,
             ),

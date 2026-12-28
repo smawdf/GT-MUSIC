@@ -31,6 +31,17 @@ class MeiloDockTab {
   final IconData icon;
   final IconData? activeIcon;
   final String label;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MeiloDockTab &&
+          other.icon == icon &&
+          other.activeIcon == activeIcon &&
+          other.label == label;
+
+  @override
+  int get hashCode => Object.hash(icon, activeIcon, label);
 }
 
 /// 连续液态形变（Apple iOS 26 liquid morph）：展开态四格条与紧凑圆
@@ -229,7 +240,7 @@ class MeiloDock extends StatelessWidget {
           ink,
           label,
           tracking,
-          tabs.length,
+          Object.hashAll(tabs),
         );
         final tabsSpec = _tabSpecsCache?.key == tabsKey
             ? _tabSpecsCache!.specs

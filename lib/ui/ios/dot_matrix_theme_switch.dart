@@ -73,6 +73,15 @@ class _DotMatrixThemeSwitchState extends State<DotMatrixThemeSwitch>
   @override
   void didUpdateWidget(covariant DotMatrixThemeSwitch oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.enabled && _dragging) {
+      _dragging = false;
+      _didDrag = false;
+      _velocity = 0.0;
+      _lastMoveTime = null;
+      _lastDx = null;
+      _animateTo(_target);
+      return;
+    }
     if (!_dragging && oldWidget.isDark != widget.isDark) {
       _animateTo(_target);
     }
@@ -141,6 +150,7 @@ class _DotMatrixThemeSwitchState extends State<DotMatrixThemeSwitch>
   void _onDragEnd(DragEndDetails details) {
     if (!_dragging) return;
     _dragging = false;
+    _didDrag = false;
     final double p = _progress;
     final double projected = p + _velocity * 0.12;
     final bool goRight = projected >= 0.5;
@@ -149,6 +159,16 @@ class _DotMatrixThemeSwitchState extends State<DotMatrixThemeSwitch>
     _commit(!goRight);
     _lastMoveTime = null;
     _lastDx = null;
+  }
+
+  void _onDragCancel() {
+    if (!_dragging) return;
+    _dragging = false;
+    _didDrag = false;
+    _velocity = 0.0;
+    _lastMoveTime = null;
+    _lastDx = null;
+    _animateTo(_target);
   }
 
   static const double _inset = 2.5;
@@ -172,9 +192,10 @@ class _DotMatrixThemeSwitchState extends State<DotMatrixThemeSwitch>
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.enabled ? _onTap : null,
-        onHorizontalDragStart: _onDragStart,
-        onHorizontalDragUpdate: _onDragUpdate,
-        onHorizontalDragEnd: _onDragEnd,
+        onHorizontalDragStart: widget.enabled ? _onDragStart : null,
+        onHorizontalDragUpdate: widget.enabled ? _onDragUpdate : null,
+        onHorizontalDragEnd: widget.enabled ? _onDragEnd : null,
+        onHorizontalDragCancel: widget.enabled ? _onDragCancel : null,
         child: SizedBox(
           width: widget.width,
           height: widget.height,

@@ -47,15 +47,19 @@ class JustAudioCrossfadeDeck implements CrossfadeDeck {
   /// 真实底层播放器（仅 PlayerService 在同源衔接时需要）。
   AudioPlayer get player => _player;
 
+  static const Duration defaultPrepareTimeout = Duration(seconds: 15);
+
   @override
   Future<void> prepare(String url, [Map<String, String>? headers]) async {
     await JustAudioBackground.runWithAuxiliaryPlayer(() async {
-      await _player.setUrl(
-        url,
-        headers: headers,
-        preload: true,
-      );
-      await _player.setVolume(0.0);
+      await _player
+          .setUrl(
+            url,
+            headers: headers,
+            preload: true,
+          )
+          .timeout(defaultPrepareTimeout);
+      await _player.setVolume(0.0).timeout(const Duration(seconds: 3));
     });
   }
 
@@ -115,10 +119,20 @@ abstract final class EqualPowerCrossfade {
 /// 切歌 / dispose 时 [cancel] 会当场作废旧代号、停掉副轨、清掉预装载标记。
 /// 这样绝不会出现「主轨暂停了，副轨还在那儿一直唱」的幽灵声。
 class CrossfadeController {
-  CrossfadeController({ required this.deckFactory });
+  CrossfadeController({
+    required this.deckFactory,
+    this.prepareTimeout = const Duration(seconds: 18),
+    this.stopTimeout = const Duration(seconds: 3),
+  });
 
   /// 每次需要副轨时新建一条轨；真机传 () => JustAudioCrossfadeDeck()。
   final CrossfadeDeck Function() deckFactory;
+
+  /// 副轨预装载超时：后台弱网/半开连接卡死时必须收口，避免 `_deckWork` 永久死锁。
+  final Duration prepareTimeout;
+
+  /// 停旧副轨超时：避免坏掉的平台实例拖死后续 cancel / prepareNext。
+  final Duration stopTimeout;
 
   static const Duration step = Duration(milliseconds: 50);
   static const int maxSeconds = 12;
@@ -172,7 +186,9 @@ class CrossfadeController {
         deck = _deck ??= deckFactory();
         await _stopDeck(deck);
         if (_disposed || gen != _operationGen) return;
-        await deck.prepare(source.url, source.headers);
+        await deck
+            .prepare(source.url, source.headers)
+            .timeout(prepareTimeout);
         if (!_disposed && gen == _operationGen) _preparedKey = key;
       } catch (_) {
         // 装载失败时让播放器回到单轨切歌，下次可以重试同一首。
@@ -190,7 +206,7 @@ class CrossfadeController {
 
   Future<void> _stopDeck(CrossfadeDeck deck) async {
     try {
-      await deck.stop();
+      await deck.stop().timeout(stopTimeout);
     } catch (_) {}
   }
 

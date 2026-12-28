@@ -221,25 +221,51 @@ class PlayerService {
   /// 重试 / 重新起播时立刻清掉，保证只有「故障打断」才会自动续播。
   bool _failedWhileIntendingPlay = false;
 
-  /// 后台解析保活锁的引用计数：一次装载可能触发多个来源探测，只有最后一个
-  /// 离开时才真正释放；dispose 兜底清零，绝不让锁跨过实例生命周期。
-  int _resolveLockCount = 0;
+  /// 后台解析保活锁的状态：
+  /// - `_activeResolveOps` 记录所有在途解析操作（含前台发起，因为用户可能点完歌立刻息屏）；
+  /// - `_resolveLockHeld` 表示当前原生 WakeLock/WifiLock 是否处于持有态。
+  /// 两项都在 `await` 之前同步更新，避免并发进入或 `dispose()` 时计数竞态与漏释放。
+  int _activeResolveOps = 0;
+  bool _resolveLockHeld = false;
 
-  /// 进入后台解析窗口：仅后台申请，计数保证 acquire/release 一一配对。
-  Future<bool> _enterResolveLock() async {
-    if (appInForeground.value) return false;
-    if (_resolveLockCount == 0) {
-      await acquireBackgroundResolveLock();
+  void _onForegroundChangedForLock() {
+    if (_disposed) return;
+    if (!appInForeground.value && _activeResolveOps > 0 && !_resolveLockHeld) {
+      _resolveLockHeld = true;
+      unawaited(
+        acquireBackgroundResolveLock().then((_) {
+          if ((_disposed || _activeResolveOps <= 0) && _resolveLockHeld) {
+            _resolveLockHeld = false;
+            unawaited(releaseBackgroundResolveLock());
+          }
+        }),
+      );
     }
-    _resolveLockCount++;
+  }
+
+  /// 进入解析窗口：同步登记引用；若当前已在后台则立即申请保活锁，
+  /// 若在前台发起后中途退后台，则由 [_onForegroundChangedForLock] 自动补锁。
+  Future<bool> _enterResolveLock() async {
+    if (_disposed) return false;
+    _activeResolveOps++;
+    if (!appInForeground.value && !_resolveLockHeld) {
+      _resolveLockHeld = true;
+      await acquireBackgroundResolveLock();
+      if ((_disposed || _activeResolveOps <= 0) && _resolveLockHeld) {
+        _resolveLockHeld = false;
+        await releaseBackgroundResolveLock();
+      }
+    }
     return true;
   }
 
   /// 离开解析窗口（必须与 [_enterResolveLock] 的 true 配对，放 try/finally）。
   Future<void> _leaveResolveLock() async {
-    if (_resolveLockCount <= 0) return;
-    _resolveLockCount--;
-    if (_resolveLockCount == 0) await releaseBackgroundResolveLock();
+    if (_activeResolveOps > 0) _activeResolveOps--;
+    if (_activeResolveOps <= 0 && _resolveLockHeld) {
+      _resolveLockHeld = false;
+      await releaseBackgroundResolveLock();
+    }
   }
 
   /// 本轮远程直连成功后挂起的旁路缓存任务，等起播后由 [_schedulePreload] 落盘。
@@ -420,41 +446,46 @@ class PlayerService {
     Episode ep, {
     required bool Function() isCancelled,
   }) async {
-    final req = smartRequestFor(
-      state.book(bookId),
-      ep,
-      isCancelled: isCancelled,
-    );
-    if (req != null) {
-      final hit = await smartResolver
-          .fork(
-            maxAttempts: 12,
-            budget: appInForeground.value
-                ? const Duration(seconds: 25)
-                : const Duration(seconds: 35),
-          )
-          .resolve(req);
-      // 主装载路径在 :2399-2405 也用了同一口径；这里多一层兜底，sources 为空
-      // （测试 / 未装配）时不至于 RangeError。Resolved.source 只用于日志展示。
-      final spec = lxHub?.specForPlatform(hit.platform) ??
-          (sources.specs.isNotEmpty ? sources.specs.first : null);
-      final fallbackSpec = SourceSpec(
-        id: 'lx-${hit.script.id}',
-        platform: hit.platform.id,
-        name: hit.script.name,
-        desc: 'LX 脚本',
-        seed: 0,
-        fetch: (_) async => hit.url,
+    final heldLock = await _enterResolveLock();
+    try {
+      final req = smartRequestFor(
+        state.book(bookId),
+        ep,
+        isCancelled: isCancelled,
       );
-      return Resolved(
-        hit.url,
-        spec ?? fallbackSpec,
-        0,
-        headers: spec?.headers ?? const <String, String>{},
-        quality: hit.actualTier,
-      );
+      if (req != null) {
+        final hit = await smartResolver
+            .fork(
+              maxAttempts: 12,
+              budget: appInForeground.value
+                  ? const Duration(seconds: 25)
+                  : const Duration(seconds: 35),
+            )
+            .resolve(req);
+        // 主装载路径在 :2399-2405 也用了同一口径；这里多一层兜底，sources 为空
+        // （测试 / 未装配）时不至于 RangeError。Resolved.source 只用于日志展示。
+        final spec = lxHub?.specForPlatform(hit.platform) ??
+            (sources.specs.isNotEmpty ? sources.specs.first : null);
+        final fallbackSpec = SourceSpec(
+          id: 'lx-${hit.script.id}',
+          platform: hit.platform.id,
+          name: hit.script.name,
+          desc: 'LX 脚本',
+          seed: 0,
+          fetch: (_) async => hit.url,
+        );
+        return Resolved(
+          hit.url,
+          spec ?? fallbackSpec,
+          0,
+          headers: spec?.headers ?? const <String, String>{},
+          quality: hit.actualTier,
+        );
+      }
+      return await sources.resolveForCache(ep.rid, quality: qualityOf(ep.rid));
+    } finally {
+      if (heldLock) await _leaveResolveLock();
     }
-    return sources.resolveForCache(ep.rid, quality: qualityOf(ep.rid));
   }
 
   /// 原生 EQ / Sound Check 桥。注入假桥即可在无 Android 通道的测试里断言下发。
@@ -970,6 +1001,7 @@ class PlayerService {
   Future<void> _modeSave = Future<void>.value();
 
   Timer? _sleepTimer;
+  DateTime? _sleepDeadline;
 
   /// 下一回直链的后台预取闸门（起播后第一个真实进度事件触发，不靠固定 Timer）。
   Timer? _prefetchTimer;
@@ -1147,10 +1179,21 @@ class PlayerService {
     JustAudioBackground.onSkipToPrevious = _onSkipToPreviousCommand;
     JustAudioBackground.canSkipToNext = _canSkip;
     JustAudioBackground.canSkipToPrevious = _canSkip;
+    // 多任务卡片被划掉前强制抢存断点与聆听统计。
+    JustAudioBackground.onTaskRemoved = _onTaskRemoved;
+    appInForeground.addListener(_onForegroundChangedForLock);
     // 收藏态可能在 App 内任意位置被改（播放页、收藏页、长按菜单），通知卡片
     // 上的爱心得跟着变，否则要等下一次播放状态广播才同步。
     _lastNotifFavKey = _notifFavKey();
     state.structuralChanges.addListener(_onNotifFavChanged);
+  }
+
+  Future<void> _onTaskRemoved() async {
+    if (_disposed) return;
+    await _flushListeningStats();
+    if (state.bookId.isNotEmpty) {
+      await state.savePlayback(force: true);
+    }
   }
 
   /// 通知卡片爱心的「当前曲目 + 收藏态」指纹。
@@ -1343,14 +1386,35 @@ class PlayerService {
   }
 
   /// 睡眠定时；minutes = 0 取消。
+  /// 同时记录墙钟截止时刻 [_sleepDeadline]，在进度回调与回前台时对表，
+  /// 防止 Android Doze 下 Dart Timer 严重漂移导致不按时暂停。
   void setSleep(int minutes) {
     _sleepTimer?.cancel();
+    _sleepTimer = null;
     state.markSleep(minutes);
-    if (minutes <= 0) return;
-    _sleepTimer = Timer(Duration(minutes: minutes), () {
-      pause();
-      state.markSleep(0);
-    });
+    if (minutes <= 0) {
+      _sleepDeadline = null;
+      return;
+    }
+    _sleepDeadline = DateTime.now().add(Duration(minutes: minutes));
+    _sleepTimer = Timer(Duration(minutes: minutes), _fireSleepTimer);
+  }
+
+  void _fireSleepTimer() {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepDeadline = null;
+    if (_disposed) return;
+    unawaited(pause());
+    state.markSleep(0);
+  }
+
+  void _checkSleepDeadline() {
+    final deadline = _sleepDeadline;
+    if (deadline == null || _disposed) return;
+    if (!DateTime.now().isBefore(deadline)) {
+      _fireSleepTimer();
+    }
   }
 
   /// 累计当前曲目的真实聆听时长。
@@ -1529,19 +1593,26 @@ class PlayerService {
           !state.playing) {
         state.markPlaying(true);
       }
+      _checkSleepDeadline();
       final d = _player.duration ?? state.duration;
       state.markProgress(p, d);
-      if (state.crossFadeSeconds > 0) {
+      final crossfadeWindow = state.crossFadeSeconds > 0
+          ? Duration(seconds: state.crossFadeSeconds)
+          : (state.gaplessPlayback ? const Duration(milliseconds: 350) : null);
+      if (crossfadeWindow != null) {
         final next = _crossfadeNextItem();
+        final minDur = state.crossFadeSeconds > 0
+            ? Duration(seconds: state.crossFadeSeconds + 2)
+            : const Duration(seconds: 3);
         if (next != null &&
-            d > Duration(seconds: state.crossFadeSeconds + 2) &&
-            d - p <= Duration(seconds: state.crossFadeSeconds) &&
+            d > minDur &&
+            d - p <= crossfadeWindow &&
             _autoNextEp != state.epIndex &&
             !isLoading &&
             state.playing &&
             crossfade.isPreparedFor('${next.bookId}:${next.epIndex}')) {
           final handoffEpoch = _handoffCancelEpoch;
-          final atTail = d - p <= Duration(seconds: state.crossFadeSeconds);
+          final atTail = d - p <= crossfadeWindow;
           unawaited(_handoffToPreparedDeck(next).then((ok) {
             // 交接返回 false（例如 gapless promote 失败 / 中途取消）时，不能留
             // 孤儿副轨继续响，也不能把 isLoading 卡住。
@@ -2067,18 +2138,29 @@ class PlayerService {
     _errSub = null;
     _loadedTrackKey = null;
     _loadedRemoteAt = null;
-    try {
-      await _player.dispose().timeout(limit);
-    } catch (_) {
-      state.logEvent('重建：释放旧实例超时');
-      // 僵死实例没走完 platform dispose，插件里的主槽位还被占着；
-      // 不清掉的话下面新建的 AudioPlayer 会撞上单实例错误。
+    if (!appInForeground.value) {
+      // 后台重建绝不直接走 _player.dispose()：它会发出 ProcessingState.idle →
+      // AudioService.stop() 关掉前台服务，Android 12+ 后台无法重新 startForegroundService。
+      // 改由插件按旧 playerId 异步释放并保持前台服务存活。
       try {
-        await JustAudioBackground.resetPrimaryPlayerForRebuild().timeout(
-          const Duration(seconds: 1),
-          onTimeout: () {},
-        );
+        await JustAudioBackground.resetPrimaryPlayerForRebuild(
+          keepServiceAlive: true,
+        ).timeout(const Duration(seconds: 1), onTimeout: () {});
       } catch (_) {}
+    } else {
+      try {
+        await _player.dispose().timeout(limit);
+      } catch (_) {
+        state.logEvent('重建：释放旧实例超时');
+        // 僵死实例没走完 platform dispose，插件里的主槽位还被占着；
+        // 不清掉的话下面新建的 AudioPlayer 会撞上单实例错误。
+        try {
+          await JustAudioBackground.resetPrimaryPlayerForRebuild().timeout(
+            const Duration(seconds: 1),
+            onTimeout: () {},
+          );
+        } catch (_) {}
+      }
     }
     _player = AudioPlayer(
       handleInterruptions: false,
@@ -3592,9 +3674,17 @@ class PlayerService {
     return _reloadCurrent(autoplay: true, reason: '点重试');
   }
 
-  /// 回前台时补一次自愈：只认「后台装载失败 + 用户本来就想放 + 现在没有主动
-  /// 暂停」。用户按过暂停会把 [_failedWhileIntendingPlay] 清掉，这里绝不误播。
+  /// 回前台时补一次自愈：刷新网络状态并清理可能半开的共享连接池、核对睡眠定时、
+  /// 并在「后台装载失败 + 用户本来就想放 + 现在没有主动暂停」时自动续播。
   Future<void> onAppResumed() async {
+    _checkSleepDeadline();
+    // 回前台立刻重探网络类型并重置共享连接池，避免后台发生 Wi-Fi↔蜂窝切换后
+    // 首次自愈撞上半开 socket 或沿用陈旧网络策略。
+    try {
+      await refreshNetworkTransport();
+    } catch (_) {}
+    Preloader.resetHttpClient();
+    CoverCache.resetHttpClient();
     // 回前台先解冻被失败冷却的脚本/链路，让自愈能立刻重试；只清冷却时间窗，
     // 已学到的权重和延迟统计保留，调度排序不会因此失忆。
     lxHub?.resetCooldowns();
@@ -3631,8 +3721,7 @@ class PlayerService {
     // 文件顶掉 —— 用户会以为「切了没反应」，比不做更糟。
     // forcePart: true 连正在写的 .part 一起删，彻底清掉旧档残留。
     if (audioCache) {
-      final file = await AudioCache.fileFor(state.bookId, rid);
-      await AudioCache.drop(file, forcePart: true);
+      await AudioCache.dropEpisode(state.bookId, rid, forcePart: true);
     }
     await _reloadCurrent(autoplay: state.playing, reason: '切音质');
   }
@@ -3854,8 +3943,7 @@ class PlayerService {
       }
       AudioCache.protectFile(null);
       if (audioCache) {
-        final f = await AudioCache.fileFor(snapBookId, rid);
-        await AudioCache.drop(f, forcePart: true);
+        await AudioCache.dropEpisode(snapBookId, rid, forcePart: true);
       }
       sources.markAudioLoaded(
         spec?.id ?? resolved.source.id,
@@ -4528,10 +4616,18 @@ class PlayerService {
           final probe = Uri.tryParse(source.url);
           if (probe != null && probe.scheme == 'file') {
             try {
-              final cacheFile = await AudioCache.fileFor(t.bookId, ep.rid);
-              if (cacheFile.path == probe.toFilePath()) {
-                _playingCachedFile = cacheFile;
-                AudioCache.protectFile(cacheFile);
+              final targetPath = probe.toFilePath();
+              final tempFile = await AudioCache.fileFor(t.bookId, ep.rid);
+              final offlineFile = await AudioCache.offlineFileFor(
+                t.bookId,
+                ep.rid,
+              );
+              if (tempFile.path == targetPath) {
+                _playingCachedFile = tempFile;
+                AudioCache.protectFile(tempFile);
+              } else if (offlineFile.path == targetPath) {
+                _playingCachedFile = offlineFile;
+                AudioCache.protectFile(offlineFile);
               }
             } catch (_) {}
           }
@@ -4542,6 +4638,22 @@ class PlayerService {
       }
     } else {
       handoffFailed = true;
+    }
+    if (checkAbort()) return;
+    // _applyAudioSource 在后台弱网下可能耗时数秒，期间副轨持续往前播放；
+    // 停副轨前重新校准到副轨实时进度，避免主轨从旧 handoffPosition 倒带重播。
+    var finalPosition = handoffPosition;
+    if (!handoffFailed) {
+      final livePosition = crossfade.preparedDeckPosition;
+      if (livePosition > handoffPosition) {
+        finalPosition = livePosition;
+        if (livePosition - handoffPosition >=
+            const Duration(milliseconds: 250)) {
+          try {
+            await _player.seek(livePosition).timeout(const Duration(seconds: 2));
+          } catch (_) {}
+        }
+      }
     }
     if (checkAbort()) return;
     // 副轨使命完成：先停掉，避免两套播放器同时发声。
@@ -4583,7 +4695,7 @@ class PlayerService {
     state.duration = measured != null && measured > Duration.zero
         ? measured
         : (ep == null ? Duration.zero : Duration(seconds: ep.duration));
-    state.position = handoffPosition;
+    state.position = finalPosition;
     state.markPlaying(focusReady);
     _appliedVolume = effectiveVolume;
     if (focusReady) _armStallWatch();
@@ -4820,8 +4932,10 @@ class PlayerService {
   Future<void> dispose() async {
     unawaited(_flushListeningStats());
     _disposed = true;
-    if (_resolveLockCount > 0) {
-      _resolveLockCount = 0;
+    appInForeground.removeListener(_onForegroundChangedForLock);
+    _activeResolveOps = 0;
+    if (_resolveLockHeld) {
+      _resolveLockHeld = false;
       await releaseBackgroundResolveLock();
     }
     if (identical(active, this)) active = null;
@@ -4841,6 +4955,7 @@ class PlayerService {
     unawaited(crossfade.dispose());
     _prefetchTimer?.cancel();
     _sleepTimer?.cancel();
+    _sleepDeadline = null;
     _stallTimer?.cancel();
     _startFallback?.cancel();
     // 还在飞的音量写超时定时器：留着就会在 dispose 后的测试里残留 FakeTimer。
@@ -4862,6 +4977,7 @@ class PlayerService {
     JustAudioBackground.onSkipToPrevious = null;
     JustAudioBackground.canSkipToNext = null;
     JustAudioBackground.canSkipToPrevious = null;
+    JustAudioBackground.onTaskRemoved = null;
     await _posSub?.cancel();
     await _durSub?.cancel();
     await _stSub?.cancel();

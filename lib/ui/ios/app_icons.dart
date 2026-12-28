@@ -166,6 +166,8 @@ abstract final class AppIcons {
   static const IconData inbox = Icons.inbox_outlined;
   static const IconData checkCircleOutline = Icons.check_circle_outline_rounded;
   static const IconData lock = Icons.lock_outline_rounded;
+  static const IconData orientationPortrait = Icons.stay_current_portrait_rounded;
+  static const IconData orientationLandscape = Icons.stay_current_landscape_rounded;
   static const IconData add = Icons.add_rounded;
   static const IconData remove = Icons.remove_rounded;
   static const IconData heartFilled = CupertinoIcons.heart_fill;
@@ -397,6 +399,8 @@ abstract final class AppIcons {
     'inbox': inbox,
     'checkCircleOutline': checkCircleOutline,
     'lock': lock,
+    'orientationPortrait': orientationPortrait,
+    'orientationLandscape': orientationLandscape,
     'add': add,
     'remove': remove,
     'heartFilled': heartFilled,

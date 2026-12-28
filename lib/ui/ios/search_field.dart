@@ -71,12 +71,36 @@ class IosSearchField extends StatefulWidget {
   State<IosSearchField> createState() => _IosSearchFieldState();
 }
 
-class _IosSearchFieldState extends State<IosSearchField> {
+class _IosSearchFieldState extends State<IosSearchField>
+    with SingleTickerProviderStateMixin {
   /// 调用方没给 focusNode 时用这一份；有给时它始终保持 disposed，不进焦点树。
   FocusNode? _fallback;
 
   FocusNode get _effectiveFocus =>
       widget.focusNode ?? (_fallback ??= FocusNode());
+
+  bool get _cancelVisible => widget.showCancel && widget.onCancel != null;
+
+  late final AnimationController _cancelCtl = AnimationController(
+    vsync: this,
+    duration: Motion.fast,
+    value: _cancelVisible ? 1.0 : 0.0,
+  );
+
+  void _syncCancel({required bool reduced}) {
+    final target = _cancelVisible ? 1.0 : 0.0;
+    if (reduced) {
+      _cancelCtl.stop();
+      _cancelCtl.value = target;
+      return;
+    }
+    if ((_cancelCtl.value - target).abs() < 0.001) return;
+    if (target > 0.5) {
+      _cancelCtl.forward();
+    } else {
+      _cancelCtl.reverse();
+    }
+  }
 
   @override
   void initState() {
@@ -104,6 +128,13 @@ class _IosSearchFieldState extends State<IosSearchField> {
         widget.focusNode!.addListener(_onFocusChanged);
       }
     }
+    if (widget.onCancel == null) {
+      _cancelCtl.stop();
+      _cancelCtl.value = 0.0;
+    } else if (oldWidget.showCancel != widget.showCancel ||
+        oldWidget.onCancel == null) {
+      _syncCancel(reduced: Motion.reduced(context));
+    }
   }
 
   void _onFocusChanged() {
@@ -112,6 +143,7 @@ class _IosSearchFieldState extends State<IosSearchField> {
 
   @override
   void dispose() {
+    _cancelCtl.dispose();
     (_fallback ?? widget.focusNode)?.removeListener(_onFocusChanged);
     // 只关自己建的那份；调用方传进来的节点归它自己（搜索页的 _focusNode
     // 会一直活到页面 dispose，这里提前关掉会让宿主后续 focus 失效）。
@@ -266,45 +298,54 @@ class _IosSearchFieldState extends State<IosSearchField> {
             ),
           ),
         ),
-        // Apple Music 的「取消」从胶囊右侧展开：宽度与透明度一起动，Motion.reduced
-        // 下 Duration.zero 即时切换。showCancel=false 时整段宽度为 0，老调用方不变。
-        AnimatedSize(
-          duration: reduced ? Duration.zero : Motion.fast,
-          curve: Curves.easeOut,
-          alignment: Alignment.centerLeft,
-          child: AnimatedOpacity(
-            duration: reduced ? Duration.zero : Motion.fast,
-            curve: Curves.easeOut,
-            opacity: cancelVisible ? 1 : 0,
-            child: cancelVisible
-                ? Semantics(
-                    label: '取消搜索',
-                    button: true,
-                    // P2-13 同上：「取消」原来只有文字那一行高（~17dp），
-                    // 撑到整行高后竖向好点得多；文字本身位置与字号完全不变。
-                    child: GestureDetector(
-                      key: const ValueKey('search-cancel-btn'),
-                      behavior: HitTestBehavior.opaque,
-                      onTap: widget.onCancel,
-                      child: SizedBox(
-                        height: widget.height,
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.only(left: 12),
-                            child: Text(
-                              '取消',
-                              style: MeiloType.body(tracking).copyWith(
-                                color: brandAccent,
-                                fontWeight: FontWeight.w500,
+        // Apple Music 的「取消」从胶囊右侧展开：宽度与透明度由同一控制器同步收放，
+        // 隐藏过程中保留文字完整淡出收拢，彻底隐藏后再卸载节点，不留空洞跳帧。
+        AnimatedBuilder(
+          animation: _cancelCtl,
+          builder: (context, _) {
+            final t = Curves.easeOut.transform(_cancelCtl.value.clamp(0.0, 1.0));
+            if (!cancelVisible && t <= 0.001) {
+              return const SizedBox.shrink();
+            }
+            return IgnorePointer(
+              ignoring: !cancelVisible,
+              child: ClipRect(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  widthFactor: t,
+                  child: Opacity(
+                    opacity: t,
+                    child: Semantics(
+                      label: '取消搜索',
+                      button: true,
+                      // P2-13 同上：「取消」原来只有文字那一行高（~17dp），
+                      // 撑到整行高后竖向好点得多；文字本身位置与字号完全不变。
+                      child: GestureDetector(
+                        key: const ValueKey('search-cancel-btn'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.onCancel,
+                        child: SizedBox(
+                          height: widget.height,
+                          child: Center(
+                            child: Padding(
+                              padding: const EdgeInsets.only(left: 12),
+                              child: Text(
+                                '取消',
+                                style: MeiloType.body(tracking).copyWith(
+                                  color: brandAccent,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  )
-                : const SizedBox(width: 0),
-          ),
+                  ),
+                ),
+              ),
+            );
+          },
         ),
       ],
     );

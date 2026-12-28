@@ -693,7 +693,7 @@ class IosSwitch extends StatelessWidget {
           child: Stack(
             children: [
               AnimatedContainer(
-                duration: Motion.fast,
+                duration: Motion.of(context, Motion.fast),
                 curve: Motion.standard,
                 decoration: BoxDecoration(
                   color: value ? accent : MeiloSkin.segmentTrack(dark),
@@ -701,14 +701,14 @@ class IosSwitch extends StatelessWidget {
                 ),
               ),
               AnimatedPositioned(
-                duration: Motion.fast,
+                duration: Motion.of(context, Motion.fast),
                 curve: Motion.standard,
                 left: value ? _inset + _travel : _inset,
                 top: (_trackHeight - _thumbHeight) / 2,
                 width: _thumbWidth,
                 height: _thumbHeight,
                 child: AnimatedContainer(
-                  duration: Motion.fast,
+                  duration: Motion.of(context, Motion.fast),
                   curve: Motion.standard,
                   decoration: BoxDecoration(
                     color: thumbColor,
@@ -769,11 +769,23 @@ class _IosSliderState extends State<IosSlider> {
   static const double _restThumb = 24;
   static const double _wideThumb = 36;
   static const double _wideHeight = 24;
+  static const double _maxThumbSlot = _wideThumb + 4;
 
   bool _pressing = false;
   double _stretch = 0.0;
   double? _lastDx;
   int? _lastMs;
+
+  @override
+  void didUpdateWidget(covariant IosSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled && _pressing) {
+      _pressing = false;
+      _stretch = 0.0;
+      _lastDx = null;
+      _lastMs = null;
+    }
+  }
 
   bool get _enabled => widget.enabled;
   double get _value => widget.value;
@@ -922,52 +934,57 @@ class _IosSliderState extends State<IosSlider> {
                     ),
                   ),
                 ),
-                // 液态玻璃宽透镜拇指
+                // 液态玻璃宽透镜拇指：拖动期位置 0ms 紧贴手指，松手/外部改值平滑过渡；
+                // 宽窄拉伸围绕固定槽位中心对称展开，不会出现左偏跳动。
                 AnimatedPositioned(
-                  duration: duration,
-                  curve: Motion.springSettle,
-                  left: thumbLeft + (_restThumb - thumbWidth) / 2,
-                  top: (40 - thumbHeight) / 2,
-                  child: AnimatedContainer(
-                    duration: duration,
-                    curve: Motion.springSettle,
-                    width: thumbWidth,
-                    height: thumbHeight,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          Colors.white.withValues(alpha: dark ? 0.42 : 0.86),
-                          Colors.white.withValues(alpha: dark ? 0.22 : 0.62),
-                        ],
-                      ),
-                      borderRadius: BorderRadius.circular(thumbHeight / 2),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 1.0),
-                        width: 1.1,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.16),
-                          blurRadius: 6,
-                          offset: const Offset(0, 1),
+                  duration: (_pressing || reduced) ? Duration.zero : duration,
+                  curve: Motion.standard,
+                  left: thumbLeft + (_restThumb - _maxThumbSlot) / 2,
+                  top: 0,
+                  width: _maxThumbSlot,
+                  height: 40,
+                  child: Center(
+                    child: AnimatedContainer(
+                      duration: duration,
+                      curve: Motion.springSettle,
+                      width: thumbWidth,
+                      height: thumbHeight,
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Colors.white.withValues(alpha: dark ? 0.42 : 0.86),
+                            Colors.white.withValues(alpha: dark ? 0.22 : 0.62),
+                          ],
                         ),
-                      ],
-                    ),
-                    foregroundDecoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.white.withValues(alpha: 0.34),
-                          Colors.white.withValues(alpha: 0.0),
+                        borderRadius: BorderRadius.circular(thumbHeight / 2),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 1.0),
+                          width: 1.1,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.16),
+                            blurRadius: 6,
+                            offset: const Offset(0, 1),
+                          ),
                         ],
                       ),
-                      borderRadius: BorderRadius.circular(thumbHeight / 2),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.70),
-                        width: 1.1,
+                      foregroundDecoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.white.withValues(alpha: 0.34),
+                            Colors.white.withValues(alpha: 0.0),
+                          ],
+                        ),
+                        borderRadius: BorderRadius.circular(thumbHeight / 2),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.70),
+                          width: 1.1,
+                        ),
                       ),
                     ),
                   ),
@@ -1333,110 +1350,130 @@ class _LiquidMenuRoute<T> extends StatelessWidget {
               top: top,
               width: IosPopUpButton._menuWidth,
               height: menuHeight,
-              child: FadeTransition(
-                opacity: animation,
-                child: ScaleTransition(
-                  scale: scale,
-                  alignment: alignment,
-                  child: ClipRRect(
-                    borderRadius:
-                        BorderRadius.circular(MeiloSkin.radiusHero),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [
-                              (dark ? Colors.black : Colors.white)
-                                  .withValues(alpha: dark ? 0.72 : 0.86),
-                              (dark ? Colors.black : Colors.white)
-                                  .withValues(alpha: dark ? 0.56 : 0.72),
-                            ],
+              child: ScaleTransition(
+                scale: scale,
+                alignment: alignment,
+                child: AnimatedBuilder(
+                  animation: animation,
+                  child: ListView.builder(
+                    padding: const EdgeInsets.all(pad),
+                    shrinkWrap: true,
+                    physics: const ClampingScrollPhysics(),
+                    itemCount: options.length,
+                    itemBuilder: (ctx, index) {
+                      final option = options[index];
+                      final isSelected = option == selected;
+                      final dot = accentOf?.call(option);
+                      return GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => Navigator.of(ctx).pop(option),
+                        child: Container(
+                          height: IosPopUpButton._itemHeight,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
                           ),
-                          borderRadius: BorderRadius.circular(
-                            MeiloSkin.radiusHero,
-                          ),
-                          border: Border.all(
-                            color: Colors.white.withValues(
-                              alpha: dark ? 0.16 : 0.72,
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? Colors.white.withValues(
+                                    alpha: dark ? 0.12 : 0.44,
+                                  )
+                                : null,
+                            borderRadius: BorderRadius.circular(
+                              MeiloSkin.radiusCard,
                             ),
-                            width: 1,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.22),
-                              blurRadius: 18,
-                              offset: const Offset(0, 8),
-                            ),
-                          ],
-                        ),
-                        child: ListView.builder(
-                          padding: const EdgeInsets.all(pad),
-                          shrinkWrap: true,
-                          physics: const ClampingScrollPhysics(),
-                          itemCount: options.length,
-                          itemBuilder: (ctx, index) {
-                            final option = options[index];
-                            final isSelected = option == selected;
-                            final dot = accentOf?.call(option);
-                            return GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () => Navigator.of(ctx).pop(option),
-                              child: Container(
-                                height: IosPopUpButton._itemHeight,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: isSelected
-                                      ? Colors.white.withValues(
-                                          alpha: dark ? 0.12 : 0.44,
-                                        )
-                                      : null,
-                                  borderRadius: BorderRadius.circular(
-                                    MeiloSkin.radiusCard,
-                                  ),
-                                  border: isSelected
-                                      ? Border.all(
-                                          color: Colors.white.withValues(
-                                            alpha: dark ? 0.10 : 0.54,
-                                          ),
-                                          width: 0.5,
-                                        )
-                                      : null,
-                                ),
-                                child: Row(
-                                  children: [
-                                    if (dot != null) ...[
-                                      _GlowDot(color: dot),
-                                      const SizedBox(width: 8),
-                                    ],
-                                    Expanded(
-                                      child: Text(
-                                        labelOf(option),
-                                        style: MeiloType.body(tracking)
-                                            .copyWith(
-                                          color: MeiloSkin.text(dark),
-                                        ),
-                                      ),
+                            border: isSelected
+                                ? Border.all(
+                                    color: Colors.white.withValues(
+                                      alpha: dark ? 0.10 : 0.54,
                                     ),
-                                    if (isSelected)
-                                      Icon(
-                                        AppIcons.check,
-                                        size: 18,
-                                        color: MeiloSkin.sub(dark),
-                                      ),
-                                  ],
+                                    width: 0.5,
+                                  )
+                                : null,
+                          ),
+                          child: Row(
+                            children: [
+                              if (dot != null) ...[
+                                _GlowDot(color: dot),
+                                const SizedBox(width: 8),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  labelOf(option),
+                                  style: MeiloType.body(tracking).copyWith(
+                                    color: MeiloSkin.text(dark),
+                                  ),
                                 ),
                               ),
-                            );
-                          },
+                              if (isSelected)
+                                Icon(
+                                  AppIcons.check,
+                                  size: 18,
+                                  color: MeiloSkin.sub(dark),
+                                ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  builder: (context, list) {
+                    final p = animation.value.clamp(0.0, 1.0);
+                    final sigma = 20.0 * p;
+                    final radius = BorderRadius.circular(MeiloSkin.radiusHero);
+                    // 阴影挪到 ClipRRect 之外避免被裁切；BackdropFilter 不再包在
+                    // FadeTransition 内部，改用随进度渐增的 sigma 淡入。
+                    return DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: radius,
+                        boxShadow: p <= 0.01
+                            ? const <BoxShadow>[]
+                            : [
+                                BoxShadow(
+                                  color: Colors.black.withValues(
+                                    alpha: 0.22 * p,
+                                  ),
+                                  blurRadius: 18,
+                                  offset: const Offset(0, 8),
+                                ),
+                              ],
+                      ),
+                      child: ClipRRect(
+                        borderRadius: radius,
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(
+                            sigmaX: sigma,
+                            sigmaY: sigma,
+                          ),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: [
+                                  (dark ? Colors.black : Colors.white)
+                                      .withValues(
+                                        alpha: (dark ? 0.72 : 0.86) * p,
+                                      ),
+                                  (dark ? Colors.black : Colors.white)
+                                      .withValues(
+                                        alpha: (dark ? 0.56 : 0.72) * p,
+                                      ),
+                                ],
+                              ),
+                              borderRadius: radius,
+                              border: Border.all(
+                                color: Colors.white.withValues(
+                                  alpha: (dark ? 0.16 : 0.72) * p,
+                                ),
+                                width: 1,
+                              ),
+                            ),
+                            child: Opacity(opacity: p, child: list),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
               ),
             ),

@@ -131,14 +131,18 @@ class JustAudioBackground {
         zoneValues: const <Object, Object>{_kAuxiliaryPlayerZoneKey: true},
       );
 
-  /// 主播放器 `dispose()` 超时僵死时强制清理插件主槽位。
+  /// 主播放器 `dispose()` 超时僵死或后台重建时安全清理插件主槽位。
   ///
-  /// 平台通道已失联时 [AudioPlayer.dispose] 可能永远不返回，导致
-  /// `_playerId` 一直占着，重建的新 `AudioPlayer()` 撞上单实例错误。
-  static Future<void> resetPrimaryPlayerForRebuild() async {
+  /// [keepServiceAlive] 为 true 时不会发出 `ProcessingState.idle`（从而不触发
+  /// `AudioService.stop()` 关闭前台服务），直接按旧 playerId 异步释放底层实例，
+  /// 避免后台重建后在 Android 12+ 撞上 `ForegroundServiceStartNotAllowedException`，
+  /// 也避免旧 `release()` 与新 `_initPlayer()` 竞态误杀新播放器。
+  static Future<void> resetPrimaryPlayerForRebuild({
+    bool keepServiceAlive = false,
+  }) async {
     final instance = JustAudioPlatform.instance;
     if (instance is! _JustAudioBackgroundPlugin) return;
-    instance.resetPrimarySlot();
+    instance.resetPrimarySlot(keepServiceAlive: keepServiceAlive);
   }
 
   /// 仅测试用：安装一个 [_JustAudioBackgroundPlugin]，底层委托给 [delegate]，
@@ -184,6 +188,10 @@ class JustAudioBackground {
 
   /// [GT Listen 本地补丁] 当前是否该显示「上一首」按钮（缺省按显示处理）。
   static bool Function()? canSkipToPrevious;
+
+  /// [GT Listen 本地补丁] 多任务卡片被划掉（`AudioService.onTaskRemoved`）时
+  /// 通知宿主抢存播放断点与聆听统计。
+  static Future<void> Function()? onTaskRemoved;
 }
 
 class _JustAudioBackgroundPlugin extends JustAudioPlatform {
@@ -238,16 +246,19 @@ class _JustAudioBackgroundPlugin extends JustAudioPlatform {
 
   _JustAudioBackgroundPlugin();
 
-  /// 供重建自愈与测试使用：同步摘掉僵死的主槽位，并复位 handler 防死锁/二次 complete。
-  void resetPrimarySlot() {
+  /// 供重建自愈与测试使用：同步摘掉旧主槽位，按旧 id 异步释放底层实例，
+  /// 绝不调用 `_audioHandler.stop()`，避免竞态误杀新建播放器或关闭前台服务。
+  void resetPrimarySlot({bool keepServiceAlive = false}) {
+    final staleId = _playerId;
     _playerId = null;
     final player = _player;
     _player = null;
     if (player != null) {
       player.detach();
-      _playerAudioHandler.forceResetForRebuild();
-      // 僵死实例的 release 可能抛异常或挂起，这里只做后台兜底。
-      unawaited(player.release().catchError((Object _) {}));
+      _playerAudioHandler.forceResetForRebuild(
+        keepServiceAlive: keepServiceAlive,
+        stalePlayerId: staleId,
+      );
     }
   }
 
@@ -519,6 +530,7 @@ class _PlayerAudioHandler extends BaseAudioHandler
   );
   AudioSourceMessage? _source;
   bool _playing = false;
+  int _playPauseEpoch = 0;
   double _speed = 1.0;
   _Seeker? _seeker;
   AudioServiceRepeatMode _repeatMode = AudioServiceRepeatMode.none;
@@ -812,9 +824,14 @@ class _PlayerAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> play() async {
+    final epoch = ++_playPauseEpoch;
     if (await JustAudioBackground.onPlayCommand?.call() == false) return;
+    // 等待焦点/授权期间如果已收到 pause/stop/重建，丢弃过期的 play 命令，
+    // 避免「按暂停后又被晚到的授权拉起续播」。
+    if (epoch != _playPauseEpoch) return;
     if (_justAudioEvent.processingState == ProcessingStateMessage.completed) {
       await skipToQueueItem(0);
+      if (epoch != _playPauseEpoch) return;
     }
     if (!_playing) {
       _updatePosition();
@@ -826,11 +843,19 @@ class _PlayerAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> pause() async {
+    _playPauseEpoch++;
     JustAudioBackground.onPauseCommand?.call();
     _updatePosition();
     customEvent.add(_PlayingEvent(_playing = false));
     _broadcastState();
     await (await _player).pause(PauseRequest());
+  }
+
+  @override
+  Future<void> onTaskRemoved() async {
+    try {
+      await JustAudioBackground.onTaskRemoved?.call();
+    } catch (_) {}
   }
 
   void _updatePosition() {
@@ -882,16 +907,44 @@ class _PlayerAudioHandler extends BaseAudioHandler
             min(ShuffleModeMessage.values.length - 1, shuffleMode.index)]));
   }
 
-  /// 僵死重建时同步清掉旧订阅并重置 completer，不等待可能卡住的 platform 通道。
-  void forceResetForRebuild() {
+  /// 僵死/后台重建时同步清掉旧订阅、复位播停状态与 completer，并仅按旧 playerId
+  /// 释放底层实例，避免竞态误杀新播放器或触发 `AudioService.stop()` 丢前台服务。
+  void forceResetForRebuild({
+    bool keepServiceAlive = false,
+    String? stalePlayerId,
+  }) {
+    _playPauseEpoch++;
     unawaited(cancelStreamSubscriptions().catchError((Object _) {}));
-    if (_playerCompleter.value != null) {
+    final stale = _playerCompleter.value;
+    if (stale != null) {
       _playerCompleter = _ValueCompleter<AudioPlayerPlatform>();
+    }
+    _playing = false;
+    _justAudioEvent = _justAudioEvent.copyWith(
+      processingState: keepServiceAlive
+          ? ProcessingStateMessage.buffering
+          : ProcessingStateMessage.idle,
+      updatePosition: Duration.zero,
+      updateTime: DateTime.now(),
+    );
+    customEvent.add(_PlayingEvent(false));
+    if (keepServiceAlive) {
+      _broadcastState();
+    }
+    final disposeId = stale?.id ?? stalePlayerId;
+    if (disposeId != null) {
+      unawaited(
+        _platform
+            .disposePlayer(DisposePlayerRequest(id: disposeId))
+            .timeout(const Duration(seconds: 3))
+            .catchError((Object _) => DisposePlayerResponse()),
+      );
     }
   }
 
   @override
   Future<void> stop() async {
+    _playPauseEpoch++;
     final AudioPlayerPlatform? player = await _lock.synchronized(() async {
       final current = _playerCompleter.value;
       if (current == null) return null;
@@ -933,8 +986,9 @@ class _PlayerAudioHandler extends BaseAudioHandler
     var newPosition = currentPosition + offset;
     // Make sure we don't jump out of bounds.
     if (newPosition < Duration.zero) newPosition = Duration.zero;
-    if (newPosition > currentMediaItem!.duration!) {
-      newPosition = currentMediaItem!.duration!;
+    final maxDuration = currentMediaItem?.duration;
+    if (maxDuration != null && newPosition > maxDuration) {
+      newPosition = maxDuration;
     }
     // Perform the jump via a seek.
     await (await _player).seek(SeekRequest(position: newPosition));
@@ -946,8 +1000,10 @@ class _PlayerAudioHandler extends BaseAudioHandler
   void _seekContinuously(bool begin, int direction) {
     _seeker?.stop();
     if (begin) {
+      final maxDuration = currentMediaItem?.duration;
+      if (maxDuration == null) return;
       _seeker = _Seeker(this, Duration(seconds: 10 * direction),
-          const Duration(seconds: 1), currentMediaItem!.duration!)
+          const Duration(seconds: 1), maxDuration)
         ..start();
     }
   }

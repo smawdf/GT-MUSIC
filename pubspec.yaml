@@ -58,6 +58,8 @@ dependencies:
   audio_service: ^0.18.19
   flutter_js: ^0.8.7
   file_picker: ^13.3.1
+  # 持久化离线下载目录（getApplicationSupportDirectory/gt_downloads）
+  path_provider: ^2.1.6
 
 dev_dependencies:
   flutter_test:

@@ -4,11 +4,13 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import 'audio_cache.dart';
+import 'core/anim_scope.dart';
 import 'download_notify.dart';
 import 'downloaded_library.dart';
 import 'models.dart';
 import 'music_platform.dart';
 import 'music_quality.dart';
+import 'network_type.dart';
 import 'source.dart';
 import 'state.dart';
 import 'remote_catalog.dart';
@@ -223,6 +225,9 @@ class DownloadManager extends ChangeNotifier {
     ..idleTimeout = const Duration(seconds: 25)
     ..maxConnectionsPerHost = 4;
 
+  /// 网络层异常或回前台切换网络时主动清池，避免复用半开 socket。
+  void resetHttpClient() => _resetHttpClient();
+
   /// 网络层异常可能已经把池里的连接搞坏：丢弃旧池，下次请求重新建。
   void _resetHttpClient([Object? error]) {
     final client = _httpClient;
@@ -250,6 +255,9 @@ class DownloadManager extends ChangeNotifier {
         canceled,
         onProgress,
       );
+    } on TimeoutException catch (e) {
+      manager._resetHttpClient(e);
+      return 0;
     } on SocketException catch (e) {
       manager._resetHttpClient(e);
       return 0;
@@ -433,16 +441,14 @@ class DownloadManager extends ChangeNotifier {
     for (final task in removed) {
       if (task.batch != null) {
         for (final item in task.batch!) {
-          final file = await AudioCache.fileFor(item.bookId, item.episode.rid);
-          await AudioCache.drop(file);
+          await AudioCache.dropEpisode(item.bookId, item.episode.rid);
         }
         continue;
       }
       final episodes =
           task.single ?? state.book(task.bookId)?.episodes ?? const <Episode>[];
       for (final ep in episodes) {
-        final file = await AudioCache.fileFor(task.storageBookId, ep.rid);
-        await AudioCache.drop(file);
+        await AudioCache.dropEpisode(task.storageBookId, ep.rid);
       }
     }
     _notify();
@@ -604,9 +610,14 @@ class DownloadManager extends ChangeNotifier {
     task.running = false;
     if (!task._settled.isCompleted) task._settled.complete();
     _notify(native: false);
-    if (task.isComplete) {
+    final hasMoreRunning =
+        _tasks.values.any((t) => t.running) || _waiting.isNotEmpty;
+    if (hasMoreRunning) {
+      // 队列里还有其他下载任务：刷新为剩余任务进度，避免完成通知误覆盖 ongoing。
+      unawaited(_syncNotification());
+    } else if (task.isComplete) {
       unawaited(DownloadNotify.done('${task.title} · ${task.statusText}'));
-    } else if (!_tasks.values.any((t) => t.running)) {
+    } else {
       unawaited(DownloadNotify.clear());
     }
   }
@@ -621,7 +632,8 @@ class DownloadManager extends ChangeNotifier {
   ) async {
     final File file;
     try {
-      file = await AudioCache.fileFor(bookId, ep.rid);
+      // 用户主动离线下载写持久化目录，避免被系统清理临时缓存带走。
+      file = await AudioCache.offlineFileFor(bookId, ep.rid);
     } catch (e) {
       return _fail(task, '缓存目录不可用：$e');
     }
@@ -634,6 +646,11 @@ class DownloadManager extends ChangeNotifier {
     if (task.canceled) return _Outcome.canceled;
     // 检查和抢写之间隔着一次 await，所以还要靠 claim 的原子性兜底。
     if (!AudioCache.claimWriting(bookId, ep.rid)) return _Outcome.busy;
+
+    final heldBgLock = !appInForeground.value;
+    if (heldBgLock) {
+      await acquireBackgroundResolveLock(timeout: const Duration(seconds: 90));
+    }
 
     try {
       var bytes = 0;
@@ -740,6 +757,9 @@ class DownloadManager extends ChangeNotifier {
       return _Outcome.ok;
     } finally {
       AudioCache.releaseWriting(bookId, ep.rid);
+      if (heldBgLock) {
+        await releaseBackgroundResolveLock();
+      }
     }
   }
 
@@ -801,12 +821,12 @@ class DownloadManager extends ChangeNotifier {
         if (resumeAt > 0) {
           request.headers.set(HttpHeaders.rangeHeader, 'bytes=$resumeAt-');
         }
-        response = await request.close();
+        response = await request.close().timeout(const Duration(seconds: 15));
         if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable &&
             resumeAt > 0 &&
             !resumed) {
           // 文件比服务端内容还长（换链后资源变短）：丢弃 stale .part，重试一次。
-          await response.drain<void>();
+          await response.drain<void>().timeout(const Duration(seconds: 5));
           resumed = true;
           existingBytes = 0;
           try {
@@ -828,13 +848,20 @@ class DownloadManager extends ChangeNotifier {
         onProgress?.call(partial ? resumeAt : 0, total);
         sink = part.openWrite(mode: partial ? FileMode.append : FileMode.write);
         bytes = partial ? resumeAt : 0;
-        await for (final chunk in response) {
+        // 每个分片带 25s 读超时：后台切网/Doze 造成半开 TCP 时立刻中止并换池重试，
+        // 绝不永久锁死下载队列与 AudioCache.claimWriting。
+        await for (final chunk in response.timeout(const Duration(seconds: 25))) {
           if (canceled()) break;
           sink.add(chunk);
           bytes += chunk.length;
           onProgress?.call(bytes, total);
         }
         return canceled() ? 0 : bytes;
+      } on TimeoutException {
+        try {
+          request?.abort();
+        } catch (_) {}
+        rethrow;
       } on SocketException {
         rethrow;
       } on TlsException {
@@ -853,7 +880,7 @@ class DownloadManager extends ChangeNotifier {
         // 非 206 的响应必须排空，连接才能回到共享池复用。
         if (sink == null && response != null) {
           try {
-            await response.drain<void>();
+            await response.drain<void>().timeout(const Duration(seconds: 3));
           } catch (_) {}
         }
       }

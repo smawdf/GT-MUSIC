@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <!-- Android 14+ 数据同步类前台服务（离线下载）必须单独声明 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <!-- Android 13+ 发通知要用户授权；播放器的媒体通知没有它就不显示 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- 本地音乐扫描：Android 13+ 用 READ_MEDIA_AUDIO，旧版本用 READ_EXTERNAL_STORAGE -->
@@ -112,6 +114,12 @@
                 <action android:name="android.media.browse.MediaBrowserService"/>
             </intent-filter>
         </service>
+
+        <!-- 离线下载前台服务：dataSync 类型，仅应用内部启动 -->
+        <service
+            android:name=".DownloadForegroundService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false"/>
 
         <!-- 耳机线控 / 蓝牙按键 -->
         <receiver

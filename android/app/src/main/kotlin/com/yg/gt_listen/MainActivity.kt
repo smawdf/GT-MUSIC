@@ -36,69 +36,137 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import com.ryanheise.audioservice.AudioServiceActivity
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.FlutterEngine
 import android.net.Uri as AndroidUri
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /// 一条待分享文件的原生快照（Dart 侧 name/bytes/mime 的强类型副本）。
 private data class ShareItem(val name: String, val bytes: ByteArray, val mime: String?)
 
-// 媒体会话要求宿主 Activity 继承 AudioServiceActivity（而非 FlutterActivity）：
-// 它把同一个 FlutterEngine 共享给 AudioService，通知点击、媒体键、耳机线控
-// 才能回到正在跑的播放器，而不是另起一个空引擎。
-class MainActivity : AudioServiceActivity() {
-    private var mirror: LanzouDownload? = null
-    private val liquidSfx = LiquidSoundEngine()
+/// 进程级后台原生资源宿主。
+///
+/// 后台播放期间共享 FlutterEngine 归 AudioService 持有，MainActivity 随时可能因
+/// 用户按返回键或内存回收而被销毁。此前线程池、AudioFx（Equalizer/LoudnessEnhancer）、
+/// 解析保活锁及各 MethodChannel 回调都强绑在 MainActivity 上，Activity 一销毁就会
+/// 误杀后台音效、释放解析锁、关掉线程池并泄漏 Activity。
+/// 提升到进程级单例并只持有 applicationContext 与弱引用 Activity 后，Activity 销毁
+/// 不再中断任何后台能力，也不再发生 Activity 泄漏。
+private object NativeBackgroundHost {
+    val backgroundExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    val mainHandler: Handler = Handler(Looper.getMainLooper())
 
-    // 120Hz 高刷屏：已选定的物理刷新率与 Flutter SurfaceView 回调注册状态。
-    private var highRefreshRateHz: Float = 0f
-    private var surfaceCallbackAttached: Boolean = false
+    @Volatile
+    private var activeActivityRef: WeakReference<MainActivity>? = null
 
-    // 主线程减负（Issue #9 Android 部分）：桌面小组件刷新要读封面文件并做位图
-    // 圆角绘制，本地音乐扫描要翻 MediaStore —— 两件事都不产出 UI 对象，放在
-    // 主线程上只会在切歌/开扫时卡住播放动画。单线程串行，天然避免两次刷新
-    // 互相覆盖；结果经 runOnUiThread 回到主线程再 result.success。onDestroy
-    // 里 shutdown，Activity 走了就不再有新任务。
-    private val backgroundExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    fun attach(activity: MainActivity) {
+        activeActivityRef = WeakReference(activity)
+    }
 
-    // 外部“用 GT Music 打开 / 分享到 GT Music”的入站文件桥：Dart 侧
-    // listen 之前先按 ACTION 读一次 pending，再注册 consumePending；引擎还没
-    // 起来时收到的 intent 先攒在这里，不丢。
-    private var incomingImportChannel: MethodChannel? = null
-    private var incomingImportReady: Boolean = false
-    private val pendingImportFiles = mutableListOf<Map<String, Any>>()
+    fun detach(activity: MainActivity) {
+        if (activeActivityRef?.get() === activity) {
+            activeActivityRef = null
+        }
+    }
 
-    // 原生音效实例按 audio session id 复用。越界/设备异常一律吞掉，绝不让
-    // 音效设置把播放页带崩。Equalizer 与 LoudnessEnhancer 在 onDestroy 释放。
+    fun activeActivity(): MainActivity? =
+        activeActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+
+    // ── 进程级原生音效（跨 Activity 销毁存活） ──────────────────────────────────
     private var audioFxSessionId = 0
     private var equalizer: Equalizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
 
-    // 后台解析直链期间的保活锁：与 AudioService 自己在播放时持有的
-    // WakeLock/WifiLock 完全分开。它只覆盖「切歌 → 还没 setAudioSource」
-    // 这段解析窗口，且带超时上限，绝不可能跟着一次失败的解析永久泄漏。
+    @Synchronized
+    private fun ensureFxSession(sessionId: Int): Boolean {
+        if (sessionId <= 0) return false
+        return try {
+            if (audioFxSessionId != sessionId) {
+                releaseAudioFx()
+                audioFxSessionId = sessionId
+            }
+            true
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    @Synchronized
+    fun applyEq(
+        sessionId: Int,
+        bands: List<Number>,
+        preset: String,
+        enabled: Boolean? = null,
+    ): Boolean = try {
+        if (!ensureFxSession(sessionId)) false else {
+            val off = preset == "off" || enabled == false
+            val existing = equalizer
+            if (off) {
+                existing?.enabled = false
+                true
+            } else {
+                val eq = existing ?: Equalizer(0, sessionId).also { equalizer = it }
+                val range = eq.bandLevelRange
+                val min = range?.get(0)?.toInt() ?: -1200
+                val max = range?.get(1)?.toInt() ?: 1200
+                val count = eq.numberOfBands.toInt().coerceAtLeast(1)
+                for (band in 0 until count) {
+                    val db = bands.getOrNull(band)?.toDouble() ?: 0.0
+                    val milli = (db * 100).toInt().coerceIn(min, max).toShort()
+                    eq.setBandLevel(band.toShort(), milli)
+                }
+                eq.enabled = true
+                true
+            }
+        }
+    } catch (t: Throwable) {
+        false
+    }
+
+    @Synchronized
+    fun applySoundCheck(sessionId: Int, enabled: Boolean): Boolean = try {
+        if (!ensureFxSession(sessionId)) false else {
+            if (!enabled) {
+                loudnessEnhancer?.enabled = false
+                true
+            } else {
+                val le = loudnessEnhancer
+                    ?: LoudnessEnhancer(sessionId).also { loudnessEnhancer = it }
+                le.setTargetGain(0)
+                le.enabled = true
+                true
+            }
+        }
+    } catch (t: Throwable) {
+        false
+    }
+
+    @Synchronized
+    fun releaseAudioFx() {
+        try { equalizer?.release() } catch (t: Throwable) {}
+        try { loudnessEnhancer?.release() } catch (t: Throwable) {}
+        equalizer = null
+        loudnessEnhancer = null
+        audioFxSessionId = 0
+    }
+
+    // ── 后台解析保活锁（带硬超时，跨 Activity 销毁存活） ─────────────────────────
     private var resolveWakeLock: PowerManager.WakeLock? = null
     private var resolveWifiLock: WifiManager.WifiLock? = null
-
-    // WifiLock 没有超时 acquire：主线程投递一个兜底释放，确保任何一次
-    // 解析异常 / Dart 侧忘记调 releaseResolveLock 都不会让锁永久持有。
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val wifiLockReleaseRunnable = Runnable { releaseResolveLock() }
 
-    /// 后台解析窗口加 CPU + Wi-Fi 锁。timeoutMs 夹到 [5s, 120s]，默认 90s；
-    /// WakeLock 用超时 acquire 兜底，任何一步失败都静默跳过（锁只是保活，
-    /// 拿不到就让解析照常跑，绝不把加载链路带崩）。
     @Synchronized
-    private fun acquireResolveLock(timeoutMs: Long = 90_000L) {
+    fun acquireResolveLock(appContext: Context, timeoutMs: Long = 90_000L) {
         val clamped = timeoutMs.coerceIn(5_000L, 120_000L)
         try {
             if (resolveWakeLock == null) {
-                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 val lock = pm?.newWakeLock(
                     PowerManager.PARTIAL_WAKE_LOCK,
                     "gt_listen:resolve",
@@ -112,7 +180,7 @@ class MainActivity : AudioServiceActivity() {
         }
         try {
             if (resolveWifiLock == null) {
-                val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
                 val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     WifiManager.WIFI_MODE_FULL_LOW_LATENCY
                 } else {
@@ -133,9 +201,8 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
-    /// 释放后台解析锁。非引用计数，重复调用安全；任何一步失败都吞掉。
     @Synchronized
-    private fun releaseResolveLock() {
+    fun releaseResolveLock() {
         mainHandler.removeCallbacks(wifiLockReleaseRunnable)
         try {
             resolveWakeLock?.let { if (it.isHeld) it.release() }
@@ -147,10 +214,168 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
+    // ── 纯 applicationContext 的网络/后台状态/媒体音量读写 ───────────────────────
+    fun currentNetworkTransport(appContext: Context): String = try {
+        val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val network = connectivity?.activeNetwork
+        val capabilities = if (network != null) {
+            connectivity?.getNetworkCapabilities(network)
+        } else {
+            null
+        }
+        when {
+            capabilities == null -> "other"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            else -> "other"
+        }
+    } catch (e: Exception) {
+        "other"
+    }
+
+    fun backgroundStatus(appContext: Context): Map<String, Any> {
+        val connectivity = try {
+            appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        } catch (e: Exception) {
+            null
+        }
+        val network = try { connectivity?.activeNetwork } catch (e: Exception) { null }
+        val caps = if (network != null) {
+            try { connectivity?.getNetworkCapabilities(network) } catch (e: Exception) { null }
+        } else {
+            null
+        }
+        val pm = try {
+            appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        } catch (e: Exception) {
+            null
+        }
+        val ignored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && pm != null) {
+            try { pm.isIgnoringBatteryOptimizations(appContext.packageName) } catch (e: Exception) { false }
+        } else {
+            true
+        }
+        val powerSave = if (pm != null) {
+            try { pm.isPowerSaveMode } catch (e: Exception) { false }
+        } else {
+            false
+        }
+        val restrictBackground = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && connectivity != null) {
+            when (connectivity.restrictBackgroundStatus) {
+                ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED -> "enabled"
+                ConnectivityManager.RESTRICT_BACKGROUND_STATUS_WHITELISTED -> "whitelisted"
+                else -> "disabled"
+            }
+        } else {
+            "disabled"
+        }
+        return mapOf(
+            "transport" to currentNetworkTransport(appContext),
+            "hasInternet" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true),
+            "validated" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true),
+            "batteryOptimizationIgnored" to ignored,
+            "powerSaveMode" to powerSave,
+            "restrictBackgroundStatus" to restrictBackground,
+        )
+    }
+
+    fun requestIgnoreBatteryOptimizations(appContext: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val launcher: Context = activeActivity() ?: appContext
+        try {
+            launcher.startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    AndroidUri.parse("package:${appContext.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            return true
+        } catch (e: Exception) {
+            try {
+                launcher.startActivity(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                return true
+            } catch (e2: Exception) {
+                return false
+            }
+        }
+    }
+
+    fun currentMediaVolume(appContext: Context): Double {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 1.0
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return 1.0
+        val current = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        return (current.toDouble() / max.toDouble()).coerceIn(0.0, 1.0)
+    }
+
+    fun applyMediaVolume(appContext: Context, volume: Double): Boolean {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return false
+        val index = Math.round(volume * max).toInt().coerceIn(0, max)
+        return try {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    fun createVolumeStreamHandler(appContext: Context): EventChannel.StreamHandler =
+        object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                activeActivity()?.attachVolumeSink(events)
+                events?.success(currentMediaVolume(appContext))
+            }
+
+            override fun onCancel(arguments: Any?) {
+                activeActivity()?.detachVolumeSink()
+            }
+        }
+
+    fun createAudioOutputStreamHandler(): EventChannel.StreamHandler =
+        object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                activeActivity()?.attachAudioOutputSink(events)
+            }
+
+            override fun onCancel(arguments: Any?) {
+                activeActivity()?.detachAudioOutputSink()
+            }
+        }
+}
+
+// 媒体会话要求宿主 Activity 继承 AudioServiceActivity（而非 FlutterActivity）：
+// 它把同一个 FlutterEngine 共享给 AudioService，通知点击、媒体键、耳机线控
+// 才能回到正在跑的播放器，而不是另起一个空引擎。
+class MainActivity : AudioServiceActivity() {
+    private var mirror: LanzouDownload? = null
+    private val liquidSfx = LiquidSoundEngine()
+
+    // 120Hz 高刷屏：已选定的物理刷新率与 Flutter SurfaceView 回调注册状态。
+    private var highRefreshRateHz: Float = 0f
+    private var surfaceCallbackAttached: Boolean = false
+
+    // 共享进程级单线程串行执行器与主线程 Handler（不随 Activity 销毁而关闭）。
+    private val backgroundExecutor: ExecutorService
+        get() = NativeBackgroundHost.backgroundExecutor
+    private val mainHandler: Handler
+        get() = NativeBackgroundHost.mainHandler
+
+    // 外部“用 GT Music 打开 / 分享到 GT Music”的入站文件桥：Dart 侧
+    // listen 之前先按 ACTION 读一次 pending，再注册 consumePending；引擎还没
+    // 起来时收到的 intent 先攒在这里，不丢。
+    private var incomingImportChannel: MethodChannel? = null
+    private var incomingImportReady: Boolean = false
+    private val pendingImportFiles = mutableListOf<Map<String, Any>>()
+
     // 系统媒体音量：播放页那条音量条读写 STREAM_MUSIC，实体音量键的变化再推回
     // Flutter，两边双向同步。
     private val audioManager: AudioManager by lazy {
-        getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
 
     // EventChannel 的出口：有监听者时才有值可推。onCancel / onDestroy 把它置空
@@ -192,6 +417,7 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        NativeBackgroundHost.attach(this)
         // 必须早于 AudioService 第一次建通知通道：Android 的 NotificationChannel
         // 只在首次创建时确定 importance，之后应用再传不同等级一律无效。
         MiuiIsland.ensureMediaChannel(applicationContext)
@@ -357,101 +583,6 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
-    /// 当前活跃网络的传输类型：wifi / cellular / other。
-    /// 用 NetworkCapabilities（API 21+）而不是旧的 NetworkInfo —— 后者从
-    /// Android 10 起被废弃，在多网络并存的机型上还会给出过时的结果。
-    private fun currentNetworkTransport(): String = try {
-        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val network = connectivity?.activeNetwork
-        val capabilities = if (network != null) {
-            connectivity?.getNetworkCapabilities(network)
-        } else {
-            null
-        }
-        when {
-            capabilities == null -> "other"
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-            else -> "other"
-        }
-    } catch (e: Exception) {
-        "other"
-    }
-
-    /// 后台播放诊断：网络可达性 + 电池优化/省电/后台流量状态。
-    /// 全部只读系统服务，任何一项拿不到都按「未知但安全」的默认值返回，
-    /// 不抛异常 —— 诊断失败绝不能影响解析/播放。
-    private fun backgroundStatus(): Map<String, Any> {
-        val connectivity = try {
-            getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        } catch (e: Exception) {
-            null
-        }
-        val network = try { connectivity?.activeNetwork } catch (e: Exception) { null }
-        val caps = if (network != null) {
-            try { connectivity?.getNetworkCapabilities(network) } catch (e: Exception) { null }
-        } else {
-            null
-        }
-        val pm = try {
-            getSystemService(Context.POWER_SERVICE) as? PowerManager
-        } catch (e: Exception) {
-            null
-        }
-        val ignored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && pm != null) {
-            try { pm.isIgnoringBatteryOptimizations(packageName) } catch (e: Exception) { false }
-        } else {
-            true
-        }
-        val powerSave = if (pm != null) {
-            try { pm.isPowerSaveMode } catch (e: Exception) { false }
-        } else {
-            false
-        }
-        val restrictBackground = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && connectivity != null) {
-            when (connectivity.restrictBackgroundStatus) {
-                ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED -> "enabled"
-                ConnectivityManager.RESTRICT_BACKGROUND_STATUS_WHITELISTED -> "whitelisted"
-                else -> "disabled"
-            }
-        } else {
-            "disabled"
-        }
-        return mapOf(
-            "transport" to currentNetworkTransport(),
-            "hasInternet" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true),
-            "validated" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true),
-            "batteryOptimizationIgnored" to ignored,
-            "powerSaveMode" to powerSave,
-            "restrictBackgroundStatus" to restrictBackground,
-        )
-    }
-
-    /// 拉起系统「忽略电池优化」授权页；先定位到本应用，失败再退回总列表。
-    private fun requestIgnoreBatteryOptimizations(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
-        try {
-            startActivity(
-                Intent(
-                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    AndroidUri.parse("package:$packageName"),
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-            return true
-        } catch (e: Exception) {
-            // 部分 ROM 砍掉了这个入口：退回总设置列表，用户还能自己找。
-            try {
-                startActivity(
-                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-                return true
-            } catch (e2: Exception) {
-                return false
-            }
-        }
-    }
-
     private fun queryMediaStore(): List<Map<String, Any>> {
         val rows = mutableListOf<Map<String, Any>>()
         if (!hasAudioReadPermission()) return rows
@@ -504,33 +635,38 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        // 入站导入：Dart 侧先 consumePending 拿到冷启动期间攒下的文件，
-        // 之后原生侧才向 onFiles 推。重复调用只 drain 一次，绝不重复导入。
+        NativeBackgroundHost.attach(this)
+        val appContext = applicationContext
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        val bgExecutor = NativeBackgroundHost.backgroundExecutor
+        val uiHandler = NativeBackgroundHost.mainHandler
+
+        // 入站导入：经弱引用查当前 Activity，避免 MethodChannel 强持已销毁 Activity。
         incomingImportChannel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
+            messenger,
             INCOMING_IMPORT_CHANNEL,
         ).also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "consumePending" -> {
-                        incomingImportReady = true
-                        val copy = pendingImportFiles.toList()
-                        pendingImportFiles.clear()
-                        result.success(copy)
+                        val act = NativeBackgroundHost.activeActivity()
+                        if (act == null) {
+                            result.success(emptyList<Map<String, Any>>())
+                        } else {
+                            act.incomingImportReady = true
+                            val copy = act.pendingImportFiles.toList()
+                            act.pendingImportFiles.clear()
+                            result.success(copy)
+                        }
                     }
                     else -> result.notImplemented()
                 }
             }
         }
-        val widgetChannel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            HOME_WIDGET_CHANNEL,
-        )
+        val widgetChannel = MethodChannel(messenger, HOME_WIDGET_CHANNEL)
         widgetChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "update" -> {
-                    // 参数在主线程读出来（MethodCall 不跨线程），随后整段落盘/
-                    // 绘图交给后台线程，完成后再把结果送回主线程。
                     val title = call.argument<String>("title") ?: ""
                     val artist = call.argument<String>("artist") ?: ""
                     val playing = call.argument<Boolean>("playing") ?: false
@@ -538,31 +674,29 @@ class MainActivity : AudioServiceActivity() {
                     val coverPath = call.argument<String>("coverPath") ?: ""
                     val hasTrack = call.argument<Boolean>("hasTrack") ?: false
                     try {
-                        // 与 onUpdate 共用 MusicAppWidgetProvider 内部那条串行线程，
-                        // 消除两个 executor 并发刷新同一批 widget 的竞态。
                         MusicAppWidgetProvider.enqueueUpdate(
-                            applicationContext,
+                            appContext,
                             title,
                             artist,
                             playing,
                             accentColor,
                             coverPath,
                             hasTrack,
-                            onSuccess = { runOnUiThread { result.success(true) } },
+                            onSuccess = { uiHandler.post { result.success(true) } },
                             onError = { e ->
-                                runOnUiThread {
+                                uiHandler.post {
                                     result.error("widget_update_failed", e.message, null)
                                 }
                             },
                         )
                     } catch (e: Exception) {
-                        // 线程池已 shutdown（Activity 正在销毁）：如实回报失败。
                         result.error("widget_update_failed", e.message, null)
                     }
                 }
                 else -> result.notImplemented()
             }
         }
+        // 不随 Activity 销毁清空：共享 FlutterEngine 在后台存活期间桌面小组件直连继续有效。
         MusicAppWidgetProvider.actionListener = { action ->
             try {
                 widgetChannel.invokeMethod("action", action)
@@ -570,33 +704,40 @@ class MainActivity : AudioServiceActivity() {
                 // 引擎已经不在了：小组件那边会自动回落媒体键。
             }
         }
-        // 网络类型探测：移动网络省流音质用。只读当前活跃网络的 transport，
-        // 全部 try/catch —— 探测失败不该把播放链路带崩（Dart 侧也会回退 Wi-Fi）。
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NETWORK_CHANNEL)
+        // 网络类型探测 / 后台诊断 / 后台解析保活锁：全走 appContext + 进程级宿主持久有效。
+        MethodChannel(messenger, NETWORK_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "transport" -> result.success(currentNetworkTransport())
-                    "backgroundStatus" -> result.success(backgroundStatus())
+                    "transport" -> result.success(NativeBackgroundHost.currentNetworkTransport(appContext))
+                    "backgroundStatus" -> result.success(NativeBackgroundHost.backgroundStatus(appContext))
                     "requestIgnoreBatteryOptimizations" ->
-                        result.success(requestIgnoreBatteryOptimizations())
+                        result.success(NativeBackgroundHost.requestIgnoreBatteryOptimizations(appContext))
                     "acquireResolveLock" -> {
                         val timeoutMs = (call.argument<Number>("timeoutMs") ?: 90_000L).toLong()
-                        acquireResolveLock(timeoutMs)
+                        NativeBackgroundHost.acquireResolveLock(appContext, timeoutMs)
                         result.success(true)
                     }
                     "releaseResolveLock" -> {
-                        releaseResolveLock()
+                        NativeBackgroundHost.releaseResolveLock()
                         result.success(true)
                     }
                     else -> result.notImplemented()
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LOCAL_MUSIC_CHANNEL)
+        MethodChannel(messenger, LOCAL_MUSIC_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "scan" -> {
-                        if (!hasAudioReadPermission()) {
-                            requestAudioReadPermissionIfNeeded()
+                        val act = NativeBackgroundHost.activeActivity()
+                        if (act == null) {
+                            result.success(
+                                mapOf(
+                                    "permissionDenied" to false,
+                                    "tracks" to emptyList<Map<String, Any>>(),
+                                )
+                            )
+                        } else if (!act.hasAudioReadPermission()) {
+                            act.requestAudioReadPermissionIfNeeded()
                             result.success(
                                 mapOf(
                                     "permissionDenied" to true,
@@ -604,13 +745,13 @@ class MainActivity : AudioServiceActivity() {
                                 )
                             )
                         } else {
-                            // MediaStore 查询可能跨上万行：别堵主线程，查完再回。
                             try {
-                                backgroundExecutor.execute {
+                                bgExecutor.execute {
                                     val payload = try {
                                         mapOf(
                                             "permissionDenied" to false,
-                                            "tracks" to queryMediaStore(),
+                                            "tracks" to (NativeBackgroundHost.activeActivity()?.queryMediaStore()
+                                                ?: emptyList()),
                                         )
                                     } catch (e: Exception) {
                                         mapOf(
@@ -619,7 +760,7 @@ class MainActivity : AudioServiceActivity() {
                                             "error" to (e.message ?: "扫描失败"),
                                         )
                                     }
-                                    runOnUiThread { result.success(payload) }
+                                    uiHandler.post { result.success(payload) }
                                 }
                             } catch (e: Exception) {
                                 result.success(
@@ -635,279 +776,288 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ISLAND_CHANNEL)
+        MethodChannel(messenger, ISLAND_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "diagnose" -> {
-                        // diagnose 内部会跨进程 contentResolver.call + getRunningServices(200)，
-                        // 放主线程会直接卡住切歌动画；结果回主线程再交给 MethodChannel。
                         val playing = call.argument<Boolean>("playing") ?: false
                         try {
-                            backgroundExecutor.execute {
+                            bgExecutor.execute {
                                 try {
-                                    val diagnosis = MiuiIsland.diagnose(applicationContext, playing)
-                                    runOnUiThread { result.success(diagnosis) }
+                                    val diagnosis = MiuiIsland.diagnose(appContext, playing)
+                                    uiHandler.post { result.success(diagnosis) }
                                 } catch (e: Throwable) {
-                                    runOnUiThread {
+                                    uiHandler.post {
                                         result.error("DIAGNOSE_FAILED", e.message, null)
                                     }
                                 }
                             }
                         } catch (e: Exception) {
-                            // onDestroy 里线程池已 shutdown：如实回报失败，别让通道抛异常。
                             result.error("DIAGNOSE_FAILED", e.message, null)
                         }
                     }
                     "openNotificationSettings" -> {
-                        MiuiIsland.openNotificationSettings(applicationContext)
+                        MiuiIsland.openNotificationSettings(appContext)
                         result.success(true)
                     }
                     else -> result.notImplemented()
                 }
             }
-        // 下载进度通知：整本 / 单集下载都要在应用外看得到。
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DOWNLOAD_CHANNEL)
+        // 下载进度通知：纯 appContext，后台持久有效。
+        MethodChannel(messenger, DOWNLOAD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "progress" -> {
-                        MiuiIsland.showDownload(
-                            applicationContext,
-                            call.argument<String>("text") ?: "",
-                            (call.argument<Number>("percent") ?: 0).toInt(),
-                            call.argument<Boolean>("indeterminate") ?: false,
-                        )
+                        val text = call.argument<String>("text") ?: ""
+                        val percent = (call.argument<Number>("percent") ?: 0).toInt()
+                        val indeterminate = call.argument<Boolean>("indeterminate") ?: false
+                        try {
+                            val intent = DownloadForegroundService.progressIntent(
+                                appContext, text, percent, indeterminate,
+                            )
+                            ContextCompat.startForegroundService(appContext, intent)
+                        } catch (_: IllegalStateException) {
+                            // 含 Android 12+ 的 ForegroundServiceStartNotAllowedException（其子类）；
+                            // 后台启动被系统拒绝时降级普通通知，绝不崩溃，也避免 API < 31 类校验风险。
+                            MiuiIsland.showDownload(appContext, text, percent, indeterminate)
+                        } catch (_: Exception) {
+                            MiuiIsland.showDownload(appContext, text, percent, indeterminate)
+                        }
                         result.success(true)
                     }
                     "done" -> {
-                        MiuiIsland.showDownloadDone(
-                            applicationContext,
-                            call.argument<String>("text") ?: "",
-                        )
+                        val text = call.argument<String>("text") ?: ""
+                        var dispatched = false
+                        if (DownloadForegroundService.isForegroundRunning) {
+                            try {
+                                dispatched = appContext.startService(
+                                    DownloadForegroundService.doneIntent(appContext, text),
+                                ) != null
+                            } catch (_: Exception) {
+                                dispatched = false
+                            }
+                        }
+                        if (!dispatched) {
+                            MiuiIsland.showDownloadDone(appContext, text)
+                        }
                         result.success(true)
                     }
                     "clear" -> {
-                        MiuiIsland.clearDownload(applicationContext)
+                        var dispatched = false
+                        if (DownloadForegroundService.isForegroundRunning) {
+                            try {
+                                dispatched = appContext.startService(
+                                    DownloadForegroundService.clearIntent(appContext),
+                                ) != null
+                            } catch (_: Exception) {
+                                dispatched = false
+                            }
+                        }
+                        if (!dispatched) {
+                            MiuiIsland.clearDownload(appContext)
+                        }
                         result.success(true)
                     }
                     else -> result.notImplemented()
                 }
             }
-        // 登录态加密：密钥在 AndroidKeyStore 里，Dart 侧只经手明文/密文。
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SECRET_CHANNEL)
+        // 登录态加密：不依赖 Activity，后台刷新登录态期间持续可用。
+        MethodChannel(messenger, SECRET_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "encrypt" -> {
                         val plain = call.argument<String>("plain") ?: ""
                         try {
-                            backgroundExecutor.execute {
+                            bgExecutor.execute {
                                 try {
                                     val blob = SecretBox.encrypt(plain)
-                                    runOnUiThread { result.success(blob) }
+                                    uiHandler.post { result.success(blob) }
                                 } catch (e: Exception) {
-                                    runOnUiThread {
+                                    uiHandler.post {
                                         result.error("encrypt_failed", e.message, null)
                                     }
                                 }
                             }
                         } catch (e: Exception) {
-                            // onDestroy 里线程池已 shutdown：如实回报失败，别让通道抛异常。
                             result.error("encrypt_failed", e.message, null)
                         }
                     }
                     "decrypt" -> {
                         val blob = call.argument<String>("blob") ?: ""
                         try {
-                            backgroundExecutor.execute {
+                            bgExecutor.execute {
                                 try {
                                     val plain = SecretBox.decrypt(blob)
-                                    runOnUiThread { result.success(plain) }
+                                    uiHandler.post { result.success(plain) }
                                 } catch (e: Exception) {
-                                    runOnUiThread {
+                                    uiHandler.post {
                                         result.error("decrypt_failed", e.message, null)
                                     }
                                 }
                             }
                         } catch (e: Exception) {
-                            // 线程池已 shutdown：直接回报，不走 UI 回调。
                             result.error("decrypt_failed", e.message, null)
                         }
                     }
                     else -> result.notImplemented()
                 }
             }
-        // 液体主题切换同步提示音：独立 AudioTrack 通道，不触碰媒体焦点和通知栏。
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LIQUID_SFX_CHANNEL)
+        // 液体主题切换同步提示音：纯前台 UI 音效，通过弱引用找当前 Activity。
+        MethodChannel(messenger, LIQUID_SFX_CHANNEL)
             .setMethodCallHandler { call, result ->
+                val sfx = NativeBackgroundHost.activeActivity()?.liquidSfx
+                if (sfx == null) {
+                    result.success(false)
+                    return@setMethodCallHandler
+                }
                 when (call.method) {
-                    "unlock" -> result.success(liquidSfx.unlock())
+                    "unlock" -> result.success(sfx.unlock())
                     "playOneShot" -> {
                         val pcm = call.argument<ByteArray>("pcm") ?: ByteArray(0)
                         val sr = (call.argument<Number>("sampleRate") ?: 22050).toInt()
                         val vol = (call.argument<Number>("volume") ?: 0.65).toFloat()
-                        liquidSfx.playOneShot(pcm, sr, vol)
+                        sfx.playOneShot(pcm, sr, vol)
                         result.success(true)
                     }
                     "startFlow" -> {
                         val pcm = call.argument<ByteArray>("pcm") ?: ByteArray(0)
                         val sr = (call.argument<Number>("sampleRate") ?: 22050).toInt()
                         val vol = (call.argument<Number>("volume") ?: 0.65).toFloat()
-                        liquidSfx.startFlow(pcm, sr, vol)
+                        sfx.startFlow(pcm, sr, vol)
                         result.success(true)
                     }
                     "updateFlow" -> {
                         val vol = (call.argument<Number>("volume") ?: 0.65).toFloat()
-                        liquidSfx.updateFlow(vol)
+                        sfx.updateFlow(vol)
                         result.success(true)
                     }
                     "stopFlow" -> {
                         val fadeOut = call.argument<Boolean>("fadeOut") ?: true
-                        liquidSfx.stopFlow(fadeOut)
+                        sfx.stopFlow(fadeOut)
                         result.success(true)
                     }
                     "stopAll" -> {
-                        liquidSfx.stopAll()
+                        sfx.stopAll()
                         result.success(true)
                     }
                     "dispose" -> {
-                        liquidSfx.stopAll()
+                        sfx.stopAll()
                         result.success(true)
                     }
                     else -> result.notImplemented()
                 }
             }
-        // 系统媒体音量：读 / 写 / 监听 STREAM_MUSIC。播放页那条无拇指音量条
-        // 走这里，而不是去衰减播放器自己的音量 —— Android 上用户按的是实体
-        // 音量键，两条路必须是同一个值。
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VOLUME_CHANNEL)
+        // 系统媒体音量：纯 appContext，后台持久有效。
+        MethodChannel(messenger, VOLUME_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "getVolume" -> result.success(currentMediaVolume())
+                    "getVolume" -> result.success(NativeBackgroundHost.currentMediaVolume(appContext))
                     "setVolume" -> {
                         val v = (call.argument<Number>("volume") ?: 1.0)
                             .toDouble()
                             .coerceIn(0.0, 1.0)
-                        result.success(applyMediaVolume(v))
+                        result.success(NativeBackgroundHost.applyMediaVolume(appContext, v))
                     }
                     else -> result.notImplemented()
                 }
             }
-        // 原生 EQ / Sound Check：只在调用方给出有效 audio session id（> 0）时
-        // 创建 AudioEffect，所有 audiofx 调用都包在 try/catch(Throwable) 里。
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_FX_CHANNEL)
+        // 原生 EQ / Sound Check：归进程级 NativeBackgroundHost 持有，Activity 销毁不中断音效。
+        MethodChannel(messenger, AUDIO_FX_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "applyEq" -> {
                         val sid = (call.argument<Number>("sessionId") ?: 0).toInt()
                         val bands = call.argument<List<Number>>("bands") ?: emptyList()
-                        // 预设 id 里 "off" 表示用户关掉了 EQ。以前这里只读 bands，
-                        // 于是选「关闭」时仍然把 5 段全设成 0 dB 并 eq.enabled = true，
-                        // 效果器一直挂在音频链路上（部分 ROM 会因此变闷/变小声）。
                         val preset = call.argument<String>("preset") ?: "off"
                         val enabled = call.argument<Boolean>("enabled")
-                        result.success(applyEq(sid, bands, preset, enabled))
+                        result.success(NativeBackgroundHost.applyEq(sid, bands, preset, enabled))
                     }
                     "applySoundCheck" -> {
                         val sid = (call.argument<Number>("sessionId") ?: 0).toInt()
                         val enabled = call.argument<Boolean>("enabled") ?: false
-                        result.success(applySoundCheck(sid, enabled))
+                        result.success(NativeBackgroundHost.applySoundCheck(sid, enabled))
                     }
                     else -> result.notImplemented()
                 }
             }
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, VOLUME_EVENTS_CHANNEL)
-            .setStreamHandler(object : EventChannel.StreamHandler {
-                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                    volumeSink = events
-                    registerVolumeReceiver()
-                    // 先推一次当前值：Flutter 侧挂上就能对齐，不用再多打一次
-                    // getVolume（也避开了两帧之间档位已经变了的窗口）。
-                    events?.success(currentMediaVolume())
-                }
-
-                override fun onCancel(arguments: Any?) {
-                    // 页面关掉 / 桥 dispose：立刻注销 receiver，别留到 Activity 销毁。
-                    volumeSink = null
-                    unregisterVolumeReceiver()
-                }
-            })
-        // 音频输出设备（Android 版 AirPlay）：列举已连接设备、唤起系统输出面板、
-        // 尝试切换设备；热插拔经 AudioDeviceCallback 实时推给 Dart。
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_OUTPUT_CHANNEL)
+        EventChannel(messenger, VOLUME_EVENTS_CHANNEL)
+            .setStreamHandler(NativeBackgroundHost.createVolumeStreamHandler(appContext))
+        MethodChannel(messenger, AUDIO_OUTPUT_CHANNEL)
             .setMethodCallHandler { call, result ->
+                val act = NativeBackgroundHost.activeActivity()
                 when (call.method) {
-                    "listDevices" -> result.success(listAudioOutputDevices())
-                    "openSystemPicker" -> result.success(openSystemOutputPicker())
+                    "listDevices" -> result.success(
+                        act?.listAudioOutputDevices() ?: listOf(
+                            mapOf(
+                                "id" to "speaker",
+                                "name" to "手机扬声器",
+                                "type" to "speaker",
+                                "active" to true,
+                            ),
+                        ),
+                    )
+                    "openSystemPicker" -> result.success(act?.openSystemOutputPicker() ?: false)
                     "selectDevice" -> {
                         val deviceId = call.argument<String>("deviceId") ?: ""
-                        result.success(selectAudioOutputDevice(deviceId))
+                        result.success(act?.selectAudioOutputDevice(deviceId) ?: false)
                     }
                     else -> result.notImplemented()
                 }
             }
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_OUTPUT_EVENTS_CHANNEL)
-            .setStreamHandler(object : EventChannel.StreamHandler {
-                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                    audioOutputSink = events
-                    registerAudioDeviceCallback()
-                    events?.success(listAudioOutputDevices())
-                }
-
-                override fun onCancel(arguments: Any?) {
-                    audioOutputSink = null
-                    unregisterAudioDeviceCallback()
-                }
-            })
-        // 应用内更新：下载目录、安装未知应用授权、拉起系统安装器、打开浏览器。
-        // 每条都只在用户主动点「检查更新 / 下载并安装」之后发生，失败以字符串
-        // 回给 Dart 侧展示，绝不让 Activity 崩掉。
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_UPDATE_CHANNEL)
+        EventChannel(messenger, AUDIO_OUTPUT_EVENTS_CHANNEL)
+            .setStreamHandler(NativeBackgroundHost.createAudioOutputStreamHandler())
+        MethodChannel(messenger, APP_UPDATE_CHANNEL)
             .setMethodCallHandler { call, result ->
+                val act = NativeBackgroundHost.activeActivity()
                 when (call.method) {
-                    // Dart 侧的下载落地目录：cacheDir/updates（FileProvider 的
-                    // <cache-path> 已经覆盖它的全部内容）。
-                    "cacheDir" -> result.success(updatesDir().absolutePath)
+                    "cacheDir" -> result.success(File(appContext.cacheDir, "updates").apply { mkdirs() }.absolutePath)
                     "resolveLanzou" -> {
-                        mirror?.cancel()
-                        val task = LanzouDownload(this, result)
-                        mirror = task
-                        task.start(call.argument<String>("url").orEmpty(),
-                            call.argument<String>("code").orEmpty())
+                        if (act == null) {
+                            result.success(null)
+                        } else {
+                            act.mirror?.cancel()
+                            val task = LanzouDownload(act, result)
+                            act.mirror = task
+                            task.start(
+                                call.argument<String>("url").orEmpty(),
+                                call.argument<String>("code").orEmpty(),
+                            )
+                        }
                     }
                     "cancelLanzou" -> {
-                        mirror?.cancel()
+                        act?.mirror?.cancel()
                         result.success(null)
                     }
-                    // Android 8.0 起「安装未知应用」是按应用授权的开关。
-                    "canInstallPackages" -> result.success(canInstallPackages())
+                    "canInstallPackages" -> result.success(act?.canInstallPackages() ?: false)
                     "openInstallPermissionSettings" ->
-                        result.success(openInstallPermissionSettings())
+                        result.success(act?.openInstallPermissionSettings() ?: false)
                     "installApk" ->
-                        result.success(installApk(call.argument<String>("path") ?: ""))
+                        result.success(act?.installApk(call.argument<String>("path") ?: "") ?: "活动页面已关闭")
                     "openUrl" ->
-                        result.success(openUrl(call.argument<String>("url") ?: ""))
-                    // 系统代理：Dart 侧据此给 HttpClient 配 findProxy，绕开部分
-                    // 网络的 GitHub 限流 / TLS 拦截。无代理返回空串。
-                    "systemProxy" -> result.success(readSystemHttpProxy())
+                        result.success(act?.openUrl(call.argument<String>("url") ?: "") ?: false)
+                    "systemProxy" -> result.success(act?.readSystemHttpProxy() ?: "")
                     else -> result.notImplemented()
                 }
             }
-        // 歌词海报系统分享：把 PNG 写进 MediaStore.Pictures/GTListen 拿到 content://
-        // URI 再起 ACTION_SEND chooser。整条链路吞掉所有异常，失败只返回 false，
-        // Dart 侧据此回落到「写临时目录 + toast」，绝不把 App 带崩。
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_CHANNEL)
+        MethodChannel(messenger, SHARE_CHANNEL)
             .setMethodCallHandler { call, result ->
+                val act = NativeBackgroundHost.activeActivity()
+                if (act == null) {
+                    result.success(false)
+                    return@setMethodCallHandler
+                }
                 when (call.method) {
                     "shareImage" -> {
-                        // 参数在主线程读出来（MethodCall 不跨线程）；磁盘/MediaStore
-                        // 写入放后台线程，拿到 Uri 后回主线程起 chooser 并回报结果。
                         val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
                         val title = call.argument<String>("title") ?: "gt_music"
                         val text = call.argument<String>("text") ?: ""
                         try {
-                            backgroundExecutor.execute {
-                                val uri = writePngToMediaStore(bytes)
-                                runOnUiThread {
-                                    if (uri == null) {
+                            bgExecutor.execute {
+                                val current = NativeBackgroundHost.activeActivity()
+                                val uri = current?.writePngToMediaStore(bytes)
+                                uiHandler.post {
+                                    val live = NativeBackgroundHost.activeActivity()
+                                    if (uri == null || live == null) {
                                         result.success(false)
                                     } else {
                                         try {
@@ -917,7 +1067,7 @@ class MainActivity : AudioServiceActivity() {
                                                 putExtra(Intent.EXTRA_TEXT, text)
                                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
-                                            startActivity(Intent.createChooser(sendIntent, title))
+                                            live.startActivity(Intent.createChooser(sendIntent, title))
                                             result.success(true)
                                         } catch (e: Exception) {
                                             result.success(false)
@@ -926,16 +1076,15 @@ class MainActivity : AudioServiceActivity() {
                                 }
                             }
                         } catch (e: Exception) {
-                            // 线程池已 shutdown（Activity 正在销毁）：如实回报失败。
                             result.success(false)
                         }
                     }
                     "saveImage" -> {
                         val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
                         try {
-                            backgroundExecutor.execute {
-                                val uri = writePngToMediaStore(bytes)
-                                runOnUiThread {
+                            bgExecutor.execute {
+                                val uri = NativeBackgroundHost.activeActivity()?.writePngToMediaStore(bytes)
+                                uiHandler.post {
                                     result.success(uri != null)
                                 }
                             }
@@ -955,7 +1104,7 @@ class MainActivity : AudioServiceActivity() {
                                     putExtra(Intent.EXTRA_SUBJECT, title)
                                     putExtra(Intent.EXTRA_TEXT, text)
                                 }
-                                startActivity(Intent.createChooser(sendIntent, title))
+                                act.startActivity(Intent.createChooser(sendIntent, title))
                                 result.success(true)
                             } catch (e: Exception) {
                                 result.success(false)
@@ -963,7 +1112,6 @@ class MainActivity : AudioServiceActivity() {
                         }
                     }
                     "shareFiles" -> {
-                        // 参数只在这里（主线程）读；MethodCall 不能跨线程使用。
                         @Suppress("UNCHECKED_CAST")
                         val rawFiles = (call.arguments as? Map<*, *>)?.get("files") as? List<Map<*, *>>
                             ?: emptyList()
@@ -972,30 +1120,27 @@ class MainActivity : AudioServiceActivity() {
                         if (rawFiles.isEmpty()) {
                             result.success(false)
                         } else {
-                            // 每个条目按 Dart 侧约定取 name/bytes/mime，先拷成强类型快照：
-                            // 后台线程不再碰 MethodCall，也不必重复做 unchecked cast。
                             val files = rawFiles.mapNotNull { raw ->
                                 val bytes = raw["bytes"] as? ByteArray ?: return@mapNotNull null
                                 val name = (raw["name"] as? String)?.ifBlank { null } ?: return@mapNotNull null
                                 ShareItem(name, bytes, raw["mime"] as? String)
                             }
                             try {
-                                backgroundExecutor.execute {
-                                    val uris = writeShareFiles(files)
-                                    runOnUiThread {
-                                        if (uris.isEmpty()) {
+                                bgExecutor.execute {
+                                    val uris = NativeBackgroundHost.activeActivity()?.writeShareFiles(files)
+                                        ?: emptyList()
+                                    uiHandler.post {
+                                        val live = NativeBackgroundHost.activeActivity()
+                                        if (uris.isEmpty() || live == null) {
                                             result.success(false)
-                                            return@runOnUiThread
+                                            return@post
                                         }
                                         try {
-                                            // Android 10+ 只给 ClipData 里的 URI 授权：
-                                            // 多文件分享必须把每个 URI 都塞进 ClipData，
-                                            // 否则接收方只能读第一个，其余全是 SecurityException。
                                             val sendIntent = if (uris.size == 1) {
                                                 Intent(Intent.ACTION_SEND).apply {
                                                     type = files[0].mime?.takeIf { it.isNotBlank() } ?: "*/*"
                                                     putExtra(Intent.EXTRA_STREAM, uris[0])
-                                                    clipData = ClipData.newUri(contentResolver, title, uris[0])
+                                                    clipData = ClipData.newUri(live.contentResolver, title, uris[0])
                                                 }
                                             } else {
                                                 Intent(Intent.ACTION_SEND_MULTIPLE).apply {
@@ -1004,7 +1149,7 @@ class MainActivity : AudioServiceActivity() {
                                                         Intent.EXTRA_STREAM,
                                                         ArrayList(uris),
                                                     )
-                                                    val clip = ClipData.newUri(contentResolver, title, uris[0])
+                                                    val clip = ClipData.newUri(live.contentResolver, title, uris[0])
                                                     for (i in 1 until uris.size) {
                                                         clip.addItem(ClipData.Item(uris[i]))
                                                     }
@@ -1015,7 +1160,7 @@ class MainActivity : AudioServiceActivity() {
                                                 sendIntent.putExtra(Intent.EXTRA_TEXT, text)
                                             }
                                             sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            startActivity(Intent.createChooser(sendIntent, title))
+                                            live.startActivity(Intent.createChooser(sendIntent, title))
                                             result.success(true)
                                         } catch (e: Exception) {
                                             result.success(false)
@@ -1023,7 +1168,6 @@ class MainActivity : AudioServiceActivity() {
                                     }
                                 }
                             } catch (e: Exception) {
-                                // 线程池已 shutdown（Activity 正在销毁）：如实回报失败。
                                 result.success(false)
                             }
                         }
@@ -1399,119 +1543,29 @@ class MainActivity : AudioServiceActivity() {
         null
     }
 
-    /// 切换 audio session：session id 变了就释放旧效果器，避免旧 session 上的
-    /// Equalizer 抢着处理新曲目。
-    private fun ensureFxSession(sessionId: Int): Boolean {
-        if (sessionId <= 0) return false
-        try {
-            if (audioFxSessionId != sessionId) {
-                releaseAudioFx()
-                audioFxSessionId = sessionId
-            }
-            return true
-        } catch (t: Throwable) {
-            return false
-        }
+    internal fun attachVolumeSink(events: EventChannel.EventSink?) {
+        volumeSink = events
+        registerVolumeReceiver()
     }
 
-    /// 应用 5 段 EQ。Dart 侧已夹到 ±12 dB，这里再按设备 bandLevelRange 夹一次，
-    /// 并把 dB × 100 转成 millibels。设备频段数可能多于 5，多出来的补 0。
-    ///
-    /// [preset] == "off"（或显式 [enabled] == false）时只把已有实例禁用，
-    /// **不**新建 Equalizer、也**不**置 enabled = true —— 「关闭」必须真的是关闭。
-    private fun applyEq(
-        sessionId: Int,
-        bands: List<Number>,
-        preset: String,
-        enabled: Boolean? = null,
-    ): Boolean = try {
-        if (!ensureFxSession(sessionId)) false else {
-            val off = preset == "off" || enabled == false
-            val existing = equalizer
-            if (off) {
-                // 还没建过效果器：本来就没开，直接成功返回，别为「关闭」创建它。
-                existing?.enabled = false
-                true
-            } else {
-                val eq = existing ?: Equalizer(0, sessionId).also { equalizer = it }
-                val range = eq.bandLevelRange
-                val min = range?.get(0)?.toInt() ?: -1200
-                val max = range?.get(1)?.toInt() ?: 1200
-                val count = eq.numberOfBands.toInt().coerceAtLeast(1)
-                for (band in 0 until count) {
-                    val db = bands.getOrNull(band)?.toDouble() ?: 0.0
-                    val milli = (db * 100).toInt().coerceIn(min, max).toShort()
-                    eq.setBandLevel(band.toShort(), milli)
-                }
-                eq.enabled = true
-                true
-            }
-        }
-    } catch (t: Throwable) {
-        false
+    internal fun detachVolumeSink() {
+        volumeSink = null
+        unregisterVolumeReceiver()
     }
 
-    /// Sound Check：LoudnessEnhancer 只做温和补偿（默认 0 / 负值轻压），
-    /// 具体响度归一化在 Dart 侧乘到播放器音量上。
-    private fun applySoundCheck(sessionId: Int, enabled: Boolean): Boolean = try {
-        if (!ensureFxSession(sessionId)) false else {
-            if (!enabled) {
-                // 跟 applyEq 的 off 分支一致：只禁用已有实例，绝不为「关闭」
-                // 新建一个 LoudnessEnhancer 挂在音频 session 上空转。
-                loudnessEnhancer?.enabled = false
-                true
-            } else {
-                val le = loudnessEnhancer
-                    ?: LoudnessEnhancer(sessionId).also { loudnessEnhancer = it }
-                // 0 = 不做额外放大；Dart 侧已按响度乘好音量。
-                le.setTargetGain(0)
-                le.enabled = true
-                true
-            }
-        }
-    } catch (t: Throwable) {
-        false
+    internal fun attachAudioOutputSink(events: EventChannel.EventSink?) {
+        audioOutputSink = events
+        registerAudioDeviceCallback()
+        events?.success(listAudioOutputDevices())
     }
 
-    private fun releaseAudioFx() {
-        try { equalizer?.release() } catch (t: Throwable) {}
-        try { loudnessEnhancer?.release() } catch (t: Throwable) {}
-        equalizer = null
-        loudnessEnhancer = null
-        audioFxSessionId = 0
-    }
-
-    /// 当前媒体音量，归一化到 0.0..1.0。
-    ///
-    /// 取不到最大档（max <= 0，个别 ROM 在音频服务还没起来时会这样）时返回
-    /// 1.0：宁可让 UI 显示满格，也不要除零或画成 0（那会让用户以为静音了）。
-    private fun currentMediaVolume(): Double {
-        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        if (max <= 0) return 1.0
-        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        return (current.toDouble() / max.toDouble()).coerceIn(0.0, 1.0)
-    }
-
-    /// 按 0.0..1.0 写媒体音量，返回是否成功。
-    ///
-    /// `flags = 0`：拖动时**不要**弹系统音量 OSD —— 播放页自己的音量条就是
-    /// 反馈，系统那条浮层正好盖在被拖的轨道上。
-    private fun applyMediaVolume(volume: Double): Boolean {
-        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        if (max <= 0) return false
-        val index = Math.round(volume * max).toInt().coerceIn(0, max)
-        return try {
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
-            true
-        } catch (e: Exception) {
-            // 勿扰模式 / 部分 ROM 会拒绝改音量：返回 false，Dart 侧静默降级
-            // 到 player.setVolume，页面不崩。
-            false
-        }
+    internal fun detachAudioOutputSink() {
+        audioOutputSink = null
+        unregisterAudioDeviceCallback()
     }
 
     private fun pushMediaVolume() {
-        volumeSink?.success(currentMediaVolume())
+        volumeSink?.success(NativeBackgroundHost.currentMediaVolume(applicationContext))
     }
 
     private fun registerVolumeReceiver() {
@@ -1809,18 +1863,16 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onDestroy() {
+        NativeBackgroundHost.detach(this)
         mirror?.cancel()
-        // 音量广播是注册在 Activity 上的：不在这里注销，Activity 销毁后
-        // system_server 还拿着这个 receiver（以及它背后的 Dart 侧回调）。
+        // 音量广播 / 设备监听是挂在 Activity 实例上的，这里必须注销；
+        // 但进程级的 AudioFx、解析保活锁、共享线程池与小组件直连不在此处破坏，
+        // 保证 Activity 销毁后后台播放、均衡器、切歌解析和小组件控制继续正常工作。
         volumeSink = null
         audioOutputSink = null
-        MusicAppWidgetProvider.actionListener = null
         unregisterVolumeReceiver()
         unregisterAudioDeviceCallback()
-        backgroundExecutor.shutdown()
         liquidSfx.dispose()
-        releaseAudioFx()
-        releaseResolveLock()
         super.onDestroy()
     }
 

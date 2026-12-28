@@ -485,43 +485,43 @@ class PlayerSheetTransition extends StatelessWidget {
               ? 0.0
               : kPlayerInteractiveScreenRadius * (1 - p);
           final bgAlpha = playerBackgroundAlpha(p).clamp(0.0, 1.0);
-          Widget content = page!;
-          if (radius > 0.5) {
-            content = ClipRRect(
-              borderRadius: BorderRadius.vertical(
-                top: Radius.circular(radius),
-              ),
-              child: content,
-            );
-          }
           return Stack(
             fit: StackFit.expand,
             children: [
               Positioned.fill(
                 child: Transform.translate(
                   offset: Offset(0, slide),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (background != null)
-                        // 背景始终以不透明度 1 绘制：这里若包 Opacity(bgAlpha)，
-                        // 全屏 shader 背景每帧都会触发一次 saveLayer。改用和
-                        // playerContentVeil 同款的不透明底色叠加：背景照常直绘，
-                        // 上面盖一层 backdrop 色的普通混合遮罩，视觉等价且
-                        // open/close 全程零全屏 Opacity 层。
-                        RepaintBoundary(child: background!),
-                      if (background != null && bgAlpha < 1)
-                        Positioned.fill(
-                          child: IgnorePointer(
-                            child: ColoredBox(
-                              color: backdrop.withValues(
-                                alpha: 1 - bgAlpha,
-                              ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.vertical(
+                      top: Radius.circular(radius),
+                    ),
+                    clipBehavior:
+                        radius > 0.5 ? Clip.antiAlias : Clip.none,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (background != null)
+                          // 背景始终以不透明度 1 绘制：这里若包 Opacity(bgAlpha)，
+                          // 全屏 shader 背景每帧都会触发一次 saveLayer。改用和
+                          // playerContentVeil 同款的不透明底色叠加：背景照常直绘，
+                          // 上面盖一层 backdrop 色的普通混合遮罩，视觉等价且
+                          // open/close 全程零全屏 Opacity 层。
+                          RepaintBoundary(child: background!),
+                        if (background != null)
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: bgAlpha < 1
+                                  ? ColoredBox(
+                                      color: backdrop.withValues(
+                                        alpha: 1 - bgAlpha,
+                                      ),
+                                    )
+                                  : const SizedBox.shrink(),
                             ),
                           ),
-                        ),
-                      content,
-                    ],
+                        page!,
+                      ],
+                    ),
                   ),
                 ),
               ),

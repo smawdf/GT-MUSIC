@@ -474,18 +474,19 @@ class _LyricBlurLayer extends StatefulWidget {
   State<_LyricBlurLayer> createState() => _LyricBlurLayerState();
 }
 
-class _LyricBlurLayerState extends State<_LyricBlurLayer> {
-  late double _from;
-  late double _to;
-  late double _current;
-  int _generation = 0;
+class _LyricBlurLayerState extends State<_LyricBlurLayer>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: AmLayout.lyricBlurTransition,
+    value: 1.0,
+  );
+  late double _from = widget.sigma;
+  late double _to = widget.sigma;
 
-  @override
-  void initState() {
-    super.initState();
-    _from = widget.sigma;
-    _to = widget.sigma;
-    _current = widget.sigma;
+  double get _current {
+    final t = Curves.easeOut.transform(_anim.value.clamp(0.0, 1.0));
+    return _from + (_to - _from) * t;
   }
 
   @override
@@ -493,33 +494,41 @@ class _LyricBlurLayerState extends State<_LyricBlurLayer> {
     super.didUpdateWidget(oldWidget);
     if ((oldWidget.sigma - widget.sigma).abs() <= 0.0001) return;
     // 从「此刻真正画在屏幕上的模糊量」起步，不从旧目标起步 —— 中途反向
-    // 拖拽时不会先跳回旧值再动画，这是可打断动画最关键的一条。
+    // 拖拽时不会先跳回旧值再动画，且始终维持同一层 ImageFiltered 节点不卸载子树。
     _from = _current;
     _to = widget.sigma;
-    _generation++;
+    final duration = Motion.of(context, AmLayout.lyricBlurTransition);
+    if (duration == Duration.zero) {
+      _anim.stop();
+      _anim.value = 1.0;
+    } else {
+      _anim.duration = duration;
+      _anim.forward(from: 0.0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return TweenAnimationBuilder<double>(
-      key: ValueKey<int>(_generation),
-      duration: Motion.of(context, AmLayout.lyricBlurTransition),
-      curve: Curves.easeOut,
-      tween: Tween<double>(begin: _from, end: _to),
-      builder: (context, value, child) {
-        _current = value;
-        return value <= 0.02
-            ? child!
-            : RepaintBoundary(
-                // 把模糊层圈成独立图层：当前行逐字 glyph 每帧刷新时，不会
-                // 连带把相邻非当前行的滤镜重新栅格化。
-                child: ImageFiltered(
-                  imageFilter: _cachedLyricBlur(value),
-                  child: child,
-                ),
-              );
-      },
-      child: widget.child,
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _anim,
+        child: widget.child,
+        builder: (context, child) {
+          final value = _current;
+          final active = value > 0.02;
+          return ImageFiltered(
+            enabled: active,
+            imageFilter: _cachedLyricBlur(active ? value : 0.02),
+            child: child,
+          );
+        },
+      ),
     );
   }
 }
@@ -1914,21 +1923,36 @@ class _LyricsPaneState extends State<LyricsPane>
             const feather = 0.08;
             final left = (sweepEdge - feather).clamp(0.0, 1.0).toDouble();
             final right = (sweepEdge + feather).clamp(0.0, 1.0).toDouble();
+            final activeFontSize =
+                DefaultTextStyle.of(ctx).style.fontSize ?? _mainSize;
+            final hasExplicitBreak = line.text.contains('\n');
             result = ShaderMask(
               key: const ValueKey<String>('lyric-word-sweep'),
-              shaderCallback: (rect) => LinearGradient(
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
-                stops: <double>[0.0, left, right, 1.0],
-                // dstIn 下只有 alpha 起作用：亮区=1、暗区=一个很低的底，
-                // 字本身的 TextSpan.color 决定明暗，遮罩只负责扫过的边界。
-                colors: <Color>[
-                  const Color(0xFFFFFFFF),
-                  const Color(0xFFFFFFFF),
-                  const Color(0x33FFFFFF),
-                  const Color(0x33FFFFFF),
-                ],
-              ).createShader(rect),
+              shaderCallback: (rect) {
+                // 折行多行歌词不能用一整块水平梯度裁切：唱到第二行前半时，
+                // 第一行右侧已唱完的字会被误压回 0x33 透明；此时交由逐字
+                // TextSpan 颜色 + 辉光精确推进，遮罩退化为恒等白底。
+                final isMultiLine =
+                    hasExplicitBreak || rect.height > activeFontSize * 1.85;
+                if (isMultiLine) {
+                  return const LinearGradient(
+                    colors: <Color>[Color(0xFFFFFFFF), Color(0xFFFFFFFF)],
+                  ).createShader(rect);
+                }
+                return LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  stops: <double>[0.0, left, right, 1.0],
+                  // dstIn 下只有 alpha 起作用：亮区=1、暗区=一个很低的底，
+                  // 字本身的 TextSpan.color 决定明暗，遮罩只负责扫过的边界。
+                  colors: <Color>[
+                    const Color(0xFFFFFFFF),
+                    const Color(0xFFFFFFFF),
+                    const Color(0x33FFFFFF),
+                    const Color(0x33FFFFFF),
+                  ],
+                ).createShader(rect);
+              },
               blendMode: BlendMode.dstIn,
               child: result,
             );
@@ -2245,16 +2269,10 @@ class _LyricsPaneState extends State<LyricsPane>
                 ],
               ],
             );
-            // 全屏渐进模糊：sigma > 0 的每一行都加同一层模糊，换行时远行
-            // 不会从 ±2 行的模糊突然跳回清晰。browsing 态有效 sigma 为 0，
-            // 不加层（测试另有覆盖）。
-            final blurred = sigma > 0;
-            if (blurred) {
-              body = _LyricBlurLayer(sigma: sigma, child: body);
-            } else {
-              // 不模糊的行也需要独立重绘边界：切行/点高光只脏这一行。
-              body = RepaintBoundary(child: body);
-            }
+            // 全屏渐进模糊：所有行统一挂 _LyricBlurLayer（sigma == 0 时内部平滑
+            // 过渡至 enabled=false），避免切换浏览态或切行时卸载重建内部子树、
+            // 导致 300ms 对焦动画被跳过或字色过渡中断。
+            body = _LyricBlurLayer(sigma: sigma, child: body);
             // 行高固定（与当前行无关），所以这里用 SizedBox 而不是
             // AnimatedContainer：换行时不会因为「当前行/非当前行」的高度差
             // 触发一次 220ms 的高度动画 —— 那正是过去整页上下抽动的另一半。
@@ -2277,33 +2295,38 @@ class _LyricsPaneState extends State<LyricsPane>
               },
               child: row,
             );
-            // 圆角高光只包住视觉内容，不参与布局。这里始终挂同一个
-            // DecoratedBox（无高光时用透明 BoxDecoration），点行不会把子树
-            // unmount/remount；透明装饰不产生绘制开销，行高测量也不变。
-            Widget highlightedRow() => AnimatedBuilder(
-              animation: _tapHighlight,
-              child: cascaded,
-              builder: (context, inner) {
-                final alpha = lyricTapHighlightAlpha(
-                  _tapHighlight.value,
-                  dark: widget.dark,
-                  reduced: Motion.reduced(context),
-                );
-                final highlight = i == _tapHighlightIndex && alpha > 0.001;
-                return DecoratedBox(
-                  // key 只在有高光时挂：测试/语义查找不应命中透明占位层，
-                  // 但 widget 本身始终在树上，点行不触发 unmount/remount。
-                  key: highlight ? ValueKey<String>('lyric-tap-highlight-$i') : null,
-                  decoration: highlight
-                      ? BoxDecoration(
-                          color: (widget.dark ? Colors.white : Colors.black)
-                              .withValues(alpha: alpha),
-                          borderRadius: BorderRadius.circular(12),
-                        )
-                      : const BoxDecoration(),
-                  child: inner!,
-                );
-              },
+            // 圆角高光垫在歌词内容背后同级 Stack 槽位中，不包住 cascaded：
+            // 高光显隐切换 key 时绝不触发整行歌词卸载重建，行高也完全不变。
+            Widget highlightedRow() => Stack(
+              fit: StackFit.passthrough,
+              children: <Widget>[
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: AnimatedBuilder(
+                      animation: _tapHighlight,
+                      builder: (context, _) {
+                        final alpha = lyricTapHighlightAlpha(
+                          _tapHighlight.value,
+                          dark: widget.dark,
+                          reduced: Motion.reduced(context),
+                        );
+                        final highlight =
+                            i == _tapHighlightIndex && alpha > 0.001;
+                        if (!highlight) return const SizedBox.shrink();
+                        return DecoratedBox(
+                          key: ValueKey<String>('lyric-tap-highlight-$i'),
+                          decoration: BoxDecoration(
+                            color: (widget.dark ? Colors.white : Colors.black)
+                                .withValues(alpha: alpha),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                cascaded,
+              ],
             );
 
             final seek = widget.onSeek;

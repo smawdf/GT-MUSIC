@@ -261,18 +261,25 @@ Future<void> showIosContextMenu({
     menuHeight: menuHeight,
   );
 
+  final bool reduced = media.disableAnimations;
+
   return navigator.push<void>(
     PageRouteBuilder<void>(
       opaque: false,
       barrierDismissible: true,
-      transitionDuration: const Duration(milliseconds: 240),
-      reverseTransitionDuration: const Duration(milliseconds: 180),
+      transitionDuration: reduced
+          ? Duration.zero
+          : const Duration(milliseconds: 240),
+      reverseTransitionDuration: reduced
+          ? Duration.zero
+          : const Duration(milliseconds: 180),
       pageBuilder: (context, animation, secondaryAnimation) {
         return _IosContextMenuRoute(
           animation: animation,
           dark: dark,
           preview: preview,
           actions: actions,
+          anchorRect: anchorRect,
           offset: movement.offset,
           previewHeight: movement.previewHeight,
           menuHeight: menuHeight,
@@ -354,6 +361,7 @@ class _IosContextMenuRoute extends StatefulWidget {
     required this.dark,
     required this.preview,
     required this.actions,
+    this.anchorRect,
     required this.offset,
     required this.previewHeight,
     required this.menuHeight,
@@ -368,6 +376,7 @@ class _IosContextMenuRoute extends StatefulWidget {
   final bool dark;
   final Widget preview;
   final List<IosContextAction> actions;
+  final Rect? anchorRect;
   final Offset offset;
   final double previewHeight;
   final double menuHeight;
@@ -383,6 +392,9 @@ class _IosContextMenuRoute extends StatefulWidget {
 
 class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
   late Offset _offset = widget.offset;
+  late double _measuredPreviewHeight = widget.previewHeight;
+  late Size _lastScreenSize = Size(widget.screenWidth, widget.screenHeight);
+  late EdgeInsets _lastPadding = widget.padding;
   final GlobalKey _stackKey = GlobalKey();
 
   @override
@@ -402,12 +414,14 @@ class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
     final double menuHeight = widget.menuHeight;
     const double gap = 12;
     final double measuredPreview = totalHeight - gap - menuHeight;
-    if ((measuredPreview - widget.previewHeight).abs() < 1) return;
+    if ((measuredPreview - _measuredPreviewHeight).abs() < 1) return;
+    _measuredPreviewHeight = measuredPreview;
 
-    final double top = widget.padding.top + 8;
-    final double bottom = widget.screenHeight - widget.padding.bottom - 8;
-    final double maxLeft = widget.screenWidth - widget.padding.right - 8 - width;
-    final double minLeft = widget.padding.left + 8;
+    final double top = _lastPadding.top + 8;
+    final double bottom = _lastScreenSize.height - _lastPadding.bottom - 8;
+    final double maxLeft =
+        _lastScreenSize.width - _lastPadding.right - 8 - width;
+    final double minLeft = _lastPadding.left + 8;
     double left = _offset.dx.clamp(minLeft, maxLeft < minLeft ? minLeft : maxLeft);
     double stackedTop = _offset.dy;
     if (stackedTop + totalHeight > bottom) stackedTop = bottom - totalHeight;
@@ -420,7 +434,26 @@ class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
 
   @override
   Widget build(BuildContext context) {
-    final bool reduced = widget.media.disableAnimations;
+    final MediaQueryData liveMedia = MediaQuery.of(context);
+    final MediaQueryData effectiveMedia = liveMedia.copyWith(
+      disableAnimations:
+          liveMedia.disableAnimations || widget.media.disableAnimations,
+      highContrast: liveMedia.highContrast || widget.media.highContrast,
+      textScaler: widget.media.textScaler,
+    );
+    if (liveMedia.size != _lastScreenSize ||
+        liveMedia.padding != _lastPadding) {
+      _lastScreenSize = liveMedia.size;
+      _lastPadding = liveMedia.padding;
+      _offset = _PositionCalculator.calculate(
+        screen: liveMedia.size,
+        padding: liveMedia.padding,
+        anchor: widget.anchorRect,
+        previewHeight: _measuredPreviewHeight,
+        menuHeight: widget.menuHeight,
+      );
+    }
+    final bool reduced = effectiveMedia.disableAnimations;
 
     final Widget stack = Column(
       key: _stackKey,
@@ -429,7 +462,7 @@ class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
       children: <Widget>[
         ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: math.min(widget.screenWidth - 32, 320).toDouble(),
+            maxWidth: math.min(effectiveMedia.size.width - 32, 320).toDouble(),
           ),
           child: widget.preview,
         ),
@@ -451,7 +484,7 @@ class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
         final double p = widget.animation.value.clamp(0.0, 1.0);
         // 高对比度（与 ios/sheet.dart 同口径）：完全跳过 BackdropFilter，
         // 直接给一块干净的实色压暗幕，保证文字与控件对比度不依赖背后内容。
-        if (MediaQuery.maybeOf(context)?.highContrast ?? false) {
+        if (effectiveMedia.highContrast) {
           return ColoredBox(
             color: Colors.black.withValues(
               alpha: (widget.dark ? 0.56 : 0.36) * p,
@@ -463,10 +496,12 @@ class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
             alpha: (widget.dark ? 0.36 : 0.18) * p,
           ),
         );
-        // reduced motion / 收尾临界态直接给满模糊；起步临界态跳过 BackdropFilter。
-        // 模糊滤镜来自预建表，逐帧与稳态都是零分配。
-        if (reduced || p >= 0.99) return BackdropFilter(filter: _kBlurSteps[18], child: dimmed);
+        // 起步临界态（含 reduced 退场至 p==0）先跳过 BackdropFilter；
+        // reduced 展示态与常规收尾临界态直接复用 18σ 预建表。
         if (p <= 0.01) return dimmed;
+        if (reduced || p >= 0.99) {
+          return BackdropFilter(filter: _kBlurSteps[18], child: dimmed);
+        }
         return BackdropFilter(
           filter: _kBlurSteps[(18 * p).round().clamp(0, 18)],
           child: dimmed,
@@ -474,7 +509,7 @@ class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
       },
     );
 
-    return MediaQuery(data: widget.media, child: Material(
+    return MediaQuery(data: effectiveMedia, child: Material(
       color: const Color(0x00000000),
       child: Stack(
         fit: StackFit.expand,
@@ -490,23 +525,25 @@ class _IosContextMenuRouteState extends State<_IosContextMenuRoute> {
           Positioned(
             left: _offset.dx,
             top: _offset.dy,
-            // 缩放必须跟着路由动画逐帧算：早先 `scale` 只在 build 里读了一次
-            // `animation.value`，而这个 State 只在测量后 setState 一次 ——
-            // 入场动画跑完也没有第二次重建，卡片就永久停在 0.92× 的缩小态。
+            // 缩放必须跟着路由动画逐帧算：入场走 springSettle，退场切回无过冲
+            // easeInCubic，避免关闭瞬间菜单先放大再缩回。
             child: AnimatedBuilder(
               animation: widget.animation,
               builder: (context, child) {
                 final raw = widget.animation.value.clamp(0.0, 1.0);
-                final double scale = reduced
-                    ? 1.0
-                    : 0.88 + 0.12 * Motion.springSettle.transform(raw);
-                final double viewportW = MediaQuery.sizeOf(context).width;
+                final isReversing =
+                    widget.animation.status == AnimationStatus.reverse;
+                final double curved = isReversing
+                    ? Curves.easeInCubic.transform(raw)
+                    : Motion.springSettle.transform(raw);
+                final double scale = reduced ? 1.0 : 0.88 + 0.12 * curved;
+                final double viewportW = effectiveMedia.size.width;
                 final double ax = viewportW > 0
                     ? (((_offset.dx + 120) / viewportW) * 2 - 1).clamp(-0.85, 0.85)
                     : 0.0;
                 return FadeTransition(
                   opacity: reduced
-                      ? const AlwaysStoppedAnimation<double>(1)
+                      ? AlwaysStoppedAnimation<double>(raw > 0.01 ? 1.0 : 0.0)
                       : widget.animation,
                   child: Transform.scale(
                     scale: scale,

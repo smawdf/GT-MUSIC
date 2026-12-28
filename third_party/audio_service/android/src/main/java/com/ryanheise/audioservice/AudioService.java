@@ -188,6 +188,7 @@ public class AudioService extends MediaBrowserServiceCompat {
     Bitmap loadArtBitmap(String artUriString, String loadThumbnailUri) {
         Bitmap bitmap = artBitmapCache.get(artUriString);
         if (bitmap != null) return bitmap;
+        ParcelFileDescriptor parcelFileDescriptor = null;
         try {
             // There are 3 cases handled by this function:
             //   1. content URI with openFileDescriptor
@@ -213,7 +214,7 @@ public class AudioService extends MediaBrowserServiceCompat {
                             return null;
                         }
                     } else {
-                        ParcelFileDescriptor parcelFileDescriptor = getContentResolver().openFileDescriptor(artUri, "r");
+                        parcelFileDescriptor = getContentResolver().openFileDescriptor(artUri, "r");
                         if (parcelFileDescriptor != null) {
                             fileDescriptor = parcelFileDescriptor.getFileDescriptor();
                         } else {
@@ -257,6 +258,13 @@ public class AudioService extends MediaBrowserServiceCompat {
         } catch (Exception e) {
             e.printStackTrace();
             return null;
+        } finally {
+            if (parcelFileDescriptor != null) {
+                try {
+                    parcelFileDescriptor.close();
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 
@@ -587,7 +595,7 @@ public class AudioService extends MediaBrowserServiceCompat {
         mediaSession.setShuffleMode(shuffleMode);
         mediaSession.setCaptioningEnabled(captioningEnabled);
 
-        if (!wasPlaying && playing) {
+        if ((!wasPlaying && playing) || (playing && !notificationCreated && processingState != AudioProcessingState.idle)) {
             enterPlayingState();
         } else if (wasPlaying && !playing) {
             exitPlayingState();
@@ -595,9 +603,13 @@ public class AudioService extends MediaBrowserServiceCompat {
 
         // 进入 loading/buffering 时（playing 可能尚未变 true）就把 CPU/Wi-Fi 锁
         // 拿住：否则后台缓冲阶段系统随时可能休眠 CPU 或断 Wi-Fi，解析完直接失败。
+        // 退出 loading/buffering 后若仍未在播放（如加载失败或暂停就绪），必须释放
+        // 锁，避免无超时 WakeLock/WifiLock 永久泄漏。
         if (processingState == AudioProcessingState.loading ||
                 processingState == AudioProcessingState.buffering) {
             acquireWakeLock();
+        } else if (!playing) {
+            releaseWakeLock();
         }
 
         if (oldProcessingState != AudioProcessingState.idle && processingState == AudioProcessingState.idle) {
@@ -744,9 +756,12 @@ public class AudioService extends MediaBrowserServiceCompat {
         Notification n = b.build();
         // 兜底通知也挂上岛的分享参数：能上岛的话至少还能拖拽分享。
         try {
-            Bundle extras = new Bundle();
-            extras.putString("miui.focus.param.media", islandMediaJson());
-            n.extras.putAll(extras);
+            String json = islandMediaJson();
+            if (json != null) {
+                Bundle extras = new Bundle();
+                extras.putString("miui.focus.param.media", json);
+                n.extras.putAll(extras);
+            }
         } catch (Throwable ignored) {
         }
         return n;
@@ -877,6 +892,10 @@ public class AudioService extends MediaBrowserServiceCompat {
     private void exitPlayingState() {
         if (config.androidStopForegroundOnPause) {
             exitForegroundState();
+        } else {
+            // [GT Listen 本地补丁] 暂停时保持前台通知（避免 MIUI/HyperOS 清除通知与超级岛），
+            // 但未在播放时必须释放 CPU WakeLock 与低延迟 WiFiLock，避免整夜静置耗电。
+            releaseWakeLock();
         }
     }
 

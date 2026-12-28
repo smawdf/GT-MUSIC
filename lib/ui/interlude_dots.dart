@@ -51,6 +51,15 @@ class InterludeDotsPolicy {
   static double alphaOf(int index, double t) =>
       alphaMin + (alphaMax - alphaMin) * breathe(index, t);
 
+  /// 真实进度模式下单颗圆点的蓄能缩放：随 [dotProgress]（0..1）单调平滑从
+  /// [scaleMin] 放大到 1.0 并保持饱满，直到末尾交给 [exitScale] 统一收场，
+  /// 避免套用循环余弦导致已充满的点反向缩回最小尺寸。
+  static double chargeScale(double dotProgress) {
+    final p = dotProgress.clamp(0.0, 1.0);
+    final eased = p * p * (3 - 2 * p);
+    return scaleMin + (1.0 - scaleMin) * eased;
+  }
+
   /// [overallProgress]（0..1）里第 [index] 个点充到几成（0..1）。
   ///
   /// 0.00..0.90 这段三个点依次充满：第 0 颗在 [0.00, 0.30]、第 1 颗在
@@ -106,7 +115,29 @@ class _InterludeDotsState extends State<InterludeDots>
   late final AnimationController _c = AnimationController(
     vsync: this,
     duration: InterludeDotsPolicy.period,
-  )..repeat();
+  );
+
+  void _syncTicker() {
+    final shouldRepeat =
+        widget.progress == null && !MediaQuery.disableAnimationsOf(context);
+    if (shouldRepeat) {
+      if (!_c.isAnimating) _c.repeat();
+    } else if (_c.isAnimating) {
+      _c.stop();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(covariant InterludeDots oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncTicker();
+  }
 
   @override
   void dispose() {
@@ -119,13 +150,11 @@ class _InterludeDotsState extends State<InterludeDots>
     final d = InterludeDotsPolicy.diameter(widget.em);
     final gap = InterludeDotsPolicy.gap(widget.em);
     final progress = widget.progress;
-    // 给了 real progress：不逐帧跑呼吸 ticker，进度由外部播放位置驱动；
-    // reduced motion 下也直接停在终态，pumpAndSettle 干净结束。
-    if (progress != null && _c.isAnimating) _c.stop();
+    final reduced = MediaQuery.disableAnimationsOf(context);
 
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(begin: 0, end: 1),
-      duration: InterludeDotsPolicy.enterFade,
+      duration: reduced ? Duration.zero : InterludeDotsPolicy.enterFade,
       curve: Curves.easeOut,
       builder: (context, enter, child) => AnimatedBuilder(
         animation: _c,
@@ -134,7 +163,6 @@ class _InterludeDotsState extends State<InterludeDots>
           final exit = progress == null
               ? 1.0
               : InterludeDotsPolicy.exitScale(progress);
-          final reduced = MediaQuery.disableAnimationsOf(context);
           return SizedBox(
             height: InterludeDotsPolicy.rowHeight(widget.em),
             child: Center(
@@ -149,10 +177,10 @@ class _InterludeDotsState extends State<InterludeDots>
                           ? exit
                           : (progress == null
                               ? InterludeDotsPolicy.scaleOf(i, t)
-                              : InterludeDotsPolicy.scaleOf(
-                                    i,
+                              : InterludeDotsPolicy.chargeScale(
                                     InterludeDotsPolicy.dotProgress(i, progress),
-                                  ) * exit),
+                                  ) *
+                                  exit),
                       child: Container(
                         width: d,
                         height: d,

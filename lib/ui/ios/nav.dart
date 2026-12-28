@@ -12,6 +12,7 @@
 ///    底衬叠一层随 p 增大的高斯模糊 + 半透明页色，正文被干净地遮住。
 library;
 
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/cupertino.dart' show CupertinoTextField;
@@ -169,23 +170,15 @@ class IosScrollEdgeBackdrop extends StatelessWidget {
 
     final double layerAlpha = (p * blurAlphaScale).clamp(0.0, 1.0);
 
-    // 把 layerAlpha 直接折进 ShaderMask 的 dstIn 渐变 alpha：
-    // Opacity + ShaderMask 会叠两层全宽离屏 saveLayer，数学上等价于把每个
-    // 渐变 stop 的 alpha 乘 layerAlpha，这里少一层合成。
+    // 直接在 BackdropFilter 的 saveLayer 内用 dstIn 前景画笔羽化（与
+    // playlist_header.dart 同解）：外包 ShaderMask 会先建空白离屏层，导致
+    // BackdropFilter 采不到背后滚动内容而完全失效。
     final ui.ImageFilter filter = blurSigma == null
         ? _blur10
         : ui.ImageFilter.blur(
             sigmaX: blurSigma!,
             sigmaY: blurSigma!,
           );
-    final Widget blurred = BackdropFilter(
-      filter: filter,
-      child: ColoredBox(
-        key: surfaceKey,
-        color: color.withValues(alpha: tint),
-      ),
-    );
-    final Widget glassLayer = ClipRect(child: blurred);
 
     final LinearGradient featherGradient;
     if (layerAlpha >= 0.995 &&
@@ -207,14 +200,42 @@ class IosScrollEdgeBackdrop extends StatelessWidget {
       );
     }
 
-    return RepaintBoundary(
-      child: ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (Rect bounds) => featherGradient.createShader(bounds),
-        child: glassLayer,
+    return ClipRect(
+      child: BackdropFilter(
+        filter: filter,
+        child: CustomPaint(
+          foregroundPainter: _ScrollEdgeMask(featherGradient),
+          child: ColoredBox(
+            key: surfaceKey,
+            color: color.withValues(alpha: tint),
+          ),
+        ),
       ),
     );
   }
+}
+
+/// 在 [BackdropFilter] 内部执行 `BlendMode.dstIn` 渐隐羽化，避免外层
+/// `ShaderMask` 截断背景采样。
+class _ScrollEdgeMask extends CustomPainter {
+  const _ScrollEdgeMask(this.gradient);
+
+  final LinearGradient gradient;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+    canvas.drawRect(
+      bounds,
+      Paint()
+        ..blendMode = BlendMode.dstIn
+        ..shader = gradient.createShader(bounds),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_ScrollEdgeMask oldDelegate) =>
+      gradient != oldDelegate.gradient;
 }
 
 /// 顶栏本体：iOS 26 柔边滚动渐隐遮罩 + 居中小标题。
@@ -277,6 +298,16 @@ class IosTopBar extends StatelessWidget {
         ? MediaQuery.paddingOf(context).top
         : 0.0;
 
+    final double leadingReserve =
+        leading != null ? IosKit.rowInset + 56.0 : IosKit.rowInset;
+    final double actionsReserve = actions.isNotEmpty
+        ? IosKit.rowInset + actions.length * 44.0 + 12.0
+        : IosKit.rowInset;
+    // 左右取对称避让宽度：既保持标题相对整栏严格居中，又防止长标题压住返回或操作按钮。
+    final double titleSidePad = math
+        .max(leadingReserve, actionsReserve)
+        .clamp(IosKit.rowInset, 120.0);
+
     final Widget bar = Stack(
       clipBehavior: Clip.none,
       children: [
@@ -307,9 +338,9 @@ class IosTopBar extends StatelessWidget {
                   Positioned.fill(
                     child: Center(
                       child: Padding(
-                        // 横向留出与左右按钮的碰撞余量（含 rowInset）。
+                        // 横向留出与左右按钮对称的碰撞余量，长标题在撞上按钮前省略。
                         padding: EdgeInsets.symmetric(
-                          horizontal: IosKit.rowInset,
+                          horizontal: titleSidePad,
                         ),
                         child: Opacity(
                           opacity: titleAlpha,
@@ -528,11 +559,35 @@ class IosCompactSearchField extends StatefulWidget {
   State<IosCompactSearchField> createState() => _IosCompactSearchFieldState();
 }
 
-class _IosCompactSearchFieldState extends State<IosCompactSearchField> {
+class _IosCompactSearchFieldState extends State<IosCompactSearchField>
+    with SingleTickerProviderStateMixin {
   FocusNode? _ownedFocus;
   FocusNode get _focus => widget.focusNode ?? (_ownedFocus ??= FocusNode());
 
   static const double _height = 36;
+
+  bool get _showCancel => widget.showCancel && _focus.hasFocus;
+
+  late final AnimationController _cancelCtl = AnimationController(
+    vsync: this,
+    duration: Motion.fast,
+    value: _showCancel ? 1.0 : 0.0,
+  );
+
+  void _syncCancel() {
+    final target = _showCancel ? 1.0 : 0.0;
+    if (Motion.reduced(context)) {
+      _cancelCtl.stop();
+      _cancelCtl.value = target;
+      return;
+    }
+    if ((_cancelCtl.value - target).abs() < 0.001) return;
+    if (target > 0.5) {
+      _cancelCtl.forward();
+    } else {
+      _cancelCtl.reverse();
+    }
+  }
 
   @override
   void initState() {
@@ -553,10 +608,12 @@ class _IosCompactSearchFieldState extends State<IosCompactSearchField> {
       if (_ownedFocus != null) _ownedFocus!.removeListener(_sync);
       _focus.addListener(_sync);
     }
+    _syncCancel();
   }
 
   @override
   void dispose() {
+    _cancelCtl.dispose();
     widget.controller.removeListener(_sync);
     _ownedFocus?.removeListener(_sync);
     widget.focusNode?.removeListener(_sync);
@@ -565,7 +622,9 @@ class _IosCompactSearchFieldState extends State<IosCompactSearchField> {
   }
 
   void _sync() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _syncCancel();
+    setState(() {});
   }
 
   void _cancel() {
@@ -640,36 +699,46 @@ class _IosCompactSearchFieldState extends State<IosCompactSearchField> {
             ),
           ),
         ),
-        // 「取消」宽度与透明度一起动：展开/收起都不跳一帧。
-        AnimatedSize(
-          duration: Motion.reduced(context) ? Duration.zero : Motion.fast,
-          curve: Curves.easeOut,
-          alignment: Alignment.centerLeft,
-          child: AnimatedOpacity(
-            duration: Motion.reduced(context) ? Duration.zero : Motion.fast,
-            opacity: showCancel ? 1 : 0,
-            child: showCancel
-                ? GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _cancel,
-                    child: SizedBox(
-                      height: _height,
-                      child: Center(
-                        child: Padding(
-                          padding: const EdgeInsets.only(left: 10),
-                          child: Text(
-                            '取消',
-                            style: MeiloType.body(tracking).copyWith(
-                              color: accent,
-                              fontWeight: FontWeight.w500,
+        // 「取消」宽度与透明度由同一控制器同步收放，收起时先平滑淡出缩回再卸载。
+        AnimatedBuilder(
+          animation: _cancelCtl,
+          builder: (context, _) {
+            final t = Curves.easeOut.transform(_cancelCtl.value.clamp(0.0, 1.0));
+            if (!showCancel && t <= 0.001) {
+              return const SizedBox.shrink();
+            }
+            return IgnorePointer(
+              ignoring: !showCancel,
+              child: ClipRect(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  widthFactor: t,
+                  child: Opacity(
+                    opacity: t,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _cancel,
+                      child: SizedBox(
+                        height: _height,
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 10),
+                            child: Text(
+                              '取消',
+                              style: MeiloType.body(tracking).copyWith(
+                                color: accent,
+                                fontWeight: FontWeight.w500,
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  )
-                : const SizedBox(width: 0),
-          ),
+                  ),
+                ),
+              ),
+            );
+          },
         ),
       ],
     );

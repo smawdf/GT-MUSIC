@@ -147,9 +147,14 @@ class LiquidThemeRevealController extends ChangeNotifier {
     );
     final bool targetDark = _resolveDark(targetMode, platformBrightness);
 
-    // 有效深浅没有变化（如系统浅色时从「跟随系统」切到「浅色模式」）：直接提交，不做伪动画。
+    // 有效深浅没有变化（如系统浅色时从「跟随系统」切到「浅色模式」）：
+    // 若正在揭幕或处于延迟抓帧窗口，必须先中止并取消延迟计时器，再直接提交目标模式。
     if (currentDark == targetDark) {
-      _pendingThemeMode = null;
+      if (_isAnimating ||
+          _pendingThemeMode != null ||
+          (_host?.hasPendingWork ?? false)) {
+        interrupt(commitPending: false);
+      }
       _commitNow(commit, targetMode);
       return false;
     }
@@ -338,6 +343,9 @@ class _LiquidThemeRevealState extends State<LiquidThemeReveal>
   int _captureGen = 0;
   Timer? _captureDelayTimer;
   bool _overlayActive = false;
+
+  bool get hasPendingWork =>
+      _overlayActive || _pendingMode != null || _captureDelayTimer != null;
 
   @override
   void initState() {
@@ -603,8 +611,10 @@ class _LiquidThemeRevealState extends State<LiquidThemeReveal>
 
     final bool wasActive = _overlayActive;
     _clearOverlayVisuals();
-    // 动画中断：立刻停止流水且不播完成收尾声。
-    widget.controller.audioAdapter?.onInterrupted();
+    // 动画中断：仅在已激活或有待提交流水时停声且不播完成收尾声。
+    if (wasActive) {
+      widget.controller.audioAdapter?.onInterrupted();
+    }
 
     if (commitPending && mode != null) {
       widget.controller._commitNow(commit, mode);

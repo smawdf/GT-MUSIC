@@ -1128,6 +1128,26 @@ class _ShellState extends State<Shell>
     _dockMorph,
     _navHide,
   ]);
+  late final Listenable _downloadBadgePositionEntries =
+      Listenable.merge(<Listenable>[
+        _dockMorph,
+        _navHide,
+        _layerEnter,
+        _edgeSwipeProgress,
+      ]);
+
+  /// 迷你播放条紧凑进度（与外层 Positioned 左右收窄完全同源 `c * (1 - h)`）：
+  /// 进出子页或边缘右滑返回时「下一曲」按钮与胶囊宽度逐帧同步过渡，不再 0/1 跳切。
+  final ValueNotifier<double> _miniCompact = ValueNotifier<double>(0.0);
+
+  void _syncMiniCompact() {
+    final double next =
+        _dockMorph.value.clamp(0.0, 1.0) *
+        (1.0 - _navHide.value.clamp(0.0, 1.0));
+    if ((_miniCompact.value - next).abs() > 0.0005) {
+      _miniCompact.value = next;
+    }
+  }
 
   /// 迷你播放条自己的形变只依赖 `_dockMorph`，在 initState 建一次即可。
   @override
@@ -1147,35 +1167,51 @@ class _ShellState extends State<Shell>
     _playEnter.addStatusListener(_onPlayEnterStatus);
     _dockMorph.addStatusListener(_onMorphStatus);
     _navHide.addStatusListener(_onNavHideStatus);
+    _dockMorphNavEntries.addListener(_syncMiniCompact);
     // 封面主色与第二色相变化都要让主壳重建：底栏留白 / 各 Tab 的纸面是在 Shell
     // 里画的，只靠 MaterialApp.builder 重建会漏掉它们，看起来就是“换歌背景不变”。
     kCoverSeedChanges.addListener(_onCoverSeedChange);
     _boot();
   }
 
-  /// 退到后台：把当前断点**立刻**强存一次。
+  /// 退到后台：把当前断点与聆听统计**立刻**强存一次。
   ///
   /// [AppState.savePlayback] 平时按 10 秒节流（每前进 10 秒才写一次盘）。
   /// 用户没点暂停就直接划掉 App（或系统回收后台进程）时，最后一次写盘之后
-  /// 听到的那几秒到十几秒会全部丢掉 —— 下次续播直接退回一截，正是「断点
-  /// 对不对全看运气」的来源。这里在 inactive / hidden / paused / detached
-  /// 的第一时间 force 写一次；四个状态会连着来，写的是同一份快照，幂等安全。
+  /// 听到的那几秒到十几秒会全部丢掉。
+  /// 注意：后台连续播放数十分钟后才收到 `detached` 时，`_savedOnBackground`
+  /// 早在首次进入 `inactive` 时就是 `true`，因此 `detached` 必须无视节流标记
+  /// 再强刷一次断点与聆听统计。
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.inactive:
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:
-      case AppLifecycleState.detached:
-        // 有进度才写：冷启动还没开书时 bookId 为空，写一次就会把磁盘上真正
-        // 的断点覆盖成「空书 + 0 秒」（savePlayback 内部也拦这道，这里先挡，
-        // 省掉一次无意义的异步排队）。
-        if (!_savedOnBackground && _state.bookId.isNotEmpty) {
+        if (!_savedOnBackground) {
           _savedOnBackground = true;
+          unawaited(_player.flushListeningStats());
+          if (_state.bookId.isNotEmpty) {
+            unawaited(_state.savePlayback(force: true));
+          }
+        }
+      case AppLifecycleState.detached:
+        _savedOnBackground = true;
+        unawaited(_player.flushListeningStats());
+        if (_state.bookId.isNotEmpty) {
           unawaited(_state.savePlayback(force: true));
         }
       case AppLifecycleState.resumed:
         _savedOnBackground = false;
+        _downloads.resetHttpClient();
+        // 后台切歌时延后的封面取色与流体预热在回前台后立即补同步。
+        final deferred = _deferredCoverBook;
+        _deferredCoverBook = null;
+        final wantCoverFor = _resumeId;
+        if ((deferred != null || _palBook != wantCoverFor) &&
+            wantCoverFor.isNotEmpty) {
+          _applyBookColor(wantCoverFor);
+        }
         // 后台因网络 / 装载失败停在错误态时安全自愈；_player 是本 State 自己
         // 持有的 late final，进入 resumed 时必然已装配完成，无 late 风险。
         unawaited(_player.onAppResumed());
@@ -1617,7 +1653,13 @@ class _ShellState extends State<Shell>
     // 「刚进 app 主题是默认色，点一下播放页才变回封面色」。
     final wantCoverFor = _resumeId;
     if (_palBook != wantCoverFor) {
-      _applyBookColor(wantCoverFor);
+      if (!appInForeground.value) {
+        // 退后台自动切歌时不做封面取色与 4 万顶点流体 GPU 预热，避免息屏白烧电；
+        // 回前台时由 didChangeAppLifecycleState(resumed) 立即补齐。
+        _deferredCoverBook = wantCoverFor;
+      } else {
+        _applyBookColor(wantCoverFor);
+      }
     }
     // 脚本表变了（导入/删除/开关）就交给容器：它自己比原文，没变就什么都不做。
     _lxHub.setScripts(_state.lxScripts);
@@ -1636,6 +1678,7 @@ class _ShellState extends State<Shell>
   }
 
   String _palBook = '';
+  String? _deferredCoverBook;
 
   /// 当前封面「主色」的异步代数：换封面后旧结果直接丢弃。
   int _seedGen = 0;
@@ -1728,6 +1771,11 @@ class _ShellState extends State<Shell>
   }
 
   void _applyBookColor(String bid) {
+    if (!appInForeground.value) {
+      _deferredCoverBook = bid;
+      return;
+    }
+    _deferredCoverBook = null;
     _palBook = bid;
     // 换书先把两条取色链的代数一起推进：在途的旧结果一律作废。
     // 以前只在「这本有封面」的分支里自增，于是切到无封面的书时，上一张封面
@@ -3416,6 +3464,8 @@ class _ShellState extends State<Shell>
     _playEnter.dispose();
     _layerEnter.dispose();
     _edgeSwipeProgress.dispose();
+    _dockMorphNavEntries.removeListener(_syncMiniCompact);
+    _miniCompact.dispose();
     _dockMorph.dispose();
     _navHide.removeStatusListener(_onNavHideStatus);
     _navHide.dispose();
@@ -3863,9 +3913,9 @@ class _ShellState extends State<Shell>
                 .where((task) => task.running)
                 .toList(growable: false);
             if (running.isEmpty) return const SizedBox.shrink();
-            // 只有下载进行中才跟随底栏移动，动画帧不再反复遍历任务。
+            // 只有下载进行中才跟随底栏与搜索抬升移动，动画帧不再反复遍历任务。
             return ListenableBuilder(
-              listenable: _dockMorphNavEntries,
+              listenable: _downloadBadgePositionEntries,
               child: Center(
                 child: DownloadBadge(
                   task: running.first,
@@ -3885,6 +3935,7 @@ class _ShellState extends State<Shell>
                     (_liveBottomClusterPx > 0
                         ? _liveBottomClusterPx
                         : _state.bottomClusterHeight) +
+                    _miniPlayerSearchBottom() +
                     8,
                 child: child!,
               ),
@@ -4603,12 +4654,14 @@ class _ShellState extends State<Shell>
         artworkKey: _miniArtworkKey,
         state: _state,
         bookId: _resumeId,
-        // 必须传 [morph]（可能在下面被钉成 AlwaysStoppedAnimation(0)），
-        // **不能**传 live 的 [_dockMorph]：否则「没有迷你条 / 关掉自动收起」
-        // 这两档里胶囊仍然按滚动进度收窄，跟钉死的外壳打起来。
-        compact: _inSubpage
-            ? const AlwaysStoppedAnimation<double>(0)
-            : morph,
+        // 必须传派生自 `c * (1 - h)` 的 [_miniCompact]（自动收起关闭时钉死 0）：
+        // 进出子页与边缘右滑返回时，按钮显隐与胶囊外框宽度严格同步。
+        compact:
+            dockScrollAllowed(
+              miniPlayerVisible: hasPlayed && skin.dockAutoCollapse,
+            )
+            ? _miniCompact
+            : const AlwaysStoppedAnimation<double>(0),
         sheetProgress: _has(_Layer.nowPlaying)
             ? _playEnter
             : const AlwaysStoppedAnimation<double>(0),

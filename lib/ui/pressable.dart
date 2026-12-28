@@ -139,37 +139,35 @@ class _AppleCardPressableState extends State<AppleCardPressable> {
             : (pressed ? Motion.press : Motion.base);
         final curve = pressed ? Curves.easeOutCubic : Motion.springSettle;
 
-        // 静止 / 滚动态（从未被按下）：只保留 AnimatedScale（对外契约 / 既有
-        // 测试按它读 scale），砍掉 ClipRRect + Stack + AnimatedOpacity 这三层
-        // 与它们各自的一个 AnimationController —— 每屏数十张卡片滚动进出
-        // 视口时的控制器/裁剪层分配量直接减少 2/3。
-        final Widget body = !_engaged && !pressed
-            ? widget.child
-            : ClipRRect(
-                borderRadius: BorderRadius.circular(widget.borderRadius),
-                child: Stack(
-                  children: [
-                    widget.child,
-                    if (widget.enableDimOverlay && !reduced)
-                      Positioned.fill(
-                        child: IgnorePointer(
-                          child: AnimatedOpacity(
-                            opacity: pressed ? 1.0 : 0.0,
-                            duration: duration,
-                            curve: Curves.easeOutCubic,
-                            child: ColoredBox(
-                              color: pressHighlight(
-                                context,
-                                dark: 0.10,
-                                light: 0.08,
-                              ),
-                            ),
-                          ),
+        // 始终保持 widget.child 位于 Stack 固定首位，避免首次按下时动态套
+        // ClipRRect + Stack 触发卡片子树（CoverArt / MarqueeText）卸载重建闪烁；
+        // 压暗叠层仅在按下过之后懒挂入第二槽位，静止滚动依然零额外控制器开销。
+        final Widget body = Stack(
+          fit: StackFit.passthrough,
+          children: [
+            widget.child,
+            if (widget.enableDimOverlay && !reduced && (_engaged || pressed))
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(widget.borderRadius),
+                    child: AnimatedOpacity(
+                      opacity: pressed ? 1.0 : 0.0,
+                      duration: duration,
+                      curve: Curves.easeOutCubic,
+                      child: ColoredBox(
+                        color: pressHighlight(
+                          context,
+                          dark: 0.10,
+                          light: 0.08,
                         ),
                       ),
-                  ],
+                    ),
+                  ),
                 ),
-              );
+              ),
+          ],
+        );
 
         return AnimatedScale(
           scale: pressed && !reduced ? widget.pressedScale : 1.0,

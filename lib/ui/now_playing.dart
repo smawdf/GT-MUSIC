@@ -916,6 +916,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
     _mergePortraitLandscapeBtn = Listenable.merge(<Listenable>[
       _lyric,
       _controlsFade,
+      ?widget.sheetProgress,
     ]);
     _mergeLandscapeRight = Listenable.merge(<Listenable>[_lyric, _queue]);
     // 播放页三态都直接读 AppState 与队列，所以两个源都要盯住：外层 main.dart 的
@@ -1191,80 +1192,92 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
       value: _dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
       child: Material(
         color: Colors.transparent,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // 底图单独一层边界：展开/收起结束后它要把 45σ 模糊挂回去，
-            // 那一次重栅格只该重画这张整屏底图，不该把封面/歌词/进度条
-            // 一起重画（实测动画收尾 +710ms 那一帧的尖峰就是整页重录）。
-            if (widget.showBackground)
-              RepaintBoundary(
-                child: NowPlayingBackdrop(
-                  mode: bgMode,
-                  coverUrl: _cover,
-                  palette: widget.palette,
-                  playing: _s.playing,
-                  staticMode: _s.meshStatic,
-                  fallbackColor: const Color(0xFF24262B),
-                ),
-              ),
-            // 全出血封面真正从屏幕最顶缘（y=0）起铺，压在 SafeArea 之外：
-            // 状态栏下方也要是同一张封面，而不是被安全区切掉一条。尺寸与
-            // 呼吸/漂移仍按舞台的 PlayPlan 计算，保持逐像素一致。
-            if (fullBleed)
-              LayoutBuilder(
-                builder: (context, outerBox) {
-                  final outerIsLandscape = AmLayout.isLandscapePlay(
-                    Size(outerBox.maxWidth, outerBox.maxHeight),
-                  );
-                  final topInset = MediaQuery.paddingOf(context).top;
-                  final plan = AmLayout.playPlan(Size(
-                    outerBox.maxWidth,
-                    outerBox.maxHeight - topInset,
-                  ));
-                  final Widget layer = outerIsLandscape
-                      ? _landscapeAmbientCoverLayer(
+        child: LayoutBuilder(
+          builder: (context, outerBox) {
+            final outerIsLandscape = AmLayout.isLandscapePlay(
+              Size(outerBox.maxWidth, outerBox.maxHeight),
+            );
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                // 底图单独一层边界：展开/收起结束后它要把 45σ 模糊挂回去，
+                // 那一次重栅格只该重画这张整屏底图，不该把封面/歌词/进度条
+                // 一起重画（实测动画收尾 +710ms 那一帧的尖峰就是整页重录）。
+                if (widget.showBackground)
+                  RepaintBoundary(
+                    child: NowPlayingBackdrop(
+                      mode: bgMode,
+                      coverUrl: _cover,
+                      palette: widget.palette,
+                      playing: _s.playing,
+                      staticMode: _s.meshStatic,
+                      fallbackColor: const Color(0xFF24262B),
+                    ),
+                  ),
+                // 全出血封面真正从屏幕最顶缘（y=0）起铺，压在 SafeArea 之外：
+                // 状态栏下方也要是同一张封面，而不是被安全区切掉一条。尺寸与
+                // 呼吸/漂移仍按舞台的 PlayPlan 计算，保持逐像素一致。
+                if (fullBleed)
+                  Builder(
+                    builder: (context) {
+                      final topInset = MediaQuery.paddingOf(context).top;
+                      final plan = AmLayout.playPlan(
+                        Size(
                           outerBox.maxWidth,
-                          outerBox.maxHeight,
-                        )
-                      : Align(
-                          alignment: Alignment.topLeft,
-                          widthFactor: 1,
-                          heightFactor: 1,
-                          child: SizedBox(
-                            width: outerBox.maxWidth,
-                            height: fullBleedArtworkHeight(
-                                outerBox.maxWidth, plan),
-                            child: _fullBleedLayer(
+                          outerBox.maxHeight - topInset,
+                        ),
+                      );
+                      final Widget layer = outerIsLandscape
+                          ? _landscapeAmbientCoverLayer(
                               outerBox.maxWidth,
-                              plan,
-                              topInset,
-                            ),
-                          ),
-                        );
-                  final sheetAnim = widget.sheetProgress;
-                  // 展开/收起时整张全出血封面跟着 sheetProgress 淡入淡出，
-                  // 不再在某一帧硬弹出。child 是同一个实例，每帧只重建一层 Opacity。
-                  return sheetAnim == null
-                      ? layer
-                      : AnimatedBuilder(
-                          animation: sheetAnim,
-                          child: layer,
-                          builder: (context, child) => Opacity(
-                            opacity: playerContentAlpha(
-                              sheetAnim.value.clamp(0.0, 1.0),
-                            ),
-                            child: child,
-                          ),
-                        );
-                },
-              ),
-            SafeArea(
-              child: LayoutBuilder(
-                builder: (context, box) => _buildStage(box, tracking),
-              ),
-            ),
-          ],
+                              outerBox.maxHeight,
+                            )
+                          : Align(
+                              alignment: Alignment.topLeft,
+                              widthFactor: 1,
+                              heightFactor: 1,
+                              child: SizedBox(
+                                width: outerBox.maxWidth,
+                                height: fullBleedArtworkHeight(
+                                  outerBox.maxWidth,
+                                  plan,
+                                ),
+                                child: _fullBleedLayer(
+                                  outerBox.maxWidth,
+                                  plan,
+                                  topInset,
+                                ),
+                              ),
+                            );
+                      final sheetAnim = widget.sheetProgress;
+                      // 展开/收起时整张全出血封面跟着 sheetProgress 淡入淡出，
+                      // 不再在某一帧硬弹出。child 是同一个实例，每帧只重建一层 Opacity。
+                      return sheetAnim == null
+                          ? layer
+                          : AnimatedBuilder(
+                              animation: sheetAnim,
+                              child: layer,
+                              builder: (context, child) => Opacity(
+                                opacity: playerContentAlpha(
+                                  sheetAnim.value.clamp(0.0, 1.0),
+                                ),
+                                child: child,
+                              ),
+                            );
+                    },
+                  ),
+                SafeArea(
+                  child: LayoutBuilder(
+                    builder: (context, box) => _buildStage(
+                      box,
+                      tracking,
+                      isLandscape: outerIsLandscape,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -1275,19 +1288,22 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   bool get _queueMounted => _queuePrepared;
 
   /// 竖屏右上角的小横屏入口；36×36 命中区，颜色克制，不碰 AppIcons.*。
-  Widget _buildPortraitLandscapeButton(double sheetProgress) {
+  Widget _buildPortraitLandscapeButton() {
     final color = (_dark ? Colors.white : Colors.black).withValues(alpha: 0.48);
     return AnimatedBuilder(
       animation: _mergePortraitLandscapeBtn,
       builder: (context, _) {
+        final sheetProgress = (widget.sheetProgress?.value ?? 1.0).clamp(
+          0.0,
+          1.0,
+        );
         final controlsVisible = 1.0 - _controlsFade.value.clamp(0.0, 1.0);
         final detailFade = lerpDouble(
           1.0,
           controlsVisible,
           _lyric.value.clamp(0.0, 1.0),
         )!;
-        final alpha =
-            playerContentAlpha(sheetProgress.clamp(0.0, 1.0)) * detailFade;
+        final alpha = playerContentAlpha(sheetProgress) * detailFade;
         return Opacity(
           opacity: alpha,
           child: IgnorePointer(
@@ -1302,7 +1318,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints.tightFor(width: 36, height: 36),
                 icon: Icon(
-                  Icons.stay_current_landscape_rounded,
+                  AppIcons.orientationLandscape,
                   size: 18,
                   color: color,
                 ),
@@ -1378,28 +1394,39 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                             ),
                           ),
                           if (_queueMounted)
-                            Opacity(
-                              opacity: q,
-                              child: IgnorePointer(
-                                ignoring: q < 0.2,
-                                child: Padding(
-                                  padding: const EdgeInsets.only(top: 48),
-                                  child: MusicQueuePage(
-                                    state: _s,
-                                    player: widget.player,
-                                    revealCurrentOnOpen: true,
-                                    revealSignal: _queueReveal,
-                                    onOpenEpisodes: _hasEpisodes
-                                        ? widget.onOpenEpisodes
-                                        : null,
-                                    dark: _dark,
-                                    tracking: tracking,
-                                    accent: MeiloAccent.resolve(
-                                      widget.palette.accent,
-                                      isDark: _dark,
+                            Offstage(
+                              offstage: q <= 0.001 || p <= 0.001,
+                              child: Opacity(
+                                opacity: queuePanelAlpha(q),
+                                child: Transform.scale(
+                                  scale: queuePanelScale(q),
+                                  child: IgnorePointer(
+                                    ignoring: q < 0.2,
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(top: 48),
+                                      child: MusicQueuePage(
+                                        state: _s,
+                                        player: widget.player,
+                                        revealCurrentOnOpen: true,
+                                        revealSignal: _queueReveal,
+                                        onOpenEpisodes: _hasEpisodes
+                                            ? widget.onOpenEpisodes
+                                            : null,
+                                        dark: _dark,
+                                        tracking: tracking,
+                                        accent: MeiloAccent.resolve(
+                                          widget.palette.accent,
+                                          isDark: _dark,
+                                        ),
+                                        padding: const EdgeInsets.fromLTRB(
+                                          4,
+                                          8,
+                                          8,
+                                          24,
+                                        ),
+                                        currentHeader: const SizedBox.shrink(),
+                                      ),
                                     ),
-                                    padding: const EdgeInsets.fromLTRB(4, 8, 8, 24),
-                                    currentHeader: const SizedBox.shrink(),
                                   ),
                                 ),
                               ),
@@ -1440,9 +1467,14 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
           },
         ),
         // 3. 封面：同点插值位置上叠播放/暂停的轻微缩放。
+        // 封面解码尺寸固定取两态最大值并提到外层 child，避免聚焦↔分栏过渡中
+        // 每帧改变 memCacheWidth 触发缓存未命中与占位闪烁。
         AnimatedBuilder(
           animation: _lyric,
-          builder: (context, _) {
+          child: _artworkImage(
+            math.max(plan.focusArtRect.width, plan.splitArtRect.width),
+          ),
+          builder: (context, coverChild) {
             final p = _lyric.value.clamp(0.0, 1.0);
             final rect = plan.artRectAt(p);
             final radius = plan.artCornerRadiusAt(p);
@@ -1450,8 +1482,8 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
               rect: rect,
               child: AnimatedBuilder(
                 animation: _mergeArtwork,
-                child: _artworkImage(rect.width),
-                builder: (context, coverChild) => TweenAnimationBuilder<double>(
+                child: coverChild,
+                builder: (context, child) => TweenAnimationBuilder<double>(
                   tween: Tween<double>(
                     begin: _s.playing ? 1.0 : 0.94,
                     end: _s.playing ? 1.0 : 0.94,
@@ -1473,7 +1505,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                       child: _artworkShell(
                         cornerRadius: radius,
                         shadowStrength: lerpDouble(1.0, 0.72, p)!,
-                        child: coverChild!,
+                        child: child!,
                       ),
                     ),
                   ),
@@ -1614,23 +1646,35 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                     height: lerpDouble(68.0, 62.0, p)!,
                     child: _buildTransport(),
                   ),
-                  if (plan.splitShowVolume || p < 0.999) ...[
+                  if (plan.splitShowVolume) ...[
+                    SizedBox(height: lerpDouble(8.0, 6.0, p)!),
+                    SizedBox(
+                      width: contentW,
+                      height: AmLayout.volumeRowHeight,
+                      child: _buildVolumeBar(),
+                    ),
+                    SizedBox(height: lerpDouble(10.0, 6.0, p)!),
+                  ] else if (p < 0.999) ...[
                     SizedBox(height: 8.0 * volUnit),
                     SizedBox(
-                      height: 28.0 * volUnit,
-                      child: OverflowBox(
-                        minWidth: contentW,
-                        maxWidth: contentW,
-                        minHeight: AmLayout.volumeRowHeight,
-                        maxHeight: AmLayout.volumeRowHeight,
-                        alignment: Alignment.topCenter,
-                        child: Transform.scale(
-                          scale: volUnit,
-                          alignment: Alignment.topCenter,
-                          child: SizedBox(
-                            width: contentW,
-                            height: AmLayout.volumeRowHeight,
-                            child: _buildVolumeBar(),
+                      height: AmLayout.volumeRowHeight * volUnit,
+                      child: ClipRect(
+                        child: IgnorePointer(
+                          ignoring: p > 0.2,
+                          child: Opacity(
+                            opacity: (1.0 - p * 1.6).clamp(0.0, 1.0),
+                            child: OverflowBox(
+                              minWidth: contentW,
+                              maxWidth: contentW,
+                              minHeight: AmLayout.volumeRowHeight,
+                              maxHeight: AmLayout.volumeRowHeight,
+                              alignment: Alignment.topCenter,
+                              child: SizedBox(
+                                width: contentW,
+                                height: AmLayout.volumeRowHeight,
+                                child: _buildVolumeBar(),
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -1688,7 +1732,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
           children: [
             button(
               key: const Key('am-landscape-toggle'),
-              icon: Icons.stay_current_portrait_rounded,
+              icon: AppIcons.orientationPortrait,
               tooltip: '竖屏播放',
               onTap: _handleToggleLandscape,
             ),
@@ -1703,7 +1747,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
             ),
             button(
               key: const Key('am-landscape-close'),
-              icon: Icons.keyboard_arrow_down_rounded,
+              icon: AppIcons.chevronDown,
               tooltip: '收起播放页',
               onTap: widget.onClose,
             ),
@@ -1861,10 +1905,11 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
   /// 层序照源码（AppleMusicPlayer.kt:556-820）：
   /// 歌词 → 队列 → 控制区 → 歌名行 → 小标题行 → 抓手 → 封面（最上）。
   /// 封面放最上不会盖住文字：歌词视口从它下沿才开始画，小标题文字在它右边。
-  Widget _buildStage(BoxConstraints box, double tracking) {
-    final isLandscape = AmLayout.isLandscapePlay(
-      Size(box.maxWidth, box.maxHeight),
-    );
+  Widget _buildStage(
+    BoxConstraints box,
+    double tracking, {
+    required bool isLandscape,
+  }) {
     _syncLandscapeState(isLandscape);
     if (isLandscape) {
       return KeyedSubtree(
@@ -2061,23 +2106,19 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                       final dy =
                           p * controlsSlide + playerControlsSlideY(sheet);
                       final ctrlScale = playerControlsScale(sheet);
-                      Widget content = child!;
-                      if ((ctrlScale - 1.0).abs() > 0.0005) {
-                        content = Transform.scale(
-                          scale: ctrlScale,
-                          alignment: Alignment.bottomCenter,
-                          child: content,
-                        );
-                      }
-                      if (dy.abs() > 0.05) {
-                        content = Transform.translate(
-                          offset: Offset(0, dy),
-                          child: content,
-                        );
-                      }
                       return IgnorePointer(
                         ignoring: p > 0.01 || sheet < 0.99,
-                        child: Opacity(opacity: a, child: content),
+                        child: Opacity(
+                          opacity: a,
+                          child: Transform.translate(
+                            offset: Offset(0, dy),
+                            child: Transform.scale(
+                              scale: ctrlScale,
+                              alignment: Alignment.bottomCenter,
+                              child: child,
+                            ),
+                          ),
+                        ),
                       );
                     },
                     child: RepaintBoundary(
@@ -2106,7 +2147,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                       final queueHeaderOpacity = lerpDouble(
                         1,
                         queueTarget.opacity,
-                        _queueHeader.value,
+                        _queueHeader.value * p,
                       )!;
                       final inset = lerpDouble(
                         AmLayout.artworkInset,
@@ -2126,29 +2167,31 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                         0.0,
                         handoff,
                       )!;
-                      return Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          inset,
+                      final titleTop =
                           lerpDouble(
-                                infoTop,
-                                headerTop +
-                                    _queueHeaderOffset.value *
-                                        _queueHeader.value,
-                                p,
-                              )! +
-                              playerTitleSlideY(sheet),
-                          inset,
-                          0,
-                        ),
-                        child: IgnorePointer(
-                          // 飞行途中不接手势：这时它既不是这一态的、也不是那一态的。
-                          ignoring:
-                              _queueOpen ||
-                              sheet < 0.99 ||
-                              (p > 0.01 && p < 0.99),
-                          child: Opacity(
-                            opacity: baseOpacity * playerTitleAlpha(sheet),
-                            child: _buildTitleRow(tracking, p: p),
+                            infoTop,
+                            headerTop +
+                                _queueHeaderOffset.value * _queueHeader.value,
+                            p,
+                          )! +
+                          playerTitleSlideY(sheet);
+                      // 用 Transform.translate 承载纵向位移而非 Padding(top: ...)：
+                      // 队列滚动或切到「历史」视图时 _queueHeaderOffset 为负值，
+                      // 算出的 top 会小于 0，传入 EdgeInsets 会触发 RenderPadding 断言崩溃。
+                      return Transform.translate(
+                        offset: Offset(0, titleTop),
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: inset),
+                          child: IgnorePointer(
+                            // 飞行途中不接手势：这时它既不是这一态的、也不是那一态的。
+                            ignoring:
+                                _queueOpen ||
+                                sheet < 0.99 ||
+                                (p > 0.01 && p < 0.99),
+                            child: Opacity(
+                              opacity: baseOpacity * playerTitleAlpha(sheet),
+                              child: _buildTitleRow(tracking, p: p),
+                            ),
                           ),
                         ),
                       );
@@ -2207,9 +2250,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                 Positioned(
                   top: 6,
                   right: 16,
-                  child: _buildPortraitLandscapeButton(
-                    sheetAnim?.value ?? 1.0,
-                  ),
+                  child: _buildPortraitLandscapeButton(),
                 ),
               ],
             ),
@@ -2246,18 +2287,23 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                   final header = (p * 1.4 - 0.4).clamp(0.0, 1.0);
                   if (header <= 0.001) {
                     // 主态：整幅封面由外层 `_fullBleedLayer` 负责，但它按
-                    // playerContentAlpha 要等到 p≈0.2 才出现。共享飞行封面
-                    // 若这时直接不画，p 0.01→0.20 就是一段「封面凭空消失」
-                    // 的空档。这里让共享封面继续从迷你条封面连续放大到
-                    // **全幅封面矩形**，落地（p→1）后再由外层接住，全程无空洞。
+                    // playerContentAlpha 要等到 p≈0.2 才出现、p≈0.8 全显。
+                    // 这里让共享封面以等比 BoxFit.cover 裁切连续飞到全幅矩形
+                    // （无 1.18× 纵向拉伸），并在外层全出血图就位（0.35→0.80）
+                    // 时平滑淡出交接，消除叠影与 0.999 处硬切。
                     final sheet =
                         (sheetAnim?.value ?? 1.0).clamp(0.0, 1.0);
                     final source = widget.sheetArtworkSource;
                     final container = widget.sheetContainerSource;
                     final screen = Offset.zero & MediaQuery.sizeOf(context);
+                    final handoffFade =
+                        1.0 -
+                        easeInCubic(
+                          ((sheet - 0.35) / 0.45).clamp(0.0, 1.0),
+                        );
                     if (source == null ||
                         container == null ||
-                        sheet >= 0.999) {
+                        handoffFade <= 0.001) {
                       return const SizedBox.shrink();
                     }
                     final activeContainer = widget.sheetInteractiveDrag
@@ -2289,54 +2335,36 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                     final bounds = rawBounds.shift(
                       -containerOffset - safeOrigin,
                     );
-                    final flightScale = (bounds.width / side).clamp(
-                      0.001,
-                      double.infinity,
-                    );
                     return IgnorePointer(
                       ignoring: _queueOpen,
-                      child: Stack(
-                        children: [
-                          Positioned(
-                            left: 0,
-                            top: 0,
-                            width: side,
-                            height: side,
-                            child: Transform(
-                              alignment: Alignment.topLeft,
-                              transform: Matrix4.identity()
-                                ..translateByDouble(
-                                  bounds.left,
-                                  bounds.top,
-                                  0,
-                                  1,
-                                )
-                                ..scaleByDouble(
-                                  bounds.width / side,
-                                  bounds.height / side,
-                                  1,
-                                  1,
-                                ),
+                      child: Opacity(
+                        opacity: handoffFade,
+                        child: Stack(
+                          children: [
+                            Positioned.fromRect(
+                              rect: bounds,
                               child: _artworkShell(
                                 // 迷你圆角 → 全幅直角，跟着展开进度单调收平。
                                 cornerRadius:
-                                    MeiloSkin.miniCoverRadius *
-                                    (1 - sheet) /
-                                    flightScale,
-                                shadowStrength: sheet,
-                                child: coverChild!,
+                                    MeiloSkin.miniCoverRadius * (1 - sheet),
+                                shadowStrength: sheet * handoffFade,
+                                child: FittedBox(
+                                  fit: BoxFit.cover,
+                                  child: SizedBox(
+                                    width: side,
+                                    height: side,
+                                    child: coverChild!,
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     );
                   }
-                  // 全出血模式下 68dp 小封面也要跟着队列头部走：队列那页自己
-                  // 有一行吸顶头部（currentHeader），它的滚动位移通过
-                  // `_queueHeaderOffset` 上报 —— 这里用同一个 amQueueArtworkTarget
-                  // 与 `_queueHeader` 进度把封面锚在那一行上，否则进队列时
-                  // 封面会钉死在 (28,42) 与下面那行错开一截。
+                  // 全出血模式下 68dp 小封面也要跟着队列头部走，并在下拉收起时
+                  // 与普通模式同口径飞回迷你条封面，避免悬停原地被裁切。
                   final queueTarget = amQueueArtworkTarget(
                     header: headerRect,
                     scrollOffset: _queueHeaderOffset.value,
@@ -2348,13 +2376,63 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                     queueTarget.bounds,
                     _queueHeader.value,
                   )!;
+                  final rawSheet = sheetAnim?.value ?? 1.0;
+                  final sheet = rawSheet.clamp(0.0, 1.0);
+                  final source = widget.sheetArtworkSource;
+                  final container = widget.sheetContainerSource;
+                  final screenRect = Offset.zero & MediaQuery.sizeOf(context);
+                  final activeContainerRect = container == null
+                      ? screenRect
+                      : (widget.sheetInteractiveDrag
+                          ? playerInteractiveDragRect(
+                              container,
+                              screenRect,
+                              sheet,
+                            )
+                          : playerContainerRect(container, screenRect, sheet));
+                  final containerOffset = container == null
+                      ? Offset.zero
+                      : activeContainerRect.topLeft;
+                  final artworkBounds = source == null || container == null
+                      ? headerBounds
+                      : widget.sheetInteractiveDrag
+                          ? interactiveDragArtworkRect(
+                              source,
+                              headerBounds.shift(safeOrigin),
+                              container,
+                              screenRect,
+                              activeContainerRect,
+                              sheet,
+                            ).shift(-containerOffset - safeOrigin)
+                          : playerTopAnchoredArtworkRect(
+                              source,
+                              headerBounds.shift(safeOrigin),
+                              container,
+                              screenRect,
+                              sheet,
+                            ).shift(-containerOffset - safeOrigin);
                   final headerOpacity =
-                      1 - (1 - queueTarget.opacity) * _queueHeader.value;
-                  final headerScale = headerBounds.width / side;
+                      1 -
+                      (1 - queueTarget.opacity) *
+                          _queueHeader.value *
+                          p.clamp(0.0, 1.0);
+                  final artworkOpacity =
+                      header * playerFlightArtworkAlpha(sheet, headerOpacity);
+                  final headerScale = (artworkBounds.width / side).clamp(
+                    0.001,
+                    double.infinity,
+                  );
+                  final cornerRadius =
+                      lerpDouble(
+                        MeiloSkin.miniCoverRadius,
+                        AmLayout.lyricHeaderCorner,
+                        sheet,
+                      )! /
+                      headerScale;
                   return IgnorePointer(
                     ignoring: _queueOpen,
                     child: Opacity(
-                      opacity: header * headerOpacity,
+                      opacity: artworkOpacity,
                       child: Stack(
                         children: [
                           Positioned(
@@ -2366,14 +2444,14 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                               alignment: Alignment.topLeft,
                               transform: Matrix4.identity()
                                 ..translateByDouble(
-                                  headerBounds.left,
-                                  headerBounds.top,
+                                  artworkBounds.left,
+                                  artworkBounds.top,
                                   0,
                                   1,
                                 )
                                 ..scaleByDouble(
                                   headerScale,
-                                  headerBounds.height / side,
+                                  artworkBounds.height / side,
                                   1,
                                   1,
                                 ),
@@ -2381,9 +2459,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                                 behavior: HitTestBehavior.opaque,
                                 onTap: () => _toPane(NowPlayingPane.main),
                                 child: _artworkShell(
-                                  cornerRadius:
-                                      AmLayout.lyricHeaderCorner /
-                                      (headerScale <= 0 ? 1 : headerScale),
+                                  cornerRadius: cornerRadius,
                                   shadowStrength: 0,
                                   child: coverChild!,
                                 ),
@@ -2462,7 +2538,10 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                   );
                 }
                 final headerOpacity =
-                    1 - (1 - queueTarget.opacity) * _queueHeader.value;
+                    1 -
+                    (1 - queueTarget.opacity) *
+                        _queueHeader.value *
+                        p.clamp(0.0, 1.0);
                 // 共享飞行封面全程不透明（不乘 sheet 的 surface）：起飞/落地
                 // 都是 100% 连续放大。队列页滚动后 headerOpacity 可能 < 1，
                 // 下拉关闭的最后 5% 平滑恢复到 1.0，绝不凭空消失成黑盒。
@@ -2893,6 +2972,7 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
             curve: Curves.easeOutCubic,
             builder: (context, animated, _) => _AnimatedFavoriteButton(
               key: const ValueKey<String>('am-favorite-star-btn'),
+              trackKey: _trackKey,
               icon: icon,
               color: animated ?? color,
               liked: liked,
@@ -3678,6 +3758,14 @@ class NowPlayingState extends State<NowPlaying> with TickerProviderStateMixin {
                 onPressEnd: _releaseScrubber,
                 onChanged: (f) => setState(() => _dragValue = f),
                 onSpeedChanged: (s) => setState(() => _scrubSpeed = s),
+                onCancel: () {
+                  if (_dragValue != null || _scrubSpeed != null) {
+                    setState(() {
+                      _dragValue = null;
+                      _scrubSpeed = null;
+                    });
+                  }
+                },
                 onDone: (f) {
                   _seekTo(f);
                   setState(() {
@@ -4237,6 +4325,7 @@ class _Scrubber extends StatefulWidget {
     required this.onPressEnd,
     required this.onChanged,
     required this.onDone,
+    this.onCancel,
     this.buffering = false,
     this.onSpeedChanged,
   });
@@ -4255,6 +4344,7 @@ class _Scrubber extends StatefulWidget {
   final VoidCallback onPressEnd;
   final ValueChanged<double> onChanged;
   final ValueChanged<double> onDone;
+  final VoidCallback? onCancel;
 
   /// 正在缓冲：轨道上叠一层横向流光，替代播放键上的 Material 转圈。
   final bool buffering;
@@ -4281,6 +4371,7 @@ class _ScrubberState extends State<_Scrubber>
   double _lastDragX = 0;
   double _dragFrac = 0;
   double _lastSpeed = 1.0;
+  bool _pointerCancelled = false;
 
   void _syncShimmer() {
     final shouldRun = widget.buffering && !Motion.reduced(context);
@@ -4378,11 +4469,15 @@ class _ScrubberState extends State<_Scrubber>
               // pointerPressed；Flutter 的 TapGestureRecognizer 要等 100ms 超时
               // 才发 onTapDown —— 手指按住却纹丝不动的那 100ms 就是「差一点」。
               onPointerDown: (_) {
+                _pointerCancelled = false;
                 _focus.requestFocus();
                 widget.onPressStart();
               },
               onPointerUp: (_) => widget.onPressEnd(),
-              onPointerCancel: (_) => widget.onPressEnd(),
+              onPointerCancel: (_) {
+                _pointerCancelled = true;
+                widget.onPressEnd();
+              },
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 // 轻点直接跳到落点；拖动则完全相对，按下那一下不跳。
@@ -4410,11 +4505,19 @@ class _ScrubberState extends State<_Scrubber>
                   widget.onChanged(_dragFrac);
                 },
                 onHorizontalDragEnd: (_) {
+                  final cancelled = _pointerCancelled;
+                  _pointerCancelled = false;
                   widget.onSpeedChanged?.call(null);
-                  widget.onDone(_dragFrac);
+                  if (cancelled) {
+                    widget.onCancel?.call();
+                  } else {
+                    widget.onDone(_dragFrac);
+                  }
                 },
                 onHorizontalDragCancel: () {
+                  _pointerCancelled = false;
                   widget.onSpeedChanged?.call(null);
+                  widget.onCancel?.call();
                 },
                 child: SizedBox(
                   height: AmLayout.scrubHitHeight,
@@ -4725,6 +4828,7 @@ class _TapPopState extends State<_TapPop> {
 class _AnimatedFavoriteButton extends StatefulWidget {
   const _AnimatedFavoriteButton({
     super.key,
+    required this.trackKey,
     required this.icon,
     required this.color,
     required this.liked,
@@ -4732,6 +4836,7 @@ class _AnimatedFavoriteButton extends StatefulWidget {
     required this.onTap,
   });
 
+  final String trackKey;
   final bool dark;
   final IconData icon;
   final Color color;
@@ -4758,6 +4863,13 @@ class _AnimatedFavoriteButtonState extends State<_AnimatedFavoriteButton>
   @override
   void didUpdateWidget(covariant _AnimatedFavoriteButton oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.trackKey != oldWidget.trackKey) {
+      // 切歌带来的收藏态变化静默同步，不误触发弹跳/光环/震动。
+      _controller.stop();
+      _controller.value = 0;
+      _celebrate = false;
+      return;
+    }
     if (widget.liked == oldWidget.liked) return;
     _celebrate = widget.liked;
     if (Motion.reduced(context)) return;

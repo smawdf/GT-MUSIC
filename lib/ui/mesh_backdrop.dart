@@ -500,9 +500,8 @@ class _MeshFlowBackdropState extends State<MeshFlowBackdrop>
                   : const Duration(milliseconds: 500),
               curve: _crossFade ? Curves.easeInOutCubic : Motion.enter,
               onEnd: _onFadeEnd,
-              builder: (context, value, child) => value >= 0.999
-                  ? child!
-                  : Opacity(opacity: value, child: child),
+              builder: (context, value, child) =>
+                  Opacity(opacity: value, child: child),
               child: painted,
             ),
       ],
